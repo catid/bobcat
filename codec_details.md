@@ -367,11 +367,11 @@ How strongly? If either of the first two bits is wrong, the advice reverses.
 | `b` | −8 | +1 | −7 |
 | `c` | +2 | −7 | **−5** |
 
-The next check sees the new sign of `c`. When the first check gets another turn, it subtracts its own old advice before computing new messages. Otherwise it would be counting itself as a witness.
+The next check sees the new sign of `c`. When the first check gets another turn, it subtracts its previous advice before computing new messages. Otherwise it would be counting itself as a witness.
 
 This is **belief propagation** (BP) on a low-density parity-check (LDPC) code. Each check touches few bits, so each update is cheap.
 
-Cycles in the graph let messages return by other routes. More iterations do not guarantee a better answer.
+Loops in the graph let messages return by other routes. More iterations do not guarantee a better answer.
 
 ### What if BP gets stuck?
 

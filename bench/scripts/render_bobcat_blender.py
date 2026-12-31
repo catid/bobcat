@@ -873,7 +873,7 @@ def parse_frames(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Render Bobcat PNGs on Cycles OptiX")
+    parser = argparse.ArgumentParser(description="Render Bobcat PNGs with Blender OptiX")
     parser.add_argument("--output-dir", type=Path, default=Path("/tmp/wh3_blender/bobcat/frames_raw"))
     parser.add_argument("--start-frame", type=int, default=0)
     parser.add_argument("--end-frame", type=int, default=TOTAL_FRAMES-1)

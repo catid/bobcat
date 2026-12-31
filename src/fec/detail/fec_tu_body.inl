@@ -1,8 +1,9 @@
 // Bobcat 1.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include "fec_simd.inl"
-#include "fec_ebch_bma.inl"
 #include "fec_layer2_kernels.inl"
+#if BOBCAT_ENABLE_REGIME_SHORT
+#include "fec_ebch_bma.inl"
 static_assert(sizeof(ebch_impl::EbchShortWorkspaceL1) <= 32768u);
 inline void compute_max_effort_stage_caps(
     bobcat_effort_t max_eff, int total,
@@ -258,14 +259,14 @@ BOBCAT_FEC_SCALAR_FN void drain_ebch_unique_limit(
     int max_checks_here,
     int max_cost_inclusive) noexcept {
     for (int i = 0; i < ws.top.cnt && judge.remaining() && judge.checks_used < max_checks_here; ++i) {
-        if (ws.top.cost[i] > max_cost_inclusive) break;
-        const uint64_t v0 = ws.top.u0[i];
-        const uint64_t lane_word_1 = ws.top.u1[i];
-        const uint64_t hbit = ebch_tested_bloom_bit(v0, lane_word_1);
+        if (ws.top.cost(i) > max_cost_inclusive) break;
+        const uint64_t word_lo = ws.top.lo(i);
+        const uint64_t word_hi = ws.top.hi(i);
+        const uint64_t hbit = ebch_tested_bloom_bit(word_lo, word_hi);
         if ((tested_bloom & hbit) != 0ULL) {
             bool seen = false;
             for (int t = 0; t < n_tested; ++t) {
-                if (tested_u[t][0] == v0 && tested_u[t][1] == lane_word_1) {
+                if (tested_u[t][0] == word_lo && tested_u[t][1] == word_hi) {
                     seen = true;
                     break;
                 }
@@ -274,11 +275,11 @@ BOBCAT_FEC_SCALAR_FN void drain_ebch_unique_limit(
         }
         tested_bloom |= hbit;
         if (n_tested < 64) {
-            tested_u[n_tested][0] = v0;
-            tested_u[n_tested][1] = lane_word_1;
+            tested_u[n_tested][0] = word_lo;
+            tested_u[n_tested][1] = word_hi;
             ++n_tested;
         }
-        if (judge.verify_candidate_short2(v0, lane_word_1)) return;
+        if (judge.verify_candidate_short2(word_lo, word_hi)) return;
     }
 }
 
@@ -377,13 +378,13 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search_tail
     auto has_untested_top = [&](int scan_lim) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
         const int lim = mn(ws.top.cnt, scan_lim);
         for (int i = 0; i < lim; ++i) {
-            const uint64_t v0 = ws.top.u0[i];
-            const uint64_t lane_word_1 = ws.top.u1[i];
-            const uint64_t hbit = ebch_tested_bloom_bit(v0, lane_word_1);
+            const uint64_t word_lo = ws.top.lo(i);
+            const uint64_t word_hi = ws.top.hi(i);
+            const uint64_t hbit = ebch_tested_bloom_bit(word_lo, word_hi);
             if ((tested_bloom & hbit) == 0ULL) return true;
             bool seen = false;
             for (int t = 0; t < n_tested; ++t) {
-                if (tested_u[t][0] == v0 && tested_u[t][1] == lane_word_1) {
+                if (tested_u[t][0] == word_lo && tested_u[t][1] == word_hi) {
                     seen = true;
                     break;
                 }
@@ -408,7 +409,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search_tail
         ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, b32_rem_hits, b32_sp, b32_ep, b32_ri);
     }
 
-    // Resume the first information basis at its saved indices.
+    // Continue on the initial MRB with the same verification budget.
     bool bal_opened = false;
     auto probe_bal_top = [&](int scan_lim, int step_calls) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
         if (!is_live_prog || pre_bal_cap <= judge.checks_used || judge.total_cap < 16 || !has_untested_top(scan_lim)) {
@@ -644,13 +645,13 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
     auto has_untested_top = [&](int scan_lim) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
         const int lim = mn(ws.top.cnt, scan_lim);
         for (int i = 0; i < lim; ++i) {
-            const uint64_t v0 = ws.top.u0[i];
-            const uint64_t lane_word_1 = ws.top.u1[i];
-            const uint64_t hbit = ebch_tested_bloom_bit(v0, lane_word_1);
+            const uint64_t word_lo = ws.top.lo(i);
+            const uint64_t word_hi = ws.top.hi(i);
+            const uint64_t hbit = ebch_tested_bloom_bit(word_lo, word_hi);
             if ((tested_bloom & hbit) == 0ULL) return true;
             bool seen = false;
             for (int t = 0; t < n_tested; ++t) {
-                if (tested_u[t][0] == v0 && tested_u[t][1] == lane_word_1) {
+                if (tested_u[t][0] == word_lo && tested_u[t][1] == word_hi) {
                     seen = true;
                     break;
                 }
@@ -660,15 +661,62 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
         return false;
     };
 
+    // With one parity bit the first MRB proposal is the Wagner word.
+    // Require a unique weakest coordinate and a positive two-pivot
+    // bound. Ties and pinned blocks use the general ranking below.
+    if (ws.m == 1 && !req.known_mask && is_live_prog && pre_uf_cap && !n_tested) {
+        int weak = 0, second = 128;
+        unsigned syndrome = 0;
+        for (int j = 0; j < ws.n_act; ++j) {
+            syndrome ^= unsigned(ws.y_log[j] < 0);
+            if (!j) continue;
+            if (ws.abs_y[j] < ws.abs_y[weak]) {
+                second = ws.abs_y[weak];
+                weak = j;
+            } else second = mn(second, ws.abs_y[j]);
+        }
+        if (ws.abs_y[weak] < second) {
+            uint64_t result[2] = {ws.sign_y[0], ws.sign_y[1]};
+            if (syndrome) flip(result, weak);
+            result[req.k >> 6] &= ~bit(req.k);
+            ws.top.offer(syndrome ? ws.abs_y[weak] : 0, result[0], result[1]);
+            if (try_live_uf_probe(1)) return;
+            ws.top.init(req.n <= 64 ? 72 : 64);
+        }
+    }
+
     // Unified single-basis MRB setup (`s_cap = 11`) + OSD-0/1 + Kaneko Order-2 ML early-stop
     ws.init_mrb(ws.llr_free, 11);
+    // Probe only the first candidate that the full list would submit.
+    // On rejection, replay with the original list width and probe quotas.
+    bool used_one_probe = false, used_two_probe = false;
+    if (is_live_prog && pre_uf_cap > 0 && !n_tested && ws.pw == 1) {
+        const int full = ws.top.cap;
+        ws.top.init(1);
+        ws.order_one();
+        const int best = ws.top.cost(0);
+        const bool cert = ws.order2_lb > 0 && best <= ws.order2_lb;
+        if (cert || (judge.total_cap >= 16 && best * 5 <= sum_abs_free)) {
+            if (try_live_uf_probe(1)) return;
+            used_one_probe = !cert;
+        } else {
+            ws.best_pair();
+            const int pair_cost = ws.top.cost(0);
+            const bool cert_pair = ws.order3_lb > 0 && pair_cost <= ws.order3_lb;
+            if (cert_pair || (judge.total_cap >= 16 && (req.n <= 64 || pair_cost * 7 <= sum_abs_free * 2))) {
+                if (try_live_uf_probe(1)) return;
+                used_two_probe = !cert_pair;
+            }
+        }
+        ws.top.init(full);
+    }
     ws.order_one();
 
     if (is_live_prog && ws.top.cnt > 0) {
-        if (ws.order2_lb > 0 && ws.top.cost[0] <= ws.order2_lb) {
+        if (ws.order2_lb > 0 && ws.top.cost(0) <= ws.order2_lb) {
             if (try_live_uf_probe(pre_uf_cap, ws.order2_lb)) return;
         }
-        if (judge.total_cap >= 16 && (ws.top.cost[0] * 5 <= sum_abs_free)) {
+        if (!used_one_probe && judge.total_cap >= 16 && (ws.top.cost(0) * 5 <= sum_abs_free)) {
             if (try_live_uf_probe(judge.checks_used + 1)) return;
         }
     }
@@ -676,16 +724,16 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
     // SIMD OSD-2 + Kaneko Order-3 ML early-stop (`~3.3-5.0 us` wf p50) before OSD-3(24)
     ws.order_two(ws.length);
     if (is_live_prog && ws.top.cnt > 0) {
-        if (ws.order3_lb > 0 && ws.top.cost[0] <= ws.order3_lb) {
+        if (ws.order3_lb > 0 && ws.top.cost(0) <= ws.order3_lb) {
             if (try_live_uf_probe(pre_uf_cap, ws.order3_lb)) return;
         }
-        if (judge.total_cap >= 16 && (req.n <= 64 || (ws.top.cost[0] * 7 <= sum_abs_free * 2))) {
+        if (!used_two_probe && judge.total_cap >= 16 && (req.n <= 64 || (ws.top.cost(0) * 7 <= sum_abs_free * 2))) {
             if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
         }
     }
     ws.order_three(mn(ws.length, (is_deep && req.n > 64) ? 24 : 18));
     if (is_live_prog && ws.top.cnt > 0 && judge.total_cap >= 16 &&
-        (req.n <= 64 || (ws.top.cost[0] * 7 <= sum_abs_free * 2))) {
+        (req.n <= 64 || (ws.top.cost(0) * 7 <= sum_abs_free * 2))) {
         if (try_live_uf_probe(mn(3, judge.checks_used + 1))) return;
     }
     if (is_deep && req.n <= 64) {
@@ -743,7 +791,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     BlockJudge &judge) noexcept {
     if (req.greedy_only) {
         auto &code_only = create<wire::EbchShortCode>(req.scratch);
-        wire::build_short_ebch_nk(req.n, req.k, code_only);
+        if(req.plan)__builtin_memcpy(&code_only,req.plan,sizeof(code_only));
+    else wire::build_short_ebch_nk(req.n, req.k, code_only);
         uint64_t u_hard[2];
         if (ebch_impl::try_clean_hard_ebch(code_only, clean_rx, req.known_mask, req.known_bits, u_hard) &&
             judge.open(BOBCAT_EFFORT_ULTRA_FAST, 1)) {
@@ -753,7 +802,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     }
 
     auto &ws = create<ebch_impl::EbchShortWorkspaceL1>(req.scratch);
-    wire::build_short_ebch_nk(req.n, req.k, ws.u_mem.setup.code);
+    if(req.plan)__builtin_memcpy(&ws.u_mem.setup.code,req.plan,sizeof(ws.u_mem.setup.code));
+    else wire::build_short_ebch_nk(req.n, req.k, ws.u_mem.setup.code);
 
     uint64_t tested_u[64][2];
     int n_tested = 0;
@@ -809,8 +859,8 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
                              (req.n > 32 || req.k > 16);
     for (int e = progressive ? 0 : int(req.effort); e <= int(req.effort); ++e) {
         stage.effort = static_cast<bobcat_effort_t>(e);
-        const int ceiling[] = {8, 20, 40, cap};
-        judge.total_cap = progressive ? mn(ceiling[e], cap) : cap;
+        const int ceiling = e==0?8:e==1?20:e==2?40:cap;
+        judge.total_cap = progressive ? mn(ceiling, cap) : cap;
         judge.budget_stopped = false;
         if (req.n <= 32)
             short32_impl::solve_short32_block(stage, clean_rx, judge);
@@ -823,6 +873,11 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
     stage.effort = req.effort;
     judge.finalize_out();
 }
+#else
+static void decode_single_block_impl(const SingleBlockDecodeReq &,SingleBlockDecodeOut &out) noexcept {
+    out.status=BlockSolveStatus::kRejected;
+}
+#endif
 #include "fec_unified.inl"
 const FecKernelTable kTuKernelTable = {
     BOBCAT_FEC_TU_ISA_ENUM,

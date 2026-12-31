@@ -9,6 +9,11 @@ set(_bobcat_native_default ON)
 if(EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(wasm32|wasm)")
     set(_bobcat_native_default OFF)
 endif()
+foreach(regime IN ITEMS SHORT TBCC PLOTKIN LDPC)
+    option(BOBCAT_ENABLE_REGIME_${regime} "Include ${regime} coding" ON)
+    add_compile_definitions(BOBCAT_ENABLE_REGIME_${regime}=$<BOOL:${BOBCAT_ENABLE_REGIME_${regime}}>)
+endforeach()
+
 option(BOBCAT_BUILD_SHARED "Build shared libraries libbobcat and libbobcat_soft_decision with BOBCAT_1.0 and BOBCAT_SOFT_DECISION_1.0 version scripts" ${_bobcat_native_default})
 option(BOBCAT_BUILD_SOFT_DECISION "Build libbobcat_soft_decision standards codec suite" ON)
 option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null/coexistence test suite" ${_bobcat_native_default})
@@ -120,7 +125,7 @@ target_include_directories(bobcat_fec_core_obj PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_include_directories(bobcat_fec_core_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/fec")
-target_compile_definitions(bobcat_fec_core_obj PRIVATE BOBCAT_BUILDING BOBCAT_HAS_TU_TARGET_FLAGS=1 $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
+target_compile_definitions(bobcat_fec_core_obj PRIVATE BOBCAT_BUILDING BOBCAT_HAS_FEC_SCALAR=1 BOBCAT_HAS_TU_TARGET_FLAGS=1 $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
 if(BOBCAT_TEST_HOOKS)
     target_compile_definitions(bobcat_fec_core_obj PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
 endif()
@@ -140,6 +145,7 @@ endif()
 
 add_library(bobcat STATIC ${BOBCAT_FEC_OBJ_TARGETS})
 add_library(bobcat::bobcat ALIAS bobcat)
+add_library(bobcat::bobcat_fec ALIAS bobcat)
 set_target_properties(bobcat PROPERTIES
     OUTPUT_NAME bobcat_static
     LINKER_LANGUAGE CXX

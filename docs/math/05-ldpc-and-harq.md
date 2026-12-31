@@ -21,7 +21,7 @@ T_v=\mathrm{clip}_{[-127,127]}
 
 RNE rounds to nearest, ties to even. Start a shortened one at −16,384. These positions participate in the checks but contribute no observation to the likelihood.
 
-### Why subtract the old message?
+### Why subtract the previous message?
 
 A check needs to hear what the *other* checks and the receiver say. Before updating row $`c`$, remove its own previous contribution at each neighbor and clip a copy.
 

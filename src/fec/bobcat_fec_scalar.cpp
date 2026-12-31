@@ -26,3 +26,7 @@ const FecKernelTable *fec_kernels_scalar() noexcept {
 }
 
 } // namespace bobcat::fec_detail
+
+#if defined(BOBCAT_WASM_ONLY) && !defined(BOBCAT_HAS_FEC_WASM_SIMD128)
+#include "detail/fec_wasm_memory.inl"
+#endif

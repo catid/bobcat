@@ -19,13 +19,9 @@ using u64 = uint64_t;
 using i8 = int8_t;
 using i16 = int16_t;
 constexpr int N = 896, T = 896;
-inline int bit(const u8 *x, int i) {
-    return (x[i / 8] >> (i % 8)) & 1;
-}
-inline void flip(u8 *x, int i) {
-    x[i / 8] ^= 1u << (i % 8);
-}
-inline int parity(u32 a) {
+inline int bit(const u8 *x, int i) { return (x[i / 8] >> (i % 8)) & 1; }
+inline void flip(u8 *x, int i) { x[i / 8] ^= 1u << (i % 8); }
+inline constexpr int parity(u32 a) {
 #ifdef __ARM_NEON
     a ^= a >> 8;
     a ^= a >> 4;
@@ -34,7 +30,7 @@ inline int parity(u32 a) {
     return __builtin_parity(a);
 #endif
 }
-inline int gcd(int a, int b) {
+inline constexpr int gcd(int a, int b) {
     while (b) {
         int c = a % b;
         a = b;
@@ -52,10 +48,9 @@ struct alignas(64) Compact {
     u16 location[T], seam[N];
     u8 col[T];
     alignas(64) u8 sym[64], hi[32];
-    alignas(64) mutable u8 cost16[16];
     int lut(int i) const { return sym[i & 63] ^ hi[i >> 6]; }
     int symbol(int x) const { return lut((x & mask) >> 1) ^ ((-((x ^ (x >> v)) & 1)) & ((1 << m) - 1)); }
-    int next(int p) const {
+    constexpr int next(int p) const {
         p += stride;
         return p >= n ? p - n : p;
     }
@@ -64,7 +59,7 @@ struct alignas(64) Compact {
     struct Linear {
         u64 b[14];
         unsigned a;
-        void add(const Linear &z) {
+        constexpr void add(const Linear &z) {
             a ^= z.a;
             for (int j = 0; j < 14; j++)
                 b[j] ^= z.b[j];
@@ -72,7 +67,7 @@ struct alignas(64) Compact {
     };
     // Symbolic triangular deconvolution. Reduce extra outputs and closure
     // against the v unknown entering register bits, retaining wire coefficients.
-    __attribute__((noinline)) CONTROL bool solve() {
+    __attribute__((noinline)) CONTROL constexpr bool solve() {
         Linear h[12]{}, rows[12]{};
         int rank = 0;
         for (int j = 0; j < v; j++)
@@ -118,7 +113,8 @@ struct alignas(64) Compact {
         }
         if (rank != v)
             return false;
-        __builtin_memset(seam, 0, sizeof seam);
+        for (auto &a : seam)
+            a = 0;
         for (int j = v - 1; j >= 0; j--) {
             auto &x = rows[j];
             while (x.a != (1u << j))
@@ -129,7 +125,7 @@ struct alignas(64) Compact {
         }
         return true;
     }
-    CONTROL void init(int nn, int kk) {
+    CONTROL constexpr void init(int nn, int kk, bool trellis = true) {
         assert(nn >= 97 && nn <= N && kk >= 2 && kk <= nn - 2);
         n = nn;
         k = kk;
@@ -138,7 +134,8 @@ struct alignas(64) Compact {
         t = k + r;
         poly = r == 2 ? 7 : 0x1d;
         rotation = (n == 512 && k == 256) ? 170 : 0;
-        __builtin_memset(col, 0, sizeof col);
+        for (auto &a : col)
+            a = 0;
         if (r) {
             for (int j = t - 1, x = 1; j >= 0; j--) {
                 col[(j + t - rotation) % t] = x;
@@ -187,7 +184,8 @@ struct alignas(64) Compact {
                 v = 12;
             s = 1 << v;
             mask = s - 1;
-            __builtin_memcpy(g, codes[v - 6][m - 2], sizeof g);
+            for (int j = 0; j < 4; j++)
+                g[j] = codes[v - 6][m - 2][j];
             if (anchor)
                 g[0] = 010173;
             int acc = t / 2, ord = 0, p = 0;
@@ -207,6 +205,10 @@ struct alignas(64) Compact {
                 break;
             assert(!anchor);
         }
+        if (trellis)
+            init_labels();
+    }
+    constexpr void init_labels() {
         auto label = [&](int j) {
             int z = 0;
             for (int b = 0; b < m; b++)

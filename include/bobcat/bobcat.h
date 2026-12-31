@@ -41,6 +41,10 @@ extern "C" {
  *   must be non-NULL. On any error or rejection, `msg_out` is never modified.
  * -------------------------------------------------------------------------- */
 
+#define BOBCAT_SCRATCH_MAX_GREEDY_BYTES        8192u
+#define BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES  32768u
+#define BOBCAT_SCRATCH_MAX_DEFAULT_BYTES     524288u
+
 #define BOBCAT_MAX_N_BITS            65536u
 #define BOBCAT_DEFAULT_VERIFY_CALLS  64u
 #define BOBCAT_SIP40_TAG_BITS        40u
@@ -128,6 +132,29 @@ BOBCAT_API size_t bobcat_workspace_alignment(void);
 
 /* 07–11. Layer-1 arbitrary-(n_bits, k_bits) Bit-FEC encode & decode */
 BOBCAT_API bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits);
+
+/* Nonzero wire identifier for enabled dimensions. This is not an
+ * authentication tag. Invalid or disabled dimensions return zero. */
+BOBCAT_API uint64_t bobcat_wire_fingerprint(uint32_t n_bits, uint32_t k_bits);
+
+/* Plans are opaque, immutable after initialization, and local to this
+ * build. Supply BOBCAT_WORKSPACE_ALIGN-aligned storage. The query returns
+ * zero for unavailable shapes. Keep the buffer alive and disjoint from all
+ * writable arguments. Threads sharing a plan need independent scratch. */
+BOBCAT_API size_t bobcat_plan_bytes(uint32_t n_bits, uint32_t k_bits);
+BOBCAT_API bobcat_status_t bobcat_fec_plan_init(
+    uint32_t n_bits, uint32_t k_bits, void *plan_buf, size_t plan_bytes);
+/* The standards library owns the C symbol bobcat_plan_init. Bit-FEC-only
+ * translation units may use the short spelling. With both headers use
+ * bobcat_fec_plan_init for Bit-FEC, independent of include order. */
+#ifndef BOBCAT_SOFT_DECISION_H
+#define bobcat_plan_init bobcat_fec_plan_init
+#endif
+BOBCAT_API bobcat_status_t bobcat_encode_with_plan(
+    const void *plan_buf, const uint8_t *msg_bytes, uint8_t *codeword_bytes);
+BOBCAT_API bobcat_status_t bobcat_decode_soft_with_plan(
+    const void *plan_buf, const int8_t *llr_q4, const bobcat_decode_opts_t *opts,
+    void *scratch, size_t scratch_bytes, uint8_t *msg_out, bobcat_diag_t *diag_out);
 
 BOBCAT_API size_t bobcat_scratch_bytes(
     uint32_t n_bits,

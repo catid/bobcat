@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__wasm__) && defined(BOBCAT_HAS_FEC_WASM_SIMD128) && !defined(BOBCAT_HAS_FEC_SCALAR) && !defined(BOBCAT_WASM_ONLY)
+#define BOBCAT_WASM_ONLY 1
+#endif
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_api
 #include "fec_short_wire.hpp"
@@ -90,7 +93,7 @@ static inline uint64_t fec_xgetbv_u64(uint32_t idx) noexcept {
 #endif
 
 static uint32_t compute_fec_isa_mask() noexcept {
-#if defined(BOBCAT_WASM_ONLY)
+#if defined(BOBCAT_WASM_ONLY) && !defined(BOBCAT_HAS_FEC_SCALAR)
     uint32_t mask = (1u << 31u);
 #else
     uint32_t mask = (1u << 31u) | (1u << static_cast<uint32_t>(BOBCAT_ISA_SCALAR));
@@ -190,16 +193,14 @@ static uint32_t load_fec_isa_mask() noexcept {
 #endif
 }
 
-static inline bool effort_valid(bobcat_effort_t effort) noexcept {
-    switch (effort) {
-        case BOBCAT_EFFORT_ULTRA_FAST:
-        case BOBCAT_EFFORT_FAST:
-        case BOBCAT_EFFORT_BALANCED:
-        case BOBCAT_EFFORT_DEEP:
-            return true;
-        default:
-            return false;
-    }
+// C callers may supply any bit pattern. Inspect the representation before
+// evaluating an enum expression, including for by-value C ABI arguments.
+template <typename E>
+static inline uint32_t enum_bits(const E &value) noexcept {
+    uint32_t bits;
+    static_assert(sizeof(value) == sizeof(bits));
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
 }
 
 static inline void identity_stage_caps(
@@ -753,7 +754,7 @@ static bobcat_status_t decode_common_entry(
     void *scratch,
     size_t scratch_bytes,
     uint8_t *msg_out,
-    bobcat_diag_t *diag_out) noexcept {
+    bobcat_diag_t *diag_out, const uint8_t *plan=nullptr) noexcept {
     if (!bobcat_params_valid(n_bits, k_bits) ||
         (llr_q4 == nullptr && hard_cw == nullptr) ||
         scratch == nullptr ||
@@ -764,9 +765,11 @@ static bobcat_status_t decode_common_entry(
         return BOBCAT_ERR_UNALIGNED_WORKSPACE;
     }
 
-    const bobcat_decode_opts_t eff_opts =
-        (opts != nullptr) ? *opts : bobcat_decode_opts_default();
-    if (!effort_valid(eff_opts.effort) ||
+    bobcat_decode_opts_t eff_opts = bobcat_decode_opts_default();
+    if (opts != nullptr) {
+        memcpy(&eff_opts, opts, sizeof(eff_opts));
+    }
+    if (enum_bits(eff_opts.effort) > BOBCAT_EFFORT_DEEP ||
         (eff_opts.flags & ~kKnownDecodeFlags) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -779,6 +782,9 @@ static bobcat_status_t decode_common_entry(
     }
 
     bobcat_isa_t resolved_isa = BOBCAT_ISA_SCALAR;
+    if (enum_bits(eff_opts.isa) > BOBCAT_ISA_WASM_SIMD128) {
+        return BOBCAT_ERR_UNSUPPORTED_ISA;
+    }
     const FecKernelTable *kt = resolve_fec_kernels(eff_opts.isa, &resolved_isa);
     if (kt == nullptr) {
         return BOBCAT_ERR_UNSUPPORTED_ISA;
@@ -830,7 +836,7 @@ static bobcat_status_t decode_common_entry(
 
     } else if (n_bits > 96u || (n_bits > 32u && k_bits + 1u == n_bits)) {
         status = kt->decode_frame(n_bits, k_bits, llr_q4, hard_cw, eff_opts,
-                                  static_cast<uint8_t *>(scratch), msg_out, diag);
+                                  static_cast<uint8_t *>(scratch), msg_out, diag, plan);
     } else {
         int8_t hard_llr[96];
         const int8_t *rx_ptr = llr_q4;
@@ -854,6 +860,7 @@ static bobcat_status_t decode_common_entry(
         }
 
         SingleBlockDecodeReq sreq{};
+        sreq.plan = plan;
         sreq.n = static_cast<int>(n_bits);
         sreq.k = static_cast<int>(k_bits);
         sreq.llr_q4 = rx_ptr;
@@ -971,7 +978,7 @@ const FecKernelTable *resolve_fec_kernels(
         case BOBCAT_ISA_WASM_SIMD128:
             return fec_kernels_wasm_simd128();
 #endif
-#if !defined(BOBCAT_WASM_ONLY)
+#if !defined(BOBCAT_WASM_ONLY) || defined(BOBCAT_HAS_FEC_SCALAR)
         case BOBCAT_ISA_SCALAR:
         default:
             return fec_kernels_scalar();
@@ -999,7 +1006,7 @@ bobcat_isa_t bobcat_detected_isa(void) {
 }
 
 const char *bobcat_isa_name(bobcat_isa_t isa) {
-    switch (isa) {
+    switch (bobcat::fec_detail::enum_bits(isa)) {
         case BOBCAT_ISA_AUTO:         return "Auto";
         case BOBCAT_ISA_SCALAR:       return "Scalar";
         case BOBCAT_ISA_SSSE3:        return "SSSE3";
@@ -1014,7 +1021,7 @@ const char *bobcat_isa_name(bobcat_isa_t isa) {
 }
 
 const char *bobcat_status_string(bobcat_status_t status) {
-    switch (status) {
+    switch (static_cast<int32_t>(bobcat::fec_detail::enum_bits(status))) {
         case BOBCAT_OK:                                return "BOBCAT_OK";
         case BOBCAT_ERR_REJECTED_UNVERIFIED:           return "BOBCAT_ERR_REJECTED_UNVERIFIED";
         case BOBCAT_ERR_UNCORRECTABLE:                 return "BOBCAT_ERR_UNCORRECTABLE";
@@ -1043,16 +1050,68 @@ size_t bobcat_workspace_alignment(void) {
 }
 
 bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits) {
-    return n_bits >= 1u && n_bits <= BOBCAT_MAX_N_BITS && k_bits >= 1u && k_bits <= n_bits;
+    if (!n_bits || n_bits > BOBCAT_MAX_N_BITS || !k_bits || k_bits > n_bits)
+        return false;
+    return n_bits <= 96     ? BOBCAT_ENABLE_REGIME_SHORT
+           : n_bits <= 640  ? BOBCAT_ENABLE_REGIME_TBCC
+           : n_bits <= 2048 ? BOBCAT_ENABLE_REGIME_PLOTKIN
+                            : BOBCAT_ENABLE_REGIME_LDPC;
 }
 
-size_t bobcat_scratch_bytes(
-    uint32_t n_bits,
-    uint32_t k_bits,
-    bobcat_effort_t effort,
-    uint32_t flags) {
+uint64_t bobcat_wire_fingerprint(uint32_t n, uint32_t k) {
+    return bobcat_params_valid(n, k) ? bobcat::fec_detail::fingerprint(n, k) : 0;
+}
+
+size_t bobcat_plan_bytes(uint32_t n, uint32_t k) {
+    return bobcat_params_valid(n, k) ? bobcat::fec_detail::plan_size(n, k) : 0;
+}
+
+bobcat_status_t bobcat_fec_plan_init(uint32_t n, uint32_t k, void *storage, size_t capacity) {
+    auto size = bobcat_plan_bytes(n, k);
+    if (!size || !storage)
+        return BOBCAT_ERR_INVALID_ARG;
+    if (reinterpret_cast<uintptr_t>(storage) % bobcat::fec_detail::header_size)
+        return BOBCAT_ERR_UNALIGNED_WORKSPACE;
+    if (capacity < size)
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    bobcat::fec_detail::PlanHeader h{bobcat::fec_detail::plan_tag(n, k), n, k, size};
+    memset(storage, 0, size);
+    bobcat::fec_detail::build_plan(n, k, static_cast<uint8_t *>(storage) + bobcat::fec_detail::header_size);
+    memcpy(storage, &h, sizeof h);
+    return BOBCAT_OK;
+}
+bobcat_status_t bobcat_encode_with_plan(const void *storage, const uint8_t *msg, uint8_t *cw) {
+    bobcat::fec_detail::PlanHeader h;
+    auto status = bobcat::fec_detail::read_plan(storage, h);
+    if (status != BOBCAT_OK)
+        return status;
+    if (!msg || !cw)
+        return BOBCAT_ERR_INVALID_ARG;
+    if (bobcat::fec_detail::ranges_overlap(cw, bobcat_packed_bytes(h.n), storage, h.size) ||
+        bobcat::fec_detail::ranges_overlap(cw, bobcat_packed_bytes(h.n), msg, bobcat_packed_bytes(h.k)))
+        return BOBCAT_ERR_OVERLAP;
+    return bobcat::fec_detail::encode_frame(h.n, h.k, msg, cw, bobcat::fec_detail::payload(storage, h));
+}
+bobcat_status_t bobcat_decode_soft_with_plan(const void *storage, const int8_t *q,
+                                             const bobcat_decode_opts_t *opt, void *scratch, size_t size,
+                                             uint8_t *out, bobcat_diag_t *diag) {
+    bobcat::fec_detail::PlanHeader h;
+    auto status = bobcat::fec_detail::read_plan(storage, h);
+    if (status != BOBCAT_OK)
+        return status;
+    if (!q || !out || !scratch)
+        return BOBCAT_ERR_INVALID_ARG;
+    if (bobcat::fec_detail::ranges_overlap(storage, h.size, scratch, size) ||
+        bobcat::fec_detail::ranges_overlap(storage, h.size, out, bobcat_packed_bytes(h.k)) ||
+        bobcat::fec_detail::ranges_overlap(storage, h.size, diag, sizeof(bobcat_diag_t)))
+        return BOBCAT_ERR_OVERLAP;
+    return bobcat::fec_detail::decode_common_entry(h.n, h.k, q, nullptr, opt, scratch, size, out, diag,
+                                                   bobcat::fec_detail::payload(storage, h));
+}
+
+size_t bobcat_scratch_bytes(uint32_t n_bits, uint32_t k_bits, bobcat_effort_t effort, uint32_t flags) {
     if (!bobcat_params_valid(n_bits, k_bits) ||
-        !bobcat::fec_detail::effort_valid(effort) ||
+        bobcat::fec_detail::enum_bits(effort) > BOBCAT_EFFORT_DEEP ||
         (flags & ~bobcat::fec_detail::kKnownDecodeFlags) != 0u) {
         return 0u;
     }

@@ -11,7 +11,8 @@ if(BOBCAT_IS_X86_64)
 
     bobcat_add_fec_simd_tu(bobcat_fec_k_avx512
         src/fec/bobcat_fec_avx512.cpp BOBCAT_HAS_FEC_AVX512
-        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mprefer-vector-width=256 -mno-avx512dq -mno-gfni
+        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mprefer-vector-width=256
+        $<$<CXX_COMPILER_ID:GNU>:-mmove-max=256> $<$<CXX_COMPILER_ID:GNU>:-mtune=znver4> $<$<CXX_COMPILER_ID:GNU>:-mstore-max=256> -mno-avx512dq -mno-gfni
         ${BOBCAT_X86_TAIL_DISABLES})
 elseif(BOBCAT_IS_ARM64)
     bobcat_add_fec_simd_tu(bobcat_fec_k_neon_v80

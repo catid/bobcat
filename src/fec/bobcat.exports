@@ -6,6 +6,11 @@ _bobcat_decode_hard
 _bobcat_decode_soft
 _bobcat_detected_isa
 _bobcat_encode
+_bobcat_wire_fingerprint
+_bobcat_plan_bytes
+_bobcat_fec_plan_init
+_bobcat_encode_with_plan
+_bobcat_decode_soft_with_plan
 _bobcat_glare_filter_q4
 _bobcat_glare_filter_quads224_q4
 _bobcat_isa_name

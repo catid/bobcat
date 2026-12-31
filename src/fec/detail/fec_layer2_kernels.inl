@@ -681,8 +681,6 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
 #if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 3
     // 256-bit AVX2 / AVX-512VL path (0 %zmm registers -> 0 %zmm spills at -O2/-O3)
     const __m256i v_min16    = _mm256_set1_epi16(-32767);
-    const __m256i v_max16    = _mm256_set1_epi16(32767);
-    const __m256i v_max32766 = _mm256_set1_epi16(32766);
     const __m256i v_cap64    = _mm256_set1_epi16(64);
     const __m256i v_zero256  = _mm256_setzero_si256();
     const __m128i v_zero128  = _mm_setzero_si128();
@@ -820,124 +818,145 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
     if (q2_8 < 1) q2_8 = 1;
     if (q2_8 > 127) q2_8 = 127;
 
-    const __m256i v_inv_scale = _mm256_set1_epi16(kRecipQ15[q2_8]);
-    const uint8_t *lut_ptr = !has_glare ? kLutLinear : kLutBayesGlare[is_low_snr_glare ? 1 : 0];
-    const __m128i lut0 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 0));
-    const __m128i lut1 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 16));
-    const __m128i lut2 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 32));
-    const __m128i lut3 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 48));
+    // Bound constant lifetimes to one row. This keeps the sorting network
+    // and the saturation/halo computation in separate register sets.
+    auto emit = [](int r, const int16_t *raw_q3, const uint8_t *sat_mask28, int8_t *out_q4,
+                   int16_t active_q2_16, int shift, int16_t q2_8, bool has_glare,
+                   bool is_low_snr_glare) __attribute__((noinline)) {
+        const __m256i v_min16 = _mm256_set1_epi16(-32767);
+        const __m256i v_max16 = _mm256_set1_epi16(32767);
+        const __m256i v_max32766 = _mm256_set1_epi16(32766);
+        const __m256i v_zero256 = _mm256_setzero_si256();
+        const __m128i v_zero128 = _mm_setzero_si128();
+        const __m256i bits_m16 =
+            _mm256_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768);
+        const __m256i v_inv_scale = _mm256_set1_epi16(kRecipQ15[q2_8]);
+        const uint8_t *lut_ptr = !has_glare ? kLutLinear : kLutBayesGlare[is_low_snr_glare ? 1 : 0];
+        const __m128i lut0 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 0));
+        const __m128i lut1 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 16));
+        const __m128i lut2 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 32));
+        const __m128i lut3 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 48));
 
-    const __m256i v_255  = _mm256_set1_epi16(255);
-    const __m256i v_neg1 = _mm256_set1_epi16(-1);
-    const __m128i v_63_8 = _mm_set1_epi8(63);
-    const __m128i v_15_8 = _mm_set1_epi8(15);
-    const __m128i v_16_8 = _mm_set1_epi8(16);
-    const __m128i v_32_8 = _mm_set1_epi8(32);
-    const __m128i v_48_8 = _mm_set1_epi8(48);
-    const __m128i v_hi80 = _mm_set1_epi8(-128);
+        const __m256i v_255 = _mm256_set1_epi16(255);
+        const __m256i v_neg1 = _mm256_set1_epi16(-1);
+        const __m128i v_63_8 = _mm_set1_epi8(63);
+        const __m128i v_15_8 = _mm_set1_epi8(15);
+        const __m128i v_16_8 = _mm_set1_epi8(16);
+        const __m128i v_32_8 = _mm_set1_epi8(32);
+        const __m128i v_48_8 = _mm_set1_epi8(48);
+        const __m128i v_hi80 = _mm_set1_epi8(-128);
 
-    const int16_t pos_floor = static_cast<int16_t>(active_q2_16 >> 2);
-    const int32_t fl32      = static_cast<int32_t>(active_q2_16) + (active_q2_16 >> 2);
-    const int16_t flat_min  = static_cast<int16_t>(fl32 > 32766 ? 32766 : fl32);
-    const int32_t pk32      = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 3);
-    const int16_t peak_min  = static_cast<int16_t>(pk32 > 32766 ? 32766 : pk32);
-    const int16_t diff_min  = static_cast<int16_t>(active_q2_16 - (active_q2_16 >> 2));
-    const int32_t df32      = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 1);
-    const int16_t diff_max  = static_cast<int16_t>(df32 > 32766 ? 32766 : df32);
+        const int16_t pos_floor = static_cast<int16_t>(active_q2_16 >> 2);
+        const int32_t fl32 = static_cast<int32_t>(active_q2_16) + (active_q2_16 >> 2);
+        const int16_t flat_min = static_cast<int16_t>(fl32 > 32766 ? 32766 : fl32);
+        const int32_t pk32 = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 3);
+        const int16_t peak_min = static_cast<int16_t>(pk32 > 32766 ? 32766 : pk32);
+        const int16_t diff_min = static_cast<int16_t>(active_q2_16 - (active_q2_16 >> 2));
+        const int32_t df32 = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 1);
+        const int16_t diff_max = static_cast<int16_t>(df32 > 32766 ? 32766 : df32);
 
-    const __m256i v_pos_floor = _mm256_set1_epi16(pos_floor);
-    const __m256i v_peak_min1 = _mm256_set1_epi16(static_cast<int16_t>(peak_min - 1));
-    const __m256i v_diff_min1 = _mm256_set1_epi16(static_cast<int16_t>(diff_min - 1));
-    const __m256i v_diff_max  = _mm256_set1_epi16(diff_max);
-    const __m256i v_flat_min  = _mm256_set1_epi16(flat_min);
-    const __m128i shift_cnt   = _mm_cvtsi32_si128(shift);
+        const __m256i v_pos_floor = _mm256_set1_epi16(pos_floor);
+        const __m256i v_peak_min1 = _mm256_set1_epi16(static_cast<int16_t>(peak_min - 1));
+        const __m256i v_diff_min1 = _mm256_set1_epi16(static_cast<int16_t>(diff_min - 1));
+        const __m256i v_diff_max = _mm256_set1_epi16(diff_max);
+        const __m256i v_flat_min = _mm256_set1_epi16(flat_min);
+        const __m128i shift_cnt = _mm_cvtsi32_si128(shift);
 
-    const __m256i shuf_s1 = _mm256_setr_epi8(
-        2,3, 0,1, 6,7, 4,5, 10,11, 8,9, 14,15, 12,13,
-        2,3, 0,1, 6,7, 4,5, 10,11, 8,9, 14,15, 12,13);
-    const __m256i shuf_s2 = _mm256_setr_epi8(
-        4,5, 6,7, 0,1, 2,3, 12,13, 14,15, 8,9, 10,11,
-        4,5, 6,7, 0,1, 2,3, 12,13, 14,15, 8,9, 10,11);
+        const __m256i shuf_s1 = _mm256_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3,
+                                                 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+        const __m256i shuf_s2 = _mm256_setr_epi8(4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11, 4, 5,
+                                                 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11);
 
-    auto swizzle16 = [&](const __m128i &tbl, const __m128i &idx) noexcept -> __m128i {
-        const __m128i oob = _mm_or_si128(_mm_cmpgt_epi8(v_zero128, idx), _mm_cmpgt_epi8(idx, v_15_8));
-        return _mm_shuffle_epi8(tbl, _mm_or_si128(idx, _mm_and_si128(oob, v_hi80)));
-    };
+        auto swizzle16 = [&](const __m128i &tbl, const __m128i &idx) noexcept -> __m128i {
+            const __m128i oob = _mm_or_si128(_mm_cmpgt_epi8(v_zero128, idx), _mm_cmpgt_epi8(idx, v_15_8));
+            return _mm_shuffle_epi8(tbl, _mm_or_si128(idx, _mm_and_si128(oob, v_hi80)));
+        };
 
-    for (int r = 0; r < 14; ++r) {
-        __m256i v = _mm256_max_epi16(
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(raw_q3 + r * 16)), v_min16);
-        uint16_t sm = 0u;
-        if constexpr (HasSat) {
-            sm = load_le16_q(sat_mask28 + 2 * r);
-            if (__builtin_expect(sm != 0u, 0)) {
-                v = _mm256_min_epi16(v, v_max32766);
-                const __m256i sm_v = _mm256_set1_epi16(static_cast<int16_t>(sm));
-                const __m256i sat_m = _mm256_cmpeq_epi16(_mm256_and_si256(sm_v, bits_m16), bits_m16);
-                v = _mm256_blendv_epi8(v, v_max16, sat_m);
-            }
-        }
-
-        if (__builtin_expect(has_glare, 0)) {
-            const __m256i v_s1 = _mm256_shuffle_epi8(v, shuf_s1);
-            const __m256i mn1  = _mm256_min_epi16(v, v_s1);
-            const __m256i mx1  = _mm256_max_epi16(v, v_s1);
-            const __m256i mn   = _mm256_min_epi16(mn1, _mm256_shuffle_epi8(mn1, shuf_s2));
-            const __m256i mx   = _mm256_max_epi16(mx1, _mm256_shuffle_epi8(mx1, shuf_s2));
-
-            const __m256i pos  = _mm256_cmpgt_epi16(mn, v_pos_floor);
-            const __m128i pos8 = _mm_packs_epi16(_mm256_castsi256_si128(pos), _mm256_extracti128_si256(pos, 1));
-            const uint32_t cbits = static_cast<uint32_t>(_mm_movemask_epi8(pos8)) & 0x1111u;
-            const bool macro_halo = ((cbits & (cbits - 1u)) != 0u) || (HasSat && sm != 0u);
-            if (macro_halo) {
-                __m256i sat_cell = v_zero256;
-                if constexpr (HasSat) {
-                    if (sm != 0u) sat_cell = _mm256_cmpeq_epi16(mx, v_max16);
+        {
+            __m256i v = _mm256_max_epi16(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i *>(raw_q3 + r * 16)), v_min16);
+            uint16_t sm = 0u;
+            if constexpr (HasSat) {
+                sm = load_le16_q(sat_mask28 + 2 * r);
+                if (__builtin_expect(sm != 0u, 0)) {
+                    v = _mm256_min_epi16(v, v_max32766);
+                    const __m256i sm_v = _mm256_set1_epi16(static_cast<int16_t>(sm));
+                    const __m256i sat_m = _mm256_cmpeq_epi16(_mm256_and_si256(sm_v, bits_m16), bits_m16);
+                    v = _mm256_blendv_epi8(v, v_max16, sat_m);
                 }
-                const __m256i halo  = _mm256_andnot_si256(sat_cell, _mm256_and_si256(pos, _mm256_cmpgt_epi16(mx, v_peak_min1)));
-                const __m256i df    = _mm256_subs_epi16(mx, mn);
-                const __m256i steep = _mm256_cmpgt_epi16(df, v_diff_max);
-                const __m256i ok_df = _mm256_andnot_si256(steep, _mm256_cmpgt_epi16(df, v_diff_min1));
-                const __m256i act   = _mm256_and_si256(halo, ok_df);
-                const __m256i clr   = _mm256_and_si256(_mm256_andnot_si256(ok_df, halo),
-                                                       _mm256_or_si256(steep, _mm256_cmpgt_epi16(mn, v_flat_min)));
-                const __m256i ped   = _mm256_add_epi16(_mm256_and_si256(mx, mn), _mm256_srai_epi16(_mm256_xor_si256(mx, mn), 1));
-                __m256i d = _mm256_sub_epi16(v, ped);
-                d = _mm256_blendv_epi8(d, v_neg1, _mm256_cmpeq_epi16(d, v_zero256));
-                v = _mm256_andnot_si256(clr, _mm256_blendv_epi8(v, d, act));
-                if constexpr (HasSat) {
-                    if (sm != 0u) {
-                        v = _mm256_andnot_si256(_mm256_and_si256(sat_cell, _mm256_cmpgt_epi16(v, v_zero256)), v);
+            }
+
+            if (__builtin_expect(has_glare, 0)) {
+                const __m256i v_s1 = _mm256_shuffle_epi8(v, shuf_s1);
+                const __m256i mn1 = _mm256_min_epi16(v, v_s1);
+                const __m256i mx1 = _mm256_max_epi16(v, v_s1);
+                const __m256i mn = _mm256_min_epi16(mn1, _mm256_shuffle_epi8(mn1, shuf_s2));
+                const __m256i mx = _mm256_max_epi16(mx1, _mm256_shuffle_epi8(mx1, shuf_s2));
+
+                const __m256i pos = _mm256_cmpgt_epi16(mn, v_pos_floor);
+                const __m128i pos8 =
+                    _mm_packs_epi16(_mm256_castsi256_si128(pos), _mm256_extracti128_si256(pos, 1));
+                const uint32_t cbits = static_cast<uint32_t>(_mm_movemask_epi8(pos8)) & 0x1111u;
+                const bool macro_halo = ((cbits & (cbits - 1u)) != 0u) || (HasSat && sm != 0u);
+                if (macro_halo) {
+                    __m256i sat_cell = v_zero256;
+                    if constexpr (HasSat) {
+                        if (sm != 0u)
+                            sat_cell = _mm256_cmpeq_epi16(mx, v_max16);
+                    }
+                    const __m256i halo = _mm256_andnot_si256(
+                        sat_cell, _mm256_and_si256(pos, _mm256_cmpgt_epi16(mx, v_peak_min1)));
+                    const __m256i df = _mm256_subs_epi16(mx, mn);
+                    const __m256i steep = _mm256_cmpgt_epi16(df, v_diff_max);
+                    const __m256i ok_df = _mm256_andnot_si256(steep, _mm256_cmpgt_epi16(df, v_diff_min1));
+                    const __m256i act = _mm256_and_si256(halo, ok_df);
+                    const __m256i clr =
+                        _mm256_and_si256(_mm256_andnot_si256(ok_df, halo),
+                                         _mm256_or_si256(steep, _mm256_cmpgt_epi16(mn, v_flat_min)));
+                    const __m256i ped = _mm256_add_epi16(_mm256_and_si256(mx, mn),
+                                                         _mm256_srai_epi16(_mm256_xor_si256(mx, mn), 1));
+                    __m256i d = _mm256_sub_epi16(v, ped);
+                    d = _mm256_blendv_epi8(d, v_neg1, _mm256_cmpeq_epi16(d, v_zero256));
+                    v = _mm256_andnot_si256(clr, _mm256_blendv_epi8(v, d, act));
+                    if constexpr (HasSat) {
+                        if (sm != 0u) {
+                            v = _mm256_andnot_si256(
+                                _mm256_and_si256(sat_cell, _mm256_cmpgt_epi16(v, v_zero256)), v);
+                        }
                     }
                 }
             }
+
+            const __m256i is_z16 = _mm256_cmpeq_epi16(v, v_zero256);
+            const __m128i is_z8 =
+                _mm_packs_epi16(_mm256_castsi256_si128(is_z16), _mm256_extracti128_si256(is_z16, 1));
+            const __m256i sgn16 = _mm256_srai_epi16(v, 15);
+            const __m128i sgn8 =
+                _mm_packs_epi16(_mm256_castsi256_si128(sgn16), _mm256_extracti128_si256(sgn16, 1));
+
+            const __m256i a8 = _mm256_min_epi16(_mm256_srl_epi16(_mm256_abs_epi16(v), shift_cnt), v_255);
+            const __m256i u16 = _mm256_mulhrs_epi16(_mm256_slli_epi16(a8, 5), v_inv_scale);
+            const __m128i u8 = _mm_min_epu8(
+                _mm_packus_epi16(_mm256_castsi256_si128(u16), _mm256_extracti128_si256(u16, 1)), v_63_8);
+
+            const __m128i y0 = swizzle16(lut0, u8);
+            const __m128i y1 = swizzle16(lut1, _mm_sub_epi8(u8, v_16_8));
+            const __m128i y2 = swizzle16(lut2, _mm_sub_epi8(u8, v_32_8));
+            const __m128i y3 = swizzle16(lut3, _mm_sub_epi8(u8, v_48_8));
+
+            const __m128i mag_q5 =
+                _mm_andnot_si128(is_z8, _mm_or_si128(_mm_or_si128(y0, y1), _mm_or_si128(y2, y3)));
+            const __m128i mag_q4 = _mm_avg_epu8(mag_q5, v_zero128);
+            const __m128i signed_q4 = _mm_sub_epi8(_mm_xor_si128(mag_q4, sgn8), sgn8);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out_q4 + r * 16), signed_q4);
         }
-
-        const __m256i is_z16 = _mm256_cmpeq_epi16(v, v_zero256);
-        const __m128i is_z8  = _mm_packs_epi16(_mm256_castsi256_si128(is_z16), _mm256_extracti128_si256(is_z16, 1));
-        const __m256i sgn16  = _mm256_srai_epi16(v, 15);
-        const __m128i sgn8   = _mm_packs_epi16(_mm256_castsi256_si128(sgn16), _mm256_extracti128_si256(sgn16, 1));
-
-        const __m256i a8  = _mm256_min_epi16(_mm256_srl_epi16(_mm256_abs_epi16(v), shift_cnt), v_255);
-        const __m256i u16 = _mm256_mulhrs_epi16(_mm256_slli_epi16(a8, 5), v_inv_scale);
-        const __m128i u8  = _mm_min_epu8(_mm_packus_epi16(_mm256_castsi256_si128(u16), _mm256_extracti128_si256(u16, 1)), v_63_8);
-
-        const __m128i y0 = swizzle16(lut0, u8);
-        const __m128i y1 = swizzle16(lut1, _mm_sub_epi8(u8, v_16_8));
-        const __m128i y2 = swizzle16(lut2, _mm_sub_epi8(u8, v_32_8));
-        const __m128i y3 = swizzle16(lut3, _mm_sub_epi8(u8, v_48_8));
-
-        const __m128i mag_q5 = _mm_andnot_si128(is_z8, _mm_or_si128(_mm_or_si128(y0, y1), _mm_or_si128(y2, y3)));
-        const __m128i mag_q4 = _mm_avg_epu8(mag_q5, v_zero128);
-        const __m128i signed_q4 = _mm_sub_epi8(_mm_xor_si128(mag_q4, sgn8), sgn8);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(out_q4 + r * 16), signed_q4);
-    }
+    };
+    for (int r = 0; r < 14; r++)
+        emit(r, raw_q3, sat_mask28, out_q4, active_q2_16, shift, q2_8, has_glare, is_low_snr_glare);
 
 #elif BOBCAT_FEC_TU_ISA == 1
     // 128-bit SSSE3 path (pure SSE2 + SSSE3, 0 SSE4.1!)
     const __m128i v_min16    = _mm_set1_epi16(-32767);
-    const __m128i v_max16    = _mm_set1_epi16(32767);
-    const __m128i v_max32766 = _mm_set1_epi16(32766);
     const __m128i v_cap64    = _mm_set1_epi16(64);
     const __m128i v_zero     = _mm_setzero_si128();
     const __m128i bits_m8    = _mm_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128);
@@ -1071,135 +1090,138 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
     if (q2_8 < 1) q2_8 = 1;
     if (q2_8 > 127) q2_8 = 127;
 
-    const __m128i v_inv_scale = _mm_set1_epi16(kRecipQ15[q2_8]);
-    const uint8_t *lut_ptr = !has_glare ? kLutLinear : kLutBayesGlare[is_low_snr_glare ? 1 : 0];
-    const __m128i lut0 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 0));
-    const __m128i lut1 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 16));
-    const __m128i lut2 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 32));
-    const __m128i lut3 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 48));
+    // Bound constant lifetimes to one row. This keeps the sorting network
+    // and the saturation/halo computation in separate register sets.
+    auto emit = [](const int16_t *raw_q3, int8_t *out_q4, uint8_t sm, bool saturated, bool macro_halo,
+                   int16_t active_q2_16, int shift, int16_t q2_8, bool has_glare,
+                   bool is_low_snr_glare) __attribute__((noinline)) {
+        const __m128i v_min16 = _mm_set1_epi16(-32767);
+        const __m128i v_max16 = _mm_set1_epi16(32767);
+        const __m128i v_max32766 = _mm_set1_epi16(32766);
+        const __m128i v_zero = _mm_setzero_si128();
+        const __m128i bits_m8 = _mm_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128);
+        const __m128i v_inv_scale = _mm_set1_epi16(kRecipQ15[q2_8]);
+        const uint8_t *lut_ptr = !has_glare ? kLutLinear : kLutBayesGlare[is_low_snr_glare ? 1 : 0];
+        const __m128i lut0 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 0));
+        const __m128i lut1 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 16));
+        const __m128i lut2 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 32));
+        const __m128i lut3 = _mm_load_si128(reinterpret_cast<const __m128i *>(lut_ptr + 48));
 
-    const __m128i v_255  = _mm_set1_epi16(255);
-    const __m128i v_neg1 = _mm_set1_epi16(-1);
-    const __m128i v_63_8 = _mm_set1_epi8(63);
-    const __m128i v_15_8 = _mm_set1_epi8(15);
-    const __m128i v_16_8 = _mm_set1_epi8(16);
-    const __m128i v_32_8 = _mm_set1_epi8(32);
-    const __m128i v_48_8 = _mm_set1_epi8(48);
-    const __m128i v_hi80 = _mm_set1_epi8(-128);
+        const __m128i v_255 = _mm_set1_epi16(255);
+        const __m128i v_neg1 = _mm_set1_epi16(-1);
+        const __m128i v_63_8 = _mm_set1_epi8(63);
+        const __m128i v_15_8 = _mm_set1_epi8(15);
+        const __m128i v_16_8 = _mm_set1_epi8(16);
+        const __m128i v_32_8 = _mm_set1_epi8(32);
+        const __m128i v_48_8 = _mm_set1_epi8(48);
+        const __m128i v_hi80 = _mm_set1_epi8(-128);
 
-    const int16_t pos_floor = static_cast<int16_t>(active_q2_16 >> 2);
-    const int32_t fl32      = static_cast<int32_t>(active_q2_16) + (active_q2_16 >> 2);
-    const int16_t flat_min  = static_cast<int16_t>(fl32 > 32766 ? 32766 : fl32);
-    const int32_t pk32      = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 3);
-    const int16_t peak_min  = static_cast<int16_t>(pk32 > 32766 ? 32766 : pk32);
-    const int16_t diff_min  = static_cast<int16_t>(active_q2_16 - (active_q2_16 >> 2));
-    const int32_t df32      = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 1);
-    const int16_t diff_max  = static_cast<int16_t>(df32 > 32766 ? 32766 : df32);
+        const int16_t pos_floor = static_cast<int16_t>(active_q2_16 >> 2);
+        const int32_t fl32 = static_cast<int32_t>(active_q2_16) + (active_q2_16 >> 2);
+        const int16_t flat_min = static_cast<int16_t>(fl32 > 32766 ? 32766 : fl32);
+        const int32_t pk32 = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 3);
+        const int16_t peak_min = static_cast<int16_t>(pk32 > 32766 ? 32766 : pk32);
+        const int16_t diff_min = static_cast<int16_t>(active_q2_16 - (active_q2_16 >> 2));
+        const int32_t df32 = static_cast<int32_t>(active_q2_16) * 2 + (active_q2_16 >> 1);
+        const int16_t diff_max = static_cast<int16_t>(df32 > 32766 ? 32766 : df32);
 
-    const __m128i v_pos_floor = _mm_set1_epi16(pos_floor);
-    const __m128i v_peak_min1 = _mm_set1_epi16(static_cast<int16_t>(peak_min - 1));
-    const __m128i v_diff_min1 = _mm_set1_epi16(static_cast<int16_t>(diff_min - 1));
-    const __m128i v_diff_max  = _mm_set1_epi16(diff_max);
-    const __m128i v_flat_min  = _mm_set1_epi16(flat_min);
-    const __m128i shift_cnt   = _mm_cvtsi32_si128(shift);
+        const __m128i v_pos_floor = _mm_set1_epi16(pos_floor);
+        const __m128i v_peak_min1 = _mm_set1_epi16(static_cast<int16_t>(peak_min - 1));
+        const __m128i v_diff_min1 = _mm_set1_epi16(static_cast<int16_t>(diff_min - 1));
+        const __m128i v_diff_max = _mm_set1_epi16(diff_max);
+        const __m128i v_flat_min = _mm_set1_epi16(flat_min);
+        const __m128i shift_cnt = _mm_cvtsi32_si128(shift);
 
-    const __m128i shuf_s1 = _mm_setr_epi8(2,3, 0,1, 6,7, 4,5, 10,11, 8,9, 14,15, 12,13);
-    const __m128i shuf_s2 = _mm_setr_epi8(4,5, 6,7, 0,1, 2,3, 12,13, 14,15, 8,9, 10,11);
+        const __m128i shuf_s1 = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+        const __m128i shuf_s2 = _mm_setr_epi8(4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11);
 
-    auto blend128 = [](const __m128i &f_val, const __m128i &t_val, const __m128i &mask) noexcept -> __m128i {
-        return _mm_or_si128(_mm_and_si128(mask, t_val), _mm_andnot_si128(mask, f_val));
-    };
-    auto swizzle16 = [&](const __m128i &tbl, const __m128i &idx) noexcept -> __m128i {
-        const __m128i oob = _mm_or_si128(_mm_cmpgt_epi8(v_zero, idx), _mm_cmpgt_epi8(idx, v_15_8));
-        return _mm_shuffle_epi8(tbl, _mm_or_si128(idx, _mm_and_si128(oob, v_hi80)));
-    };
+        auto blend128 = [](const __m128i &f_val, const __m128i &t_val,
+                           const __m128i &mask) noexcept -> __m128i {
+            return _mm_or_si128(_mm_and_si128(mask, t_val), _mm_andnot_si128(mask, f_val));
+        };
+        auto swizzle16 = [&](const __m128i &tbl, const __m128i &idx) noexcept -> __m128i {
+            const __m128i oob = _mm_or_si128(_mm_cmpgt_epi8(v_zero, idx), _mm_cmpgt_epi8(idx, v_15_8));
+            return _mm_shuffle_epi8(tbl, _mm_or_si128(idx, _mm_and_si128(oob, v_hi80)));
+        };
 
-    for (int r = 0; r < 14; ++r) {
-        __m128i vlo = _mm_max_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(raw_q3 + r * 16)), v_min16);
-        __m128i vhi = _mm_max_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(raw_q3 + r * 16 + 8)), v_min16);
-        uint16_t sm = 0u;
-        if constexpr (HasSat) {
-            sm = load_le16_q(sat_mask28 + 2 * r);
-            if (__builtin_expect(sm != 0u, 0)) {
-                vlo = _mm_min_epi16(vlo, v_max32766);
-                vhi = _mm_min_epi16(vhi, v_max32766);
-                const __m128i sm_lo = _mm_set1_epi16(static_cast<int16_t>(sm & 0xFFu));
-                const __m128i sm_hi = _mm_set1_epi16(static_cast<int16_t>((sm >> 8u) & 0xFFu));
-                vlo = blend128(vlo, v_max16, _mm_cmpeq_epi16(_mm_and_si128(sm_lo, bits_m8), bits_m8));
-                vhi = blend128(vhi, v_max16, _mm_cmpeq_epi16(_mm_and_si128(sm_hi, bits_m8), bits_m8));
+        {
+            __m128i vlo = _mm_max_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(raw_q3)), v_min16);
+            if constexpr (HasSat) {
+                if (__builtin_expect(saturated, 0)) {
+                    vlo = _mm_min_epi16(vlo, v_max32766);
+                    const __m128i sm_lo = _mm_set1_epi16(static_cast<int16_t>(sm & 0xFFu));
+                    vlo = blend128(vlo, v_max16, _mm_cmpeq_epi16(_mm_and_si128(sm_lo, bits_m8), bits_m8));
+                }
             }
-        }
 
-        if (__builtin_expect(has_glare, 0)) {
-            const __m128i lo_s1  = _mm_shuffle_epi8(vlo, shuf_s1);
-            const __m128i hi_s1  = _mm_shuffle_epi8(vhi, shuf_s1);
-            const __m128i lo_mn1 = _mm_min_epi16(vlo, lo_s1), lo_mx1 = _mm_max_epi16(vlo, lo_s1);
-            const __m128i hi_mn1 = _mm_min_epi16(vhi, hi_s1), hi_mx1 = _mm_max_epi16(vhi, hi_s1);
-            const __m128i lo_mn  = _mm_min_epi16(lo_mn1, _mm_shuffle_epi8(lo_mn1, shuf_s2));
-            const __m128i lo_mx  = _mm_max_epi16(lo_mx1, _mm_shuffle_epi8(lo_mx1, shuf_s2));
-            const __m128i hi_mn  = _mm_min_epi16(hi_mn1, _mm_shuffle_epi8(hi_mn1, shuf_s2));
-            const __m128i hi_mx  = _mm_max_epi16(hi_mx1, _mm_shuffle_epi8(hi_mx1, shuf_s2));
+            if (__builtin_expect(macro_halo, 0)) {
+                const __m128i lo_s1 = _mm_shuffle_epi8(vlo, shuf_s1);
+                const __m128i lo_mn1 = _mm_min_epi16(vlo, lo_s1), lo_mx1 = _mm_max_epi16(vlo, lo_s1);
+                const __m128i lo_mn = _mm_min_epi16(lo_mn1, _mm_shuffle_epi8(lo_mn1, shuf_s2));
+                const __m128i lo_mx = _mm_max_epi16(lo_mx1, _mm_shuffle_epi8(lo_mx1, shuf_s2));
 
-            const __m128i pos_lo = _mm_cmpgt_epi16(lo_mn, v_pos_floor);
-            const __m128i pos_hi = _mm_cmpgt_epi16(hi_mn, v_pos_floor);
-            const uint32_t cbits = static_cast<uint32_t>(_mm_movemask_epi8(_mm_packs_epi16(pos_lo, pos_hi))) & 0x1111u;
-            const bool macro_halo = ((cbits & (cbits - 1u)) != 0u) || (HasSat && sm != 0u);
-            if (macro_halo) {
-                __m128i sat_lo = v_zero, sat_hi = v_zero;
+                const __m128i pos_lo = _mm_cmpgt_epi16(lo_mn, v_pos_floor);
+                __m128i sat_lo = v_zero;
                 if constexpr (HasSat) {
-                    if (sm != 0u) {
+                    if (saturated) {
                         sat_lo = _mm_cmpeq_epi16(lo_mx, v_max16);
-                        sat_hi = _mm_cmpeq_epi16(hi_mx, v_max16);
                     }
                 }
-                const __m128i halo_lo = _mm_andnot_si128(sat_lo, _mm_and_si128(pos_lo, _mm_cmpgt_epi16(lo_mx, v_peak_min1)));
-                const __m128i halo_hi = _mm_andnot_si128(sat_hi, _mm_and_si128(pos_hi, _mm_cmpgt_epi16(hi_mx, v_peak_min1)));
-                const __m128i df_lo   = _mm_subs_epi16(lo_mx, lo_mn);
-                const __m128i df_hi   = _mm_subs_epi16(hi_mx, hi_mn);
-                const __m128i stp_lo  = _mm_cmpgt_epi16(df_lo, v_diff_max);
-                const __m128i stp_hi  = _mm_cmpgt_epi16(df_hi, v_diff_max);
-                const __m128i ok_lo   = _mm_andnot_si128(stp_lo, _mm_cmpgt_epi16(df_lo, v_diff_min1));
-                const __m128i ok_hi   = _mm_andnot_si128(stp_hi, _mm_cmpgt_epi16(df_hi, v_diff_min1));
-                const __m128i act_lo  = _mm_and_si128(halo_lo, ok_lo);
-                const __m128i act_hi  = _mm_and_si128(halo_hi, ok_hi);
-                const __m128i clr_lo  = _mm_and_si128(_mm_andnot_si128(ok_lo, halo_lo),
-                                                      _mm_or_si128(stp_lo, _mm_cmpgt_epi16(lo_mn, v_flat_min)));
-                const __m128i clr_hi  = _mm_and_si128(_mm_andnot_si128(ok_hi, halo_hi),
-                                                      _mm_or_si128(stp_hi, _mm_cmpgt_epi16(hi_mn, v_flat_min)));
-                const __m128i ped_lo  = _mm_add_epi16(_mm_and_si128(lo_mx, lo_mn), _mm_srai_epi16(_mm_xor_si128(lo_mx, lo_mn), 1));
-                const __m128i ped_hi  = _mm_add_epi16(_mm_and_si128(hi_mx, hi_mn), _mm_srai_epi16(_mm_xor_si128(hi_mx, hi_mn), 1));
+                const __m128i halo_lo =
+                    _mm_andnot_si128(sat_lo, _mm_and_si128(pos_lo, _mm_cmpgt_epi16(lo_mx, v_peak_min1)));
+                const __m128i df_lo = _mm_subs_epi16(lo_mx, lo_mn);
+                const __m128i stp_lo = _mm_cmpgt_epi16(df_lo, v_diff_max);
+                const __m128i ok_lo = _mm_andnot_si128(stp_lo, _mm_cmpgt_epi16(df_lo, v_diff_min1));
+                const __m128i act_lo = _mm_and_si128(halo_lo, ok_lo);
+                const __m128i clr_lo =
+                    _mm_and_si128(_mm_andnot_si128(ok_lo, halo_lo),
+                                  _mm_or_si128(stp_lo, _mm_cmpgt_epi16(lo_mn, v_flat_min)));
+                const __m128i ped_lo = _mm_add_epi16(_mm_and_si128(lo_mx, lo_mn),
+                                                     _mm_srai_epi16(_mm_xor_si128(lo_mx, lo_mn), 1));
                 __m128i d_lo = _mm_sub_epi16(vlo, ped_lo);
-                __m128i d_hi = _mm_sub_epi16(vhi, ped_hi);
                 d_lo = blend128(d_lo, v_neg1, _mm_cmpeq_epi16(d_lo, v_zero));
-                d_hi = blend128(d_hi, v_neg1, _mm_cmpeq_epi16(d_hi, v_zero));
                 vlo = _mm_andnot_si128(clr_lo, blend128(vlo, d_lo, act_lo));
-                vhi = _mm_andnot_si128(clr_hi, blend128(vhi, d_hi, act_hi));
                 if constexpr (HasSat) {
-                    if (sm != 0u) {
+                    if (saturated) {
                         vlo = _mm_andnot_si128(_mm_and_si128(sat_lo, _mm_cmpgt_epi16(vlo, v_zero)), vlo);
-                        vhi = _mm_andnot_si128(_mm_and_si128(sat_hi, _mm_cmpgt_epi16(vhi, v_zero)), vhi);
                     }
                 }
             }
+
+            const __m128i is_z8 = _mm_packs_epi16(_mm_cmpeq_epi16(vlo, v_zero), _mm_cmpeq_epi16(vlo, v_zero));
+            const __m128i sgn8 = _mm_packs_epi16(_mm_srai_epi16(vlo, 15), _mm_srai_epi16(vlo, 15));
+            const __m128i a8_lo = _mm_min_epi16(_mm_srl_epi16(_mm_abs_epi16(vlo), shift_cnt), v_255);
+            const __m128i u_lo = _mm_mulhrs_epi16(_mm_slli_epi16(a8_lo, 5), v_inv_scale);
+            const __m128i u8 = _mm_min_epu8(_mm_packus_epi16(u_lo, u_lo), v_63_8);
+
+            const __m128i y0 = swizzle16(lut0, u8);
+            const __m128i y1 = swizzle16(lut1, _mm_sub_epi8(u8, v_16_8));
+            const __m128i y2 = swizzle16(lut2, _mm_sub_epi8(u8, v_32_8));
+            const __m128i y3 = swizzle16(lut3, _mm_sub_epi8(u8, v_48_8));
+
+            const __m128i mag_q5 =
+                _mm_andnot_si128(is_z8, _mm_or_si128(_mm_or_si128(y0, y1), _mm_or_si128(y2, y3)));
+            const __m128i mag_q4 = _mm_avg_epu8(mag_q5, v_zero);
+            const __m128i signed_q4 = _mm_sub_epi8(_mm_xor_si128(mag_q4, sgn8), sgn8);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(out_q4), signed_q4);
         }
-
-        const __m128i is_z8 = _mm_packs_epi16(_mm_cmpeq_epi16(vlo, v_zero), _mm_cmpeq_epi16(vhi, v_zero));
-        const __m128i sgn8  = _mm_packs_epi16(_mm_srai_epi16(vlo, 15), _mm_srai_epi16(vhi, 15));
-        const __m128i a8_lo = _mm_min_epi16(_mm_srl_epi16(_mm_abs_epi16(vlo), shift_cnt), v_255);
-        const __m128i a8_hi = _mm_min_epi16(_mm_srl_epi16(_mm_abs_epi16(vhi), shift_cnt), v_255);
-        const __m128i u_lo  = _mm_mulhrs_epi16(_mm_slli_epi16(a8_lo, 5), v_inv_scale);
-        const __m128i u_hi  = _mm_mulhrs_epi16(_mm_slli_epi16(a8_hi, 5), v_inv_scale);
-        const __m128i u8    = _mm_min_epu8(_mm_packus_epi16(u_lo, u_hi), v_63_8);
-
-        const __m128i y0 = swizzle16(lut0, u8);
-        const __m128i y1 = swizzle16(lut1, _mm_sub_epi8(u8, v_16_8));
-        const __m128i y2 = swizzle16(lut2, _mm_sub_epi8(u8, v_32_8));
-        const __m128i y3 = swizzle16(lut3, _mm_sub_epi8(u8, v_48_8));
-
-        const __m128i mag_q5 = _mm_andnot_si128(is_z8, _mm_or_si128(_mm_or_si128(y0, y1), _mm_or_si128(y2, y3)));
-        const __m128i mag_q4 = _mm_avg_epu8(mag_q5, v_zero);
-        const __m128i signed_q4 = _mm_sub_epi8(_mm_xor_si128(mag_q4, sgn8), sgn8);
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(out_q4 + r * 16), signed_q4);
+    };
+    auto two_quads = [](const int16_t *row, int16_t active_q2_16) __attribute__((noinline)) {
+        // A quad qualifies only if all four of its samples exceed the floor.
+        const __m128i floor = _mm_set1_epi16(active_q2_16 >> 2);
+        const auto lo = _mm_cmpgt_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(row)), floor);
+        const auto hi = _mm_cmpgt_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(row + 8)), floor);
+        const unsigned positive = _mm_movemask_epi8(_mm_packs_epi16(lo, hi));
+        const unsigned quads = positive & (positive >> 1) & (positive >> 2) & (positive >> 3) & 0x1111u;
+        return (quads & (quads - 1u)) != 0;
+    };
+    for (int r = 0; r < 14; ++r) {
+        const int16_t *row = raw_q3 + 16 * r;
+        const uint16_t sm = HasSat ? load_le16_q(sat_mask28 + 2 * r) : 0;
+        const bool halo = has_glare && (sm != 0 || two_quads(row, active_q2_16));
+        for (int offset = 0; offset < 16; offset += 8)
+            emit(row + offset, out_q4 + 16 * r + offset, static_cast<uint8_t>(sm >> offset), sm != 0, halo,
+                 active_q2_16, shift, q2_8, has_glare, is_low_snr_glare);
     }
 
 #elif BOBCAT_FEC_TU_ISA == 4

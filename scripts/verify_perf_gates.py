@@ -119,6 +119,9 @@ ALLOWED_FIXED_PP_MACROS: Set[str] = {
     "BOBCAT_FEC_GCC_X86_RELEASE",
     "BOBCAT_WASM_ONLY", "NDEBUG", "PLT_MODE", "SCALAR", "WIDE", "STAGED", "__SSE4_1__",
     "BOBCAT_WIRE_TU_NS",
+    "BOBCAT_HAS_FEC_SCALAR",
+    "BOBCAT_ENABLE_REGIME_SHORT", "BOBCAT_ENABLE_REGIME_TBCC",
+    "BOBCAT_ENABLE_REGIME_PLOTKIN", "BOBCAT_ENABLE_REGIME_LDPC",
     "__wasm__",
     "__wasm_simd128__",
     "__AVX2__",
@@ -1704,7 +1707,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 f"core_invariants={c99_cnts}, primary_floors={exp_cnts}"
             )
 
-    # 2. Dual 4-Way Frozen BOBCAT_1.0 (18-symbol) + BOBCAT_SOFT_DECISION_1.0 (67-symbol) ABI check
+    # 2. Dual 4-Way Frozen BOBCAT_1.0 (23-symbol) + BOBCAT_SOFT_DECISION_1.0 (67-symbol) ABI check
     raw_sd_cnt = anchor_cfg.get("sd_abi_export_count", 67)
     expected_sd_abi_exports = raw_sd_cnt if (isinstance(raw_sd_cnt, int) and not isinstance(raw_sd_cnt, bool) and raw_sd_cnt > 0) else 67
     fec_ver_node = str(anchor_cfg.get("abi_version_node", "BOBCAT_1.0"))
@@ -1953,8 +1956,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
 
         def _expand_kt_inc(m_i: re.Match[str]) -> str:
             cand_sd = f"src/soft_decision/{m_i.group(1)}"
-            cand_legacy = f"src/{m_i.group(1)}"
-            full_inc = cand_sd if cand_sd in files else cand_legacy
+            cand_baseline = f"src/{m_i.group(1)}"
+            full_inc = cand_sd if cand_sd in files else cand_baseline
             if full_inc not in files:
                 errors.append(f"{hdr_rel} includes missing {cand_sd}")
                 return ""
@@ -3583,11 +3586,11 @@ def deterministic_h0_seed_hash(cell: str, shard: str = "0", split: str = "releas
     return hashlib.sha256(f"B1/alarms/{cell}/{shard}/{split}/0".encode("ascii")).hexdigest()
 
 
-LEGACY_V100_BASELINE_SHA64 = "11752ccacb2f7236f174bc7b252a8142b6396aaa000000000000000000000000"
-LEGACY_V101_ALARMS_BASELINE_SHA64 = "c8f1606de4b0b0a86cb02fa9b40b0175b5c4f4a8000000000000000000000000"
-LEGACY_BASELINE_ALARM_SHAS: Tuple[str, ...] = (
-    LEGACY_V100_BASELINE_SHA64,
-    LEGACY_V101_ALARMS_BASELINE_SHA64,
+RELEASE_BASELINE_SHA64 = "11752ccacb2f7236f174bc7b252a8142b6396aaa000000000000000000000000"
+RELEASE_ALARMS_BASELINE_SHA64 = "c8f1606de4b0b0a86cb02fa9b40b0175b5c4f4a8000000000000000000000000"
+RELEASE_BASELINE_ALARM_SHAS: Tuple[str, ...] = (
+    RELEASE_BASELINE_SHA64,
+    RELEASE_ALARMS_BASELINE_SHA64,
 )
 
 # Canonical 3,145,728-trial H0_golay_m17_public_np digests binding 24 data + 128 ref LLRs & 0 accepts.
@@ -3602,12 +3605,12 @@ def compute_latency_trace_hash(
     jobs: int,
     ns: int,
     cycles: int,
-    legacy_v100: bool = False,
+    baseline_v100: bool = False,
 ) -> str:
     """Recompute bench_bobcat.cpp per-block latency trace_hash (big-endian u64 serialization)."""
     payload = (
         struct.pack(">QQQ", block, ns, cycles)
-        if legacy_v100
+        if baseline_v100
         else struct.pack(">QQQQ", block, jobs, ns, cycles)
     )
     return hashlib.sha256(cell.encode("ascii") + impl.encode("ascii") + payload).hexdigest()
@@ -3876,7 +3879,7 @@ MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS: Dict[str, str] = {
 }
 
 # QA-owned mandatory release quality pairs -> (expected_rival_impl, min_gain_db_at_fer_1e2).
-# - Non-legacy release_extended bundles enforce MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS directly:
+# - Extended release_extended bundles enforce MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS directly:
 # * P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.99 dB)
 # * P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs t=3 BDD; ~+1.91 dB)
 # - Supplemental P_golay_m17 (>= 1.15 dB) measures pol_q1 (odds_bits=4, 16:1 runner-up posterior odds)
@@ -4127,24 +4130,24 @@ def evaluate_csv_bundle(
                 continue
             pre_shas = {r["sha"].strip() for r in pre_rows if "sha" in r}
             if pre_name == "latency.csv":
-                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                if (pre_shas and pre_shas != {RELEASE_BASELINE_SHA64}) or any(
                     r["cell"] in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS or r["cell"] == "A_verify_64cand_analytic"
                     for r in pre_rows
                 ):
                     return True
             elif pre_name == "quality.csv":
-                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                if (pre_shas and pre_shas != {RELEASE_BASELINE_SHA64}) or any(
                     r.get("split") == EXTENDED_SPLIT or r.get("pair") in MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS
                     for r in pre_rows
                 ):
                     return True
             elif pre_name == "alarms.csv":
-                if (pre_shas and not pre_shas.issubset(set(LEGACY_BASELINE_ALARM_SHAS))) or any(
+                if (pre_shas and not pre_shas.issubset(set(RELEASE_BASELINE_ALARM_SHAS))) or any(
                     r.get("cell") == "H0_golay_m17_public_np" for r in pre_rows
                 ):
                     return True
             elif pre_name == "golden.csv":
-                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                if (pre_shas and pre_shas != {RELEASE_BASELINE_SHA64}) or any(
                     r.get("fixture_set") == "vara_hf_ir_ctrl_qrn_fs" for r in pre_rows
                 ):
                     return True
@@ -5356,9 +5359,9 @@ def evaluate_csv_bundle(
                         )
                         continue
                     if require_release_inventory:
-                        row_legacy = r["sha"].strip() == LEGACY_V100_BASELINE_SHA64
+                        row_baseline = r["sha"].strip() == RELEASE_BASELINE_SHA64
                         exp_th = compute_latency_trace_hash(
-                            cell_s, impl_s, blk, jobs, ns, cyc, legacy_v100=row_legacy
+                            cell_s, impl_s, blk, jobs, ns, cyc, baseline_v100=row_baseline
                         )
                         if r["trace_hash"].strip() != exp_th:
                             errors.append(
@@ -5600,7 +5603,7 @@ def evaluate_csv_bundle(
             for b_cid, b_cm, b_im in base_inc_blocks:
                 base_inc_impls.setdefault((b_cid, b_cm), set()).add(b_im)
 
-            legacy_latency_cell_migrations: Dict[str, str] = {
+            baseline_latency_cell_migrations: Dict[str, str] = {
                 "A_verify_64cand_cell": "A_verify_64cand_analytic",
             }
 
@@ -5687,11 +5690,11 @@ def evaluate_csv_bundle(
                         errors.append(
                             f"{tag}/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid_s}', 'warm')"
                         )
-                    if side_is_extended or (s_shas and s_shas != {LEGACY_V100_BASELINE_SHA64}):
+                    if side_is_extended or (s_shas and s_shas != {RELEASE_BASELINE_SHA64}):
                         for extended_cid, extended_im in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS.items():
                             if (extended_cid, "warm") not in s_med:
                                 errors.append(
-                                    f"{tag}/latency.csv: missing mandatory non-legacy cell ('{extended_cid}', 'warm')"
+                                    f"{tag}/latency.csv: missing mandatory extended cell ('{extended_cid}', 'warm')"
                                 )
                             if (extended_cid, "warm", extended_im) not in s_inc_by_impl:
                                 errors.append(
@@ -5734,8 +5737,8 @@ def evaluate_csv_bundle(
             # workload metadata, and cross-revision environment/clock parity!
             for (b_cid, b_cm), b_ims in sorted(base_inc_impls.items()):
                 eff_cid = b_cid
-                if (eff_cid, b_cm) not in cand_med and b_cid in legacy_latency_cell_migrations:
-                    mig_cid = legacy_latency_cell_migrations[b_cid]
+                if (eff_cid, b_cm) not in cand_med and b_cid in baseline_latency_cell_migrations:
+                    mig_cid = baseline_latency_cell_migrations[b_cid]
                     if (mig_cid, b_cm) in cand_med:
                         eff_cid = mig_cid
                 for req_im in sorted(b_ims):
@@ -5825,8 +5828,8 @@ def evaluate_csv_bundle(
             mr_num, mr_den = max_reg_pct.as_integer_ratio()
             for (cid, cache_mode), (b_ns, b_jobs) in base_med.items():
                 target_cid = cid
-                if (target_cid, cache_mode) not in cand_med and cid in legacy_latency_cell_migrations:
-                    migrated_cid = legacy_latency_cell_migrations[cid]
+                if (target_cid, cache_mode) not in cand_med and cid in baseline_latency_cell_migrations:
+                    migrated_cid = baseline_latency_cell_migrations[cid]
                     if (migrated_cid, cache_mode) in cand_med:
                         target_cid = migrated_cid
                 if (target_cid, cache_mode) not in cand_med:
@@ -5877,7 +5880,7 @@ def evaluate_csv_bundle(
                 if c_ns * b_jobs * (100 * mr_den) > b_ns * c_jobs * (100 * mr_den + mr_num):
                     errors.append(f"latency.csv cell {cid} ({cache_mode}): candidate regressed > {max_reg_pct}% vs baseline")
 
-            rev_latency_migrations: Dict[str, str] = {v: k for k, v in legacy_latency_cell_migrations.items()}
+            rev_latency_migrations: Dict[str, str] = {v: k for k, v in baseline_latency_cell_migrations.items()}
             for (cid, cache_mode), (c_ns, c_jobs) in cand_med.items():
                 candidate_keys = [cid, f"{cid}:{cache_mode}"]
                 if cid in rev_latency_migrations:
@@ -5984,8 +5987,8 @@ def run_selftest(repo_root: Path) -> int:
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None], Tuple[str, ...]]] = [
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
             ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
-        ("anchor.json abi_export_count drift 18->50", lambda m: m.__setitem__(
-            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 18', '"abi_export_count": 50', 1)),
+        ("anchor.json abi_export_count drift 23->50", lambda m: m.__setitem__(
+            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 23', '"abi_export_count": 50', 1)),
             ("AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json",)),
         ("A1 soft_decision.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
             "include/bobcat/soft_decision.h",
@@ -6277,7 +6280,7 @@ def run_selftest(repo_root: Path) -> int:
             ("AGENTS.md must contain exactly 1 column-0 '### Repo Spec Anchor",)),
         ("missing export in src/fec/bobcat.map", lambda m: m.__setitem__(
             "src/fec/bobcat.map", m["src/fec/bobcat.map"].replace("bobcat_decode_soft;", "")),
-            ("4-way BOBCAT_1.0 ABI symbol mismatch (expected 18): header=18, map=17",)),
+            ("4-way BOBCAT_1.0 ABI symbol mismatch (expected 23): header=23, map=22",)),
         ("missing export in src/soft_decision/bobcat_soft_decision.map", lambda m: m.__setitem__(
             "src/soft_decision/bobcat_soft_decision.map", m["src/soft_decision/bobcat_soft_decision.map"].replace("bobcat_verify;", "")),
             ("4-way BOBCAT_SOFT_DECISION_1.0 ABI symbol mismatch (expected 67): header=67, map=66",)),
@@ -6757,7 +6760,7 @@ def run_selftest(repo_root: Path) -> int:
     expect(not evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5"), mock_reg, expected_h0_sha=h64, require_release_inventory=False),
            "Valid --expected-h0-sha falsely failed")
 
-    # Full release-inventory self-tests on BOTH results/*.csv AND a synthetic non-legacy release_extended bundle
+    # Full release-inventory self-tests on BOTH results/*.csv AND a synthetic extended release_extended bundle
     res_dir = repo_root / "results"
     if all((res_dir / fn).is_file() for fn in ("latency.csv", "quality.csv", "alarms.csv", "golden.csv")):
         rel_base = {
@@ -6808,7 +6811,7 @@ def run_selftest(repo_root: Path) -> int:
                 int(r["jobs"]),
                 int(r["ns"]),
                 int(r["cycles"]),
-                legacy_v100=(r["sha"].strip() == LEGACY_V100_BASELINE_SHA64),
+                baseline_v100=(r["sha"].strip() == RELEASE_BASELINE_SHA64),
             )
             return True
 
@@ -6873,7 +6876,7 @@ def run_selftest(repo_root: Path) -> int:
                 lw.writerow([r[c] for c in LATENCY_COLS])
 
             # Quality: rewrite to release_extended with deterministic seeds, inject the exact MSK80 replay
-            # counts (+0.253 dB >= 0.20 dB), extend P_ldpc_datac0 to 500..550 cdb (matching non-legacy
+            # counts (+0.253 dB >= 0.20 dB), extend P_ldpc_datac0 to 500..550 cdb (matching extended
             # bench_bobcat.cpp:4415), and synthesize P_golay_m17_search & P_golay_m17_public_np if absent!
             q_rows, qerr = _parse_csv_strict(src_bundle["quality.csv"], QUALITY_COLS, "extended_qual")
             assert not qerr
@@ -7198,7 +7201,7 @@ def run_selftest(repo_root: Path) -> int:
 
             # Fix 2: Non-baseline candidate SHA with A_ldpc_ft8_bp25_multi removed -> MUST fail!
             new_sha = "9" * 64
-            mut_nonlegacy_no_multi = {
+            mut_nonbaseline_no_multi = {
                 "latency.csv": _mutate_csv_rows(
                     bundle["latency.csv"],
                     LATENCY_COLS,
@@ -7216,8 +7219,8 @@ def run_selftest(repo_root: Path) -> int:
                 ),
             }
             expect(
-                bool(evaluate_csv_bundle(bundle, mut_nonlegacy_no_multi, {}, decimal.Decimal("5"))),
-                f"{tag} (): non-legacy candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
+                bool(evaluate_csv_bundle(bundle, mut_nonbaseline_no_multi, {}, decimal.Decimal("5"))),
+                f"{tag} (): extended candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
             )
 
         _run_release_bundle_checks(rel_base, "results_basic")
@@ -7860,7 +7863,7 @@ def run_selftest(repo_root: Path) -> int:
                 f"deleting mandatory '{drop_extended_cell}' from release_extended baseline/alarms.csv was not rejected",
             )
 
-        # 2) Every individual deletion of the 17 mandatory suites from legacy baseline baseline/alarms.csv MUST fail!
+        # 2) Every individual deletion of the 17 mandatory suites from baseline baseline/alarms.csv MUST fail!
         basic_alm_rows, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r7_basic_a")
         basic_alm_cells = [r["cell"] for r in basic_alm_rows]
         if len(basic_alm_cells) in (17, 18):
@@ -7913,7 +7916,7 @@ def run_selftest(repo_root: Path) -> int:
 
         # 4) & Explicit three-part migration contract (100% idempotent even if results/ is
         # already canonical release_extended or the same-split migration fixture, never duplicating M17 rows):
-        # (a) Cross-protocol split="release" legacy baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed
+        # (a) Cross-protocol split="release" baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed
         # (preserving / cross-protocol provenance protection);
         # (b) Canonical split=EXTENDED_SPLIT baseline -> canonical split=EXTENDED_SPLIT candidate MUST pass;
         # (c) Additive same-protocol (split="release") baseline -> extended-inventory migration adding ONLY exact
@@ -7921,9 +7924,9 @@ def run_selftest(repo_root: Path) -> int:
         # pairs (including prefix lookalikes P_golay_m17_search_extra / P_golay_m17_public_np_extra) MUST fail!
         # Authentic pinned baseline split="release" P_ldpc_datac0 counters across 100..450 cdb (4,500 frames/pt;
         # bobcat crosses FER=0.01 @ 2.319 dB vs ref_datac0_bp25 @ 2.778 dB, +0.459 dB >= 0.25 dB) so
-        # reconstructing a legacy baseline fixture from any valid release_extended results/ (where real release_extended
+        # reconstructing a baseline fixture from any valid release_extended results/ (where real release_extended
         # ref_datac0_bp25 crosses FER=0.01 at ~4.733 dB > 4.50 dB) never leaves DATAC0 unbracketed ()!
-        legacy_basic_datac0_counts: Dict[int, Dict[str, Tuple[int, int, int]]] = {
+        baseline_basic_datac0_counts: Dict[int, Dict[str, Tuple[int, int, int]]] = {
             100: {"bobcat": (2890, 1504, 106), "ref_datac0_bp25": (1710, 2790, 0)},
             150: {"bobcat": (3811, 670, 19), "ref_datac0_bp25": (2942, 1558, 0)},
             200: {"bobcat": (4305, 190, 5), "ref_datac0_bp25": (3938, 562, 0)},
@@ -7934,7 +7937,7 @@ def run_selftest(repo_root: Path) -> int:
             450: {"bobcat": (4500, 0, 0), "ref_datac0_bp25": (4500, 0, 0)},
         }
 
-        def _build_canonical_legacy_basic_bundle(src_extended_override: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        def _build_canonical_baseline_basic_bundle(src_extended_override: Optional[Dict[str, str]] = None) -> Dict[str, str]:
             if src_extended_override is None:
                 base_q_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r8_base_q")
                 base_q_pairs = {r["pair"] for r in base_q_chk}
@@ -7942,10 +7945,10 @@ def run_selftest(repo_root: Path) -> int:
                 base_a_chk, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r8_base_a")
                 base_g_chk, _ = _parse_csv_strict(rel_base["golden.csv"], GOLDEN_COLS, "r8_base_g")
                 is_true_basic = (
-                    {r["sha"] for r in base_l_chk} == {LEGACY_V100_BASELINE_SHA64}
-                    and {r["sha"] for r in base_q_chk} == {LEGACY_V100_BASELINE_SHA64}
-                    and {r["sha"] for r in base_g_chk} == {LEGACY_V100_BASELINE_SHA64}
-                    and {r["sha"] for r in base_a_chk}.issubset(set(LEGACY_BASELINE_ALARM_SHAS))
+                    {r["sha"] for r in base_l_chk} == {RELEASE_BASELINE_SHA64}
+                    and {r["sha"] for r in base_q_chk} == {RELEASE_BASELINE_SHA64}
+                    and {r["sha"] for r in base_g_chk} == {RELEASE_BASELINE_SHA64}
+                    and {r["sha"] for r in base_a_chk}.issubset(set(RELEASE_BASELINE_ALARM_SHAS))
                     and {r["split"] for r in base_q_chk} == {"release"}
                     and not (base_q_pairs & set(MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS.keys()))
                     and all(r["cell"] != "H0_golay_m17_public_np" for r in base_a_chk)
@@ -7955,7 +7958,7 @@ def run_selftest(repo_root: Path) -> int:
 
             extended_src = rel_extended if src_extended_override is None else src_extended_override
 
-            # Derive a clean 17-suite / 458-row split="release" legacy baseline bundle from extended_src:
+            # Derive a clean 17-suite / 458-row split="release" baseline bundle from extended_src:
             l_extended_rows, _ = _parse_csv_strict(extended_src["latency.csv"], LATENCY_COLS, "r8_leg_l")
             l_leg_buf = io.StringIO()
             l_leg_w = csv.writer(l_leg_buf, lineterminator="\n")
@@ -7964,7 +7967,7 @@ def run_selftest(repo_root: Path) -> int:
                 if r["cell"] in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS:
                     continue
                 rc = dict(r)
-                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                rc["sha"] = RELEASE_BASELINE_SHA64
                 if rc["cell"] == "A_verify_64cand_analytic":
                     rc["cell"] = "A_verify_64cand_cell"
                     rc["pair"] = "L_verify_64"
@@ -7984,13 +7987,13 @@ def run_selftest(repo_root: Path) -> int:
                 if r["pair"] == "P_ldpc_datac0" and snr_i > 450:
                     continue
                 rc = dict(r)
-                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                rc["sha"] = RELEASE_BASELINE_SHA64
                 rc["split"] = "release"
                 rc["seed_hash"] = deterministic_quality_seed_hash(
                     rc["pair"], snr_i, "release", rc["shard"]
                 )
-                if r["pair"] == "P_ldpc_datac0" and snr_i in legacy_basic_datac0_counts and rc["impl"] in legacy_basic_datac0_counts[snr_i]:
-                    corr_v, rej_v, wr_v = legacy_basic_datac0_counts[snr_i][rc["impl"]]
+                if r["pair"] == "P_ldpc_datac0" and snr_i in baseline_basic_datac0_counts and rc["impl"] in baseline_basic_datac0_counts[snr_i]:
+                    corr_v, rej_v, wr_v = baseline_basic_datac0_counts[snr_i][rc["impl"]]
                     rc["frames"] = "4500"
                     rc["correct"] = str(corr_v)
                     rc["rejected"] = str(rej_v)
@@ -8011,7 +8014,7 @@ def run_selftest(repo_root: Path) -> int:
                 extended_src["alarms.csv"],
                 ALARMS_COLS,
                 lambda r: (
-                    (r.__setitem__("sha", LEGACY_V101_ALARMS_BASELINE_SHA64) or True)
+                    (r.__setitem__("sha", RELEASE_ALARMS_BASELINE_SHA64) or True)
                     if r["cell"] != "H0_golay_m17_public_np"
                     else False
                 ),
@@ -8022,7 +8025,7 @@ def run_selftest(repo_root: Path) -> int:
             g_leg_w.writerow(list(GOLDEN_COLS))
             for r in g_extended_rows:
                 rc = dict(r)
-                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                rc["sha"] = RELEASE_BASELINE_SHA64
                 if rc["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" and rc["cell"].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
                     rc["cell"] = "G_vara_hf_ir_ctrl_qrn_" + rc["cell"][len("G_vara_hf_ir_ctrl_qrn_fs_"):]
                     rc["fixture_set"] = "vara_hf_ir_ctrl_qrn"
@@ -8034,20 +8037,20 @@ def run_selftest(repo_root: Path) -> int:
                 "golden.csv": g_leg_buf.getvalue(),
             }
 
-        leg_basic_bundle = _build_canonical_legacy_basic_bundle()
+        leg_basic_bundle = _build_canonical_baseline_basic_bundle()
         expect(
             not evaluate_csv_bundle(leg_basic_bundle, leg_basic_bundle, {}, decimal.Decimal("5")),
             "canonical baseline bundle failed self-comparison",
         )
 
-        # (a) Cross-protocol split="release" legacy baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed!
+        # (a) Cross-protocol split="release" baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed!
         cross_proto_errs = evaluate_csv_bundle(
             leg_basic_bundle, rel_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
         )
         expect(
             bool(cross_proto_errs)
             and any(f"channel protocol split '{EXTENDED_SPLIT}' != baseline 'release'" in e for e in cross_proto_errs),
-            f"cross-protocol legacy 'release' -> canonical '{EXTENDED_SPLIT}' did not reject split mismatch: {cross_proto_errs[:3]}",
+            f"cross-protocol baseline 'release' -> canonical '{EXTENDED_SPLIT}' did not reject split mismatch: {cross_proto_errs[:3]}",
         )
 
         # (b) Canonical split=EXTENDED_SPLIT baseline -> canonical split=EXTENDED_SPLIT candidate (514 quality rows) MUST pass!
@@ -8135,7 +8138,7 @@ def run_selftest(repo_root: Path) -> int:
             not evaluate_csv_bundle(
                 leg_basic_bundle, mig_same_split_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
             ),
-            "additive same-split legacy -> extended inventory migration falsely failed: "
+            "additive same-split baseline -> extended inventory migration falsely failed: "
             f"{evaluate_csv_bundle(leg_basic_bundle, mig_same_split_extended, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
         )
         expect(
@@ -8366,7 +8369,7 @@ def run_selftest(repo_root: Path) -> int:
 
         # 8) Relabeling Bobcat latency selectors to 'AVX512_GFNI' (removing Auto evidence while
         # shrinking golden.csv to 24 Scalar+Auto rows) OR relabeling a single x86 latency block to NEON/NEON
-        # MUST fail closed on BOTH legacy baseline and canonical release_extended!
+        # MUST fail closed on BOTH baseline and canonical release_extended!
         for r9_tag, r9_bundle, r9_sha in (
             ("base", leg_basic_bundle, None),
             ("extended", rel_extended, "7" * 64),
@@ -8519,7 +8522,7 @@ def run_selftest(repo_root: Path) -> int:
 
         # 10) Realistic 514-row release_extended DATAC0 sweep where Bobcat crosses FER=0.01 @ ~3.576 dB
         # and ref_datac0_bp25 crosses FER=0.01 @ ~4.733 dB (> 4.50 dB, unbracketed on 100..450 cdb!) MUST
-        # pass both direct evaluation AND legacy reconstruction / migration self-tests!
+        # pass both direct evaluation AND baseline reconstruction / migration self-tests!
         real_extended_dc0_errs: Dict[int, Tuple[int, int]] = {
             100: (4495, 4500),
             150: (4180, 4490),
@@ -8577,12 +8580,12 @@ def run_selftest(repo_root: Path) -> int:
             ),
             "valid 4.733 dB BP25 crossing release_extended bundle failed direct evaluation",
         )
-        reconstructed_leg_from_473 = _build_canonical_legacy_basic_bundle(real_dc0_473_extended)
+        reconstructed_leg_from_473 = _build_canonical_baseline_basic_bundle(real_dc0_473_extended)
         expect(
             not evaluate_csv_bundle(
                 reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal("5")
             ),
-            "legacy reconstruction from 4.733 dB BP25 crossing release_extended left DATAC0 unbracketed: "
+            "baseline reconstruction from 4.733 dB BP25 crossing release_extended left DATAC0 unbracketed: "
             f"{evaluate_csv_bundle(reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal('5'))[:3]}",
         )
         expect(
@@ -8595,7 +8598,7 @@ def run_selftest(repo_root: Path) -> int:
                     expected_h0_sha="7" * 64,
                 )
             ),
-            "cross-protocol reconstructed legacy -> 4.733 dB release_extended was not rejected",
+            "cross-protocol reconstructed baseline -> 4.733 dB release_extended was not rejected",
         )
 
         # 11) & /Universal CSV whitespace ban, uniform QRN fixture_set across selectors,
@@ -8676,9 +8679,9 @@ def run_selftest(repo_root: Path) -> int:
                     f"({r10_tag}): {bad_dig_lbl} on rs1b_qr_44_28 across all selectors was not rejected",
                 )
 
-        # (c) Exact R10 reproducer — legacy bundle with Scalar QRN replaced by '_fs' (both with
+        # (c) Exact R10 reproducer — baseline bundle with Scalar QRN replaced by '_fs' (both with
         # trailing space 'vara_hf_ir_ctrl_qrn_fs ' AND unpadded 'vara_hf_ir_ctrl_qrn_fs') while AVX512_GFNI
-        # legacy QRN oracle+observed hashes are altered together MUST fail closed!
+        # baseline QRN oracle+observed hashes are altered together MUST fail closed!
         leg_g_parsed, _ = _parse_csv_strict(leg_basic_bundle["golden.csv"], GOLDEN_COLS, "r10_leg_g")
         if any(r["selector"] == "AVX512_GFNI" for r in leg_g_parsed):
             for pad_suffix in (" ", ""):
@@ -8709,7 +8712,7 @@ def run_selftest(repo_root: Path) -> int:
                 )
 
         # (a) Conflicting extra native QRN row (G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI appended alongside
-        # canonical G_vara_hf_ir_ctrl_qrn_AVX512_GFNI while retaining legacy fixture_set) MUST fail!
+        # canonical G_vara_hf_ir_ctrl_qrn_AVX512_GFNI while retaining baseline fixture_set) MUST fail!
         if any(r["selector"] == "AVX512_GFNI" for r in leg_g_parsed):
             orig_gfni_qrn = next(
                 dict(r) for r in leg_g_parsed if r["cell"] == "G_vara_hf_ir_ctrl_qrn_AVX512_GFNI"
@@ -9520,7 +9523,7 @@ def run_selftest(repo_root: Path) -> int:
         ln.strip() for ln in (repo_root / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
     }
     clean_dyn_lines = [
-        "Symbol table '.dynsym' contains 21 entries:",
+        "Symbol table '.dynsym' contains 26 entries:",
         "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
         "     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND ",
         "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_1.0",
@@ -9530,7 +9533,7 @@ def run_selftest(repo_root: Path) -> int:
         clean_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_1.0")
     expect(
         verify_elf_dynsyms("\n".join(clean_dyn_lines), exp_exports_st, "libbobcat.so", version_node="BOBCAT_1.0") == [],
-        "clean 18-symbol BOBCAT_1.0 dynsym table unexpectedly failed",
+        "clean 23-symbol BOBCAT_1.0 dynsym table unexpectedly failed",
     )
     exp_sd_exports_st = {
         ln.strip() for ln in (repo_root / "abi/soft_decision_exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
@@ -9665,7 +9668,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 18+67-symbol dual 4-way ABI (BOBCAT_1.0 + BOBCAT_SOFT_DECISION_1.0), "
+            "Spec Anchor, 23+67-symbol dual 4-way ABI (BOBCAT_1.0 + BOBCAT_SOFT_DECISION_1.0), "
             "zero-alloc/zero-float source, VTC, 8193-entry Fixtures.lean==logadd.inc parity & "
             "54/54 KernelTable reachability across 10 tables (71/71 ISA TUs) verified"
         )

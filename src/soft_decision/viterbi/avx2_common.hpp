@@ -488,7 +488,7 @@ static inline int64_t line_acs_avx2(
                     _mm_shuffle_epi32(lane_word_1, _MM_SHUFFLE(1, 0, 1, 0)));
                 const __m128i e2 = _mm_min_epi32(via0, via1);
 
-                // Off-critical-path win_out for t and t+1 from old cur
+                // Off-critical-path win_out for t and t+1 from previous cur
                 const __m128i cur_pair = _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 1, 0, 0));
                 const __m128i ct0 = _mm_add_epi32(cur_pair, _mm_shuffle_epi32(v0, _MM_SHUFFLE(1, 0, 3, 2)));
                 const __m128i ct0_hi = _mm_shuffle_epi32(ct0, _MM_SHUFFLE(3, 2, 3, 2));

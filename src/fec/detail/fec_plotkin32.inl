@@ -11,9 +11,6 @@
 
 // Strict 1954-2004 classical public-domain prior art ONLY (+ SipHash-2-4 framing exception).
 
-#ifdef NDEBUG
-#error "NDEBUG is forbidden in Plotkin-Leaf-Turbo; keep runtime checks active across all TUs!"
-#endif
 
 // Unconditional fail-closed runtime invariant check (NEVER stripped even if NDEBUG is defined!):
 #define PLT_CHECK(C)                                                                                         \
@@ -81,6 +78,7 @@ struct PltProfileConfig {
     int b0_flip_win = 10000;     // Max single/multi-bit b0 flip cost delta in FinalPool
 
     bool stage0_sc = false;    // Optional ultra-fast L=1 SC stage (~1.3 us, 1 Sip40 check) before list decode
+    int stage0_min_mean = 0;   // Minimum mean absolute channel observation in sixteenths.
     int stage1_l = 0;          // 0 => monolithic L; >0 => Adaptive stage1_l -> L escalation!
     int stage1_verify_cap = 4; // Max Sip40 openings during Stage 1 (shared with total verify_cap <= 64)
 
@@ -977,10 +975,26 @@ inline bool PltVerifyState::test(const uint8_t *cand) noexcept {
 } // namespace plt
 
 namespace plt {
+inline int stage0_gate(int k, int n, int offset_cdb) {
+    // BI-AWGN capacity limit (Es/N0, 1/100 dB) for rate r/32, and mean |LLR| * 16 of the benchmark channel every 0.5 dB from -12 dB.
+    static constexpr int16_t kLimit[33] = {-1655, -1655, -1344, -1159, -1024, -917, -827, -750, -681, -619, -562, -509, -460, -413, -368, -324,
+                                           -282, -241, -201, -162, -123, -83, -44, -4, 38, 80, 125, 174, 226, 287, 361, 465, 465};
+    static constexpr int16_t kMean16[41] = {76, 82, 87, 93, 100, 107, 114, 123, 132, 142, 153, 165, 179, 194, 211, 229, 250, 273, 299, 328, 360,
+                                            397, 438, 485, 538, 597, 664, 739, 824, 919, 1025, 1141, 1264, 1392, 1519, 1640, 1747, 1838, 1908, 1958, 1992};
+    const int pos = k * 32, r = pos / n, rem = pos - r * n;
+    int snr = (kLimit[r] * (n - rem) + kLimit[r + 1] * rem + n / 2) / n + offset_cdb;
+    snr = snr < -1200 ? -1200 : snr > 800 ? 800 : snr;
+    const int i = (snr + 1200) / 50, f = (snr + 1200) - 50 * i;
+    return i >= 40 ? kMean16[40] : (kMean16[i] * (50 - f) + kMean16[i + 1] * f + 25) / 50;
+}
+inline int stage0_offset(int effort) { return effort == 0 ? 155 : effort == 1 ? 145 : effort == 2 ? 135 : 130; }
+
 inline PltProfileConfig profile(const PltCompiledPlan &p, int e, const PltIsaApi &api, PltLayoutInfo &mem) {
     PLT_CHECK(e >= 0 && e < 5);
     PltProfileConfig c;
     c.effort = e;
+    c.stage0_sc = true;
+    c.stage0_min_mean = stage0_gate(p.k, p.n, stage0_offset(e));
 
     if (e < 3 && ((p.n == 1000 && p.k == 503) || (p.n == 1024 && p.k == 1008) ||
                   (p.n == p.mother && (4 * p.k == p.n || 2 * p.k == p.n || 4 * p.k == 3 * p.n)))) {
@@ -3932,7 +3946,7 @@ static constexpr struct Signs {
 template <int M, bool Second>
 __attribute__((noinline)) static int16x8_t wht_coset_half8_neon(const L *qh, const Word *sc, int shift,
                                                                 S *work) noexcept {
-    alignas(16) static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+    alignas(16) [[maybe_unused]] static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
     S *tmp = work + 256;
 #define PLT_LDN(I)                                                                                           \
     int16x8_t x##I;                                                                                          \
@@ -4003,7 +4017,7 @@ __attribute__((noinline)) static int16x8_t wht_coset_half8_neon(const L *qh, con
 template <int M, bool Second>
 __attribute__((noinline)) static V wht_coset_half8_wasm(const L *qh, const Word *sc, int shift,
                                                         S *work) noexcept {
-    alignas(16) static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+    alignas(16) [[maybe_unused]] static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
     const V bm = wasm_v128_load(kBit16);
     S *tmp = work + 256;
 #define PLT_LDN(I)                                                                                           \
@@ -4167,7 +4181,7 @@ __attribute__((noinline)) static Word coset_viable_mask32(const L *q, int count,
 #elif PLT_MODE == 1 || PLT_MODE == 2
     return screen_walsh(q, count, r, cut0, B.sign_col, work);
 #elif PLT_MODE == 4
-    alignas(16) static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+    alignas(16) [[maybe_unused]] static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
     Word out = 0u;
     for (int c0 = 0; c0 < count; c0 += 8) {
         int16x8_t best;
@@ -4200,7 +4214,7 @@ __attribute__((noinline)) static Word coset_viable_mask32(const L *q, int count,
     }
     return out & mask_all;
 #elif PLT_MODE == 5
-    alignas(16) static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
+    alignas(16) [[maybe_unused]] static constexpr uint16_t kBit16[8] = {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u};
     Word out = 0u;
     for (int c0 = 0; c0 < count; c0 += 8) {
         V best;
@@ -5441,6 +5455,14 @@ static inline bool try_exact_dmin_parent_skip(Heap &h, int p, int base, const L 
     if (live == 0u)
         return true;
 
+    // All checks include parity. An odd syndrome permits one or at least
+    // three flips. Check the exact column before admitting a singleton.
+    if(d<=26 && (syn_full>>(31-d)) && !live_mask32(q,(rem+2)/3)){
+        int j=gf32_s1_swar(hd);
+        if((live>>j&1u) && unsigned(fam.inv_hi[j]>>(d-16))==syn_full)
+            h.put(base+std::abs(int(q[j])),hd^(1u<<j),p);
+        return true;
+    }
     const Word live_half = live_mask32(q, (rem + 1) >> 1);
     bool can_two_flip = true;
     if (live_half == 0u) {

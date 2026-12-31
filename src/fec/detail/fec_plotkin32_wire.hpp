@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
-#ifdef NDEBUG
-#error Runtime checks required
-#endif
 
 namespace plotkin_wire {
 using W = uint32_t;
@@ -116,9 +113,6 @@ void encode(const Plan &, const B *message, B *code);
 bool recover(const Plan &, const B *code, B *message);
 bool greedy(const Plan &, const int8_t *llr, B *message);
 } // namespace plotkin_wire
-#ifdef NDEBUG
-#error Assertions required
-#endif
 
 namespace plotkin_wire {
 constexpr int Q = 65536;

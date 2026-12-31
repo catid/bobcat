@@ -64,9 +64,9 @@ static inline RefU128 ref_mul64(uint64_t a, uint64_t b) noexcept {
 }
 
 static inline void ref_u128_add_u64(RefU128 *acc, uint64_t v) noexcept {
-    const uint64_t old = acc->lo;
+    const uint64_t previous = acc->lo;
     acc->lo += v;
-    if (acc->lo < old) {
+    if (acc->lo < previous) {
         acc->hi += 1ULL;
     }
 }

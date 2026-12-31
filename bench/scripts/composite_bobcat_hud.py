@@ -1,4 +1,4 @@
-"""Composite Bobcat HUD typography over the matching Cycles PNG sequence.
+"""Composite Bobcat HUD typography over the matching Blender PNG sequence.
 
 python3 composite_bobcat_hud.py --input-dir frames_raw --output-dir frames
 """

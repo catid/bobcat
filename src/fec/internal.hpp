@@ -9,11 +9,24 @@
 
 #include "bobcat/bobcat.h"
 
+#ifndef BOBCAT_ENABLE_REGIME_SHORT
+#define BOBCAT_ENABLE_REGIME_SHORT 1
+#endif
+#ifndef BOBCAT_ENABLE_REGIME_TBCC
+#define BOBCAT_ENABLE_REGIME_TBCC 1
+#endif
+#ifndef BOBCAT_ENABLE_REGIME_PLOTKIN
+#define BOBCAT_ENABLE_REGIME_PLOTKIN 1
+#endif
+#ifndef BOBCAT_ENABLE_REGIME_LDPC
+#define BOBCAT_ENABLE_REGIME_LDPC 1
+#endif
+
 namespace bobcat::fec_detail {
 
-inline constexpr size_t kFecScratchGreedyBytes = 8192u;
-inline constexpr size_t kFecScratchL1Bytes     = 32768u;
-inline constexpr size_t kFecScratchL2Bytes     = 524288u;
+inline constexpr size_t kFecScratchGreedyBytes = BOBCAT_SCRATCH_MAX_GREEDY_BYTES;
+inline constexpr size_t kFecScratchL1Bytes     = BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES;
+inline constexpr size_t kFecScratchL2Bytes     = BOBCAT_SCRATCH_MAX_DEFAULT_BYTES;
 
 enum class BlockSolveStatus : uint8_t {
     kVerified        = 0,
@@ -38,6 +51,7 @@ struct SingleBlockDecodeReq {
     void            *scratch;      // 64B-aligned
     size_t           scratch_bytes;
     bool             greedy_only;
+    const uint8_t   *plan;
 };
 
 struct SingleBlockDecodeOut {
@@ -53,7 +67,7 @@ struct FecKernelTable {
         const SingleBlockDecodeReq &req,
         SingleBlockDecodeOut &out) noexcept;
     bobcat_status_t (*decode_frame)(int, int, const int8_t *, const uint8_t *,
-        const bobcat_decode_opts_t &, uint8_t *, uint8_t *, bobcat_diag_t &) noexcept;
+        const bobcat_decode_opts_t &, uint8_t *, uint8_t *, bobcat_diag_t &, const uint8_t *) noexcept;
     void (*boxplus_q4_array)(
         const int8_t *a_q4,
         const int8_t *b_q4,

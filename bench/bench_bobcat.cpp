@@ -4794,7 +4794,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    } // !cfg.alarms_only (Phases 1-2)
+    } // !cfg.alarms_only
 
     // ========================================================================
     // Section 3: H0 Null-Noise False-Accept Certification (alarms.csv)
@@ -6804,7 +6804,7 @@ int main(int argc, char **argv) {
 
     // ========================================================================
     // Write Strict RFC-4180 LF-Only CSV Bundle
-    } // !cfg.alarms_only (Phases 4-5)
+    } // !cfg.alarms_only
 
     // ========================================================================
     if (!cfg.alarms_only) {

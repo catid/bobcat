@@ -21,17 +21,17 @@ namespace bobcat::fec::BOBCAT_WIRE_TU_NS {
 inline constexpr uint32_t kMaxTotalBits = 65536u;
 inline constexpr int kShortEbchMaxN = 96;
 inline constexpr int kMaxBlockN = 96;
-constexpr bool params_valid(uint32_t n_bits, uint32_t k_bits) noexcept {
+[[maybe_unused]] static constexpr bool params_valid(uint32_t n_bits, uint32_t k_bits) noexcept {
     return (n_bits >= 1u) && (n_bits <= kMaxTotalBits) &&
            (k_bits >= 1u) && (k_bits <= n_bits);
 }
 
 namespace formula {
 
-constexpr int min2(int a, int b) noexcept { return (a < b) ? a : b; }
-constexpr int max2(int a, int b) noexcept { return (a > b) ? a : b; }
+[[maybe_unused]] static constexpr int min2(int a, int b) noexcept { return (a < b) ? a : b; }
+[[maybe_unused]] static constexpr int max2(int a, int b) noexcept { return (a > b) ? a : b; }
 
-constexpr uint32_t gcd_u32(uint32_t a, uint32_t b) noexcept {
+[[maybe_unused]] static constexpr uint32_t gcd_u32(uint32_t a, uint32_t b) noexcept {
     while (b != 0u) {
         const uint32_t r = a % b;
         a = b;
@@ -40,7 +40,7 @@ constexpr uint32_t gcd_u32(uint32_t a, uint32_t b) noexcept {
     return a;
 }
 
-constexpr uint32_t stride_u32(uint32_t n) noexcept {
+[[maybe_unused]] static constexpr uint32_t stride_u32(uint32_t n) noexcept {
     if (n <= 1u) return 1u;
     uint32_t s = static_cast<uint32_t>((618034ULL * uint64_t(n)) / 1000000ULL) | 1u;
     if (s >= n) s = 1u;
@@ -51,11 +51,11 @@ constexpr uint32_t stride_u32(uint32_t n) noexcept {
     return s;
 }
 
-constexpr int stride(int n) noexcept {
+static constexpr int stride(int n) noexcept {
     return (n <= 1) ? 1 : static_cast<int>(stride_u32(static_cast<uint32_t>(n)));
 }
 
-constexpr unsigned bit_u64(const uint64_t *u, int i) noexcept {
+[[maybe_unused]] static constexpr unsigned bit_u64(const uint64_t *u, int i) noexcept {
     return static_cast<unsigned>((u[i >> 6] >> (i & 63)) & 1ULL);
 }
 
@@ -69,7 +69,7 @@ static inline void set_bit_bytes(uint8_t *buf, uint32_t i, unsigned b) noexcept 
     else        buf[i >> 3u] &= static_cast<uint8_t>(~m);
 }
 
-constexpr unsigned parity16(unsigned a) noexcept {
+[[maybe_unused]] static constexpr unsigned parity16(unsigned a) noexcept {
     a ^= a >> 8u;
     a ^= a >> 4u;
     a ^= a >> 2u;
@@ -77,57 +77,21 @@ constexpr unsigned parity16(unsigned a) noexcept {
     return a & 1u;
 }
 
-inline constexpr uint8_t kWireDeBruijnCtz64[64] = {
-     0u,  1u, 48u,  2u, 57u, 49u, 28u,  3u,
-    61u, 58u, 50u, 42u, 38u, 29u, 17u,  4u,
-    62u, 55u, 59u, 36u, 53u, 51u, 43u, 22u,
-    45u, 39u, 33u, 30u, 24u, 18u, 12u,  5u,
-    63u, 47u, 56u, 27u, 60u, 41u, 37u, 16u,
-    54u, 35u, 52u, 21u, 44u, 32u, 23u, 11u,
-    46u, 26u, 40u, 15u, 34u, 20u, 31u, 10u,
-    25u, 14u, 19u,  9u, 13u,  8u,  7u,  6u
-};
-
-static inline int ctz64_wire(uint64_t x) noexcept {
-#if defined(__x86_64__) || defined(_M_X64)
-    const uint64_t lsb = x & (uint64_t{0} - x);
-    uint64_t idx = (lsb * 0x03F79D71B4CB0A89ULL) >> 58u;
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__("" : "+r"(idx));
+// The caller removes zero before scanning. Keep the baseline x86
+// instruction encoding independent of optional bit-manipulation extensions.
+static constexpr int ctz64_wire(uint64_t x) noexcept {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (!__builtin_is_constant_evaluated()) {
+        uint64_t bit;
+        __asm__("bsf{q %1, %0| %0, %1}" : "=r"(bit) : "r"(x) : "cc");
+        return static_cast<int>(bit);
+    }
 #endif
-    return static_cast<int>(kWireDeBruijnCtz64[idx]);
-#else
     return __builtin_ctzll(x);
-#endif
 }
 
-inline constexpr uint8_t kWireDeBruijnMsb64[64] = {
-     0u, 47u,  1u, 56u, 48u, 27u,  2u, 60u,
-    57u, 49u, 41u, 37u, 28u, 16u,  3u, 61u,
-    54u, 58u, 35u, 52u, 50u, 42u, 21u, 44u,
-    38u, 32u, 29u, 23u, 17u, 11u,  4u, 62u,
-    46u, 55u, 26u, 59u, 40u, 36u, 15u, 53u,
-    34u, 51u, 20u, 43u, 31u, 22u, 10u, 45u,
-    25u, 39u, 14u, 33u, 19u, 30u,  9u, 24u,
-    13u, 18u,  8u, 12u,  7u,  6u,  5u, 63u
-};
-
-static inline int msb64_wire(uint64_t x) noexcept {
-#if defined(__x86_64__) || defined(_M_X64)
-    x |= x >> 1u;
-    x |= x >> 2u;
-    x |= x >> 4u;
-    x |= x >> 8u;
-    x |= x >> 16u;
-    x |= x >> 32u;
-    uint64_t idx = (x * 0x03F79D71B4CB0A89ULL) >> 58u;
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__("" : "+r"(idx));
-#endif
-    return static_cast<int>(kWireDeBruijnMsb64[idx]);
-#else
+[[maybe_unused]] static constexpr int msb64_wire(uint64_t x) noexcept {
     return 63 - __builtin_clzll(x);
-#endif
 }
 
 } // namespace formula
@@ -145,7 +109,7 @@ struct EbchShortCode {
     uint64_t r_words[kShortEbchMaxN][2]; // systematic parity rows (`k <= 95, m <= 94`)
 };
 
-BOBCAT_WIRE_SCALAR_FN static inline void zero_bytes_wire(void *dst, size_t n) noexcept {
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline void zero_bytes_wire(void *dst, size_t n) noexcept {
     uint8_t *p = static_cast<uint8_t *>(dst);
 #if defined(__GNUC__) || defined(__clang__)
     __asm__ volatile("" : "+r"(p) : : "memory");
@@ -158,9 +122,13 @@ BOBCAT_WIRE_SCALAR_FN static inline void zero_bytes_wire(void *dst, size_t n) no
     }
 }
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+#pragma GCC push_options
+#pragma GCC target("general-regs-only")
+#endif
 // Dense `n <= 64` and two-word `65 <= n <= 96` halves of the synthesizer, kept as separate out-of-line
 // functions so each call site only touches (and a JIT runtime only compiles) the half it needs.
-BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_ebch_le64(
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) constexpr void build_short_ebch_le64(
     int n_in, int deg, int qm1, const uint8_t *exp_tbl, const uint8_t *perm_init, uint64_t mask0, uint64_t mask1, uint8_t *used_exp, EbchShortCode &out) noexcept {
     (void)mask1;
     uint64_t H0[64];
@@ -201,8 +169,8 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
             ce <<= 1;
             if (ce >= qm1) ce -= qm1;
         }
-        uint64_t rb[8];
-        zero_bytes_wire(rb, static_cast<size_t>(csz) * sizeof(uint64_t));
+        // A short orbit can still set any polynomial-basis bit.
+        uint64_t rb[8]{};
         int pwr = 0;
         for (int j = 0; j < j_lim; ++j) {
             unsigned val = exp_tbl[pwr];
@@ -284,7 +252,7 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
     return;
 }
 
-BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_ebch_gt64(
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) constexpr void build_short_ebch_gt64(
     int n_in, int deg, int qm1, const uint8_t *exp_tbl, const uint8_t *perm_init, uint64_t mask0, uint64_t mask1, uint8_t *used_exp, EbchShortCode &out) noexcept {
     uint64_t H0[kShortEbchMaxN], H1[kShortEbchMaxN];
     uint64_t raw_pb0[kShortEbchMaxN], raw_pb1[kShortEbchMaxN];
@@ -346,9 +314,7 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
             ce <<= 1;
             if (ce >= qm1) ce -= qm1;
         }
-        uint64_t r0_b[8], r1_b[8];
-        zero_bytes_wire(r0_b, static_cast<size_t>(csz) * sizeof(uint64_t));
-        zero_bytes_wire(r1_b, static_cast<size_t>(csz) * sizeof(uint64_t));
+        uint64_t r0_b[8]{}, r1_b[8]{};
         int pwr = 0;
         for (int j = 0; j < 64; ++j) {
             unsigned val = exp_tbl[pwr];
@@ -434,8 +400,393 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
     }
 }
 
+// Algebraic fast synthesizer for the shortened/extended eBCH family (2 <= k < n <= 96).
+// Produces byte-identical `EbchShortCode` contents (sys_perm, r_words) to the reference synthesizer.
+//
+// Idea: the reference accepts check rows in a fixed order (optional overall parity, then the coordinate rows of
+// each cyclotomic coset, then unit rows) and returns the systematic form of the resulting check space.  That
+// output depends only on the *span* of the accepted rows.  Complete cosets (the common prefix) define a shortened
+// cyclic code with generator polynomial g(x), whose systematic parity rows are x^(i-k) mod g(x) -- one shift/xor
+// step per information bit, no elimination.  The remaining rows (a partial coset, and rare rank-deficient or unit
+// rows) are folded in on the generator side: row h restricted to the information columns (after eliminating the
+// parity columns through the stored parity rows) is the residual; its highest set column becomes a new pivot.
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline uint64_t rev64_wire(uint64_t x) noexcept {
+    x = ((x >> 1) & 0x5555555555555555ULL) | ((x & 0x5555555555555555ULL) << 1);
+    x = ((x >> 2) & 0x3333333333333333ULL) | ((x & 0x3333333333333333ULL) << 2);
+    x = ((x >> 4) & 0x0F0F0F0F0F0F0F0FULL) | ((x & 0x0F0F0F0F0F0F0F0FULL) << 4);
+    return __builtin_bswap64(x);
+}
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline int parity64_wire(uint64_t x) noexcept {
+    x ^= x >> 32;
+    x ^= x >> 16;
+    x ^= x >> 8;
+    x ^= x >> 4;
+    return static_cast<int>((0x6996u >> (x & 15u)) & 1u);
+}
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline uint64_t transpose8x8_wire(uint64_t x) noexcept {
+    uint64_t t = (x ^ (x >> 7)) & 0x00AA00AA00AA00AAULL;
+    x = x ^ t ^ (t << 7);
+    t = (x ^ (x >> 14)) & 0x0000CCCC0000CCCCULL;
+    x = x ^ t ^ (t << 14);
+    t = (x ^ (x >> 28)) & 0x00000000F0F0F0F0ULL;
+    x = x ^ t ^ (t << 28);
+    return x;
+}
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_poly(int n_in, int k_in, EbchShortCode &out) noexcept {
+    out.n  = n_in;
+    out.k  = k_in;
+    out.m  = n_in - k_in;
+    out.pw = (out.m + 63) >> 6;
+    const int m = out.m;
+
+    const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : ((n_in <= 32) ? 5 : ((n_in <= 64) ? 6 : 7)));
+    const unsigned prim = (deg == 3) ? 0x0Bu
+                        : ((deg == 4) ? 0x13u
+                        : ((deg == 5) ? 0x25u
+                        : ((deg == 6) ? 0x43u : 0x83u)));
+    const int qm1 = (1 << deg) - 1;
+
+    uint8_t exp_tbl[256];
+    {
+        unsigned cur = 1u;
+        for (int i = 0; i < qm1; ++i) {
+            exp_tbl[i] = static_cast<uint8_t>(cur);
+            exp_tbl[i + qm1] = static_cast<uint8_t>(cur);
+            cur <<= 1u;
+            cur ^= (cur >> deg) * prim;
+        }
+    }
+
+    uint8_t perm_init[kShortEbchMaxN];
+    {
+        const int st = formula::stride(n_in);
+        int cur_perm = 0;
+        for (int j = 0; j < n_in; ++j) {
+            perm_init[j] = static_cast<uint8_t>(cur_perm);
+            cur_perm += st;
+            cur_perm -= (cur_perm >= n_in) ? n_in : 0;
+        }
+    }
+
+    const uint64_t mask0 = (n_in >= 64) ? ~uint64_t{0} : ((uint64_t{1} << n_in) - 1ULL);
+    const uint64_t mask1 = (n_in <= 64) ? 0ULL : ((uint64_t{1} << (n_in - 64)) - 1ULL);
+
+    const int ext = (n_in == (1 << deg)) ? 1 : 0;  // column n-1 only participates in the overall parity row
+    const bool overall = (m >= 1) && !(m == deg && n_in < (1 << deg));
+
+    // ---- Step 1: generator polynomial of the complete-coset prefix ------------------------------------------------
+    uint64_t g0 = 1ULL, g1 = 0ULL;  // g(x) bits 0..127
+    int n_rows = 0;
+    int gdeg = 0;
+    if (overall) {
+        n_rows = 1;
+        if (!ext) {
+            g0 = 3ULL;  // (x + 1)
+            gdeg = 1;
+        }
+    }
+
+    uint8_t used_exp[128];
+    for (int i = 0; i < qm1; ++i) used_exp[i] = 0u;
+
+    int n_acc = n_rows;  // accepted rows in reference order (prefix rows + deferred rank-deficient cosets)
+    uint8_t deferred[4];
+    int n_def = 0;
+
+    int e = 1;
+    for (; e < qm1 && n_acc < m; e += 2) {
+        if (used_exp[e]) continue;
+        // coset size (without committing the used marks)
+        int csz = 0;
+        {
+            int ce = e;
+            do {
+                ++csz;
+                ce <<= 1;
+                if (ce >= qm1) ce -= qm1;
+            } while (ce != e);
+        }
+        const bool deficient = (deg == 6 && (e == 9 || e == 27));  // coordinate rows span only 2 of the 3 equations
+        const int rank_e = deficient ? 2 : csz;
+        if (n_acc + rank_e > m) break;
+        {
+            int ce = e;
+            for (int t = 0; t < csz; ++t) {
+                used_exp[ce] = 1u;
+                ce <<= 1;
+                if (ce >= qm1) ce -= qm1;
+            }
+        }
+        if (deficient) {
+            deferred[n_def++] = static_cast<uint8_t>(e);
+            n_acc += rank_e;
+            continue;
+        }
+        // minimal polynomial of alpha^e: v_csz = sum c_i v_i over GF(2), v_t = alpha^(e t)
+        uint8_t bvec[8], bcomb[8];
+        for (int i = 0; i < 8; ++i) { bvec[i] = 0u; bcomb[i] = 0u; }
+        int pe = 0;
+        for (int i = 0; i < csz; ++i) {
+            unsigned x = exp_tbl[pe];
+            unsigned cb = 1u << i;
+            for (int bit = deg - 1; bit >= 0; --bit) {
+                if ((x >> bit) & 1u) {
+                    if (bvec[bit]) {
+                        x ^= bvec[bit];
+                        cb ^= bcomb[bit];
+                    } else {
+                        bvec[bit] = static_cast<uint8_t>(x);
+                        bcomb[bit] = static_cast<uint8_t>(cb);
+                        break;
+                    }
+                }
+            }
+            pe += e;
+            pe -= (pe >= qm1) ? qm1 : 0;
+        }
+        unsigned xt = exp_tbl[pe];  // alpha^(e csz)
+        unsigned ct = 0u;
+        for (int bit = deg - 1; bit >= 0; --bit) {
+            if ((xt >> bit) & 1u) {
+                xt ^= bvec[bit];
+                ct ^= bcomb[bit];
+            }
+        }
+        const unsigned mpoly = (1u << csz) | ct;
+        // g <- g * mpoly (carry-less)
+        uint64_t n0 = 0ULL, n1 = 0ULL;
+        for (int t = 0; t <= csz; ++t) {
+            if ((mpoly >> t) & 1u) {
+                n0 ^= g0 << t;
+                n1 ^= (g1 << t) | (t ? (g0 >> (64 - t)) : 0ULL);
+            }
+        }
+        g0 = n0;
+        g1 = n1;
+        gdeg += csz;
+        n_rows += csz;
+        n_acc += csz;
+    }
+    const int m_full = n_rows;
+    const int k_full = n_in - m_full;
+
+    // ---- Step 2: systematic parity rows of the prefix code ------------------------------------------------------
+    // Slot r (r < m_full) <-> wire column n-1-r.  Row for information column i is
+    //   reg bit r' = coefficient of x^(gdeg-1-r') in x^(i-k_full) mod g   (r' = r - ext)
+    uint64_t rw0[kShortEbchMaxN], rw1[kShortEbchMaxN];
+    {
+        const int md = gdeg;  // polynomial degree == register width
+        uint64_t gm0 = 0ULL, gm1 = 0ULL;
+        uint64_t top_mask0 = 0ULL, top_mask1 = 0ULL;
+        int topbit = md - 1;
+        if (md > 0) {
+            // gmask bit r = g_{md-r}, r = 0..md-1  (reverse of g's low md+1 bits, dropping g_0)
+            const uint64_t a0 = rev64_wire(g1), a1 = rev64_wire(g0);  // rev128(g): coeff j at bit 127-j
+            const int sh = 127 - md;                                   // want coeff j at bit md-j
+            if (sh == 0) { gm0 = a0; gm1 = a1; }
+            else if (sh < 64) { gm0 = (a0 >> sh) | (a1 << (64 - sh)); gm1 = a1 >> sh; }
+            else { gm0 = a1 >> (sh - 64); gm1 = 0ULL; }
+            if (md >= 64) { top_mask0 = ~uint64_t{0}; top_mask1 = (md == 64) ? 0ULL : ((uint64_t{1} << (md - 64)) - 1ULL); }
+            else { top_mask0 = (uint64_t{1} << md) - 1ULL; top_mask1 = 0ULL; }
+            gm0 &= top_mask0;
+            gm1 &= top_mask1;
+        }
+        uint64_t s0 = 0ULL, s1 = 0ULL;
+        if (md > 0) {
+            if (topbit < 64) s0 = uint64_t{1} << topbit; else s1 = uint64_t{1} << (topbit - 64);
+        }
+        for (int i = k_full - 1; i >= 0; --i) {
+            if (md > 0) {
+                const uint64_t b = (topbit < 64) ? ((s0 >> topbit) & 1ULL) : ((s1 >> (topbit - 64)) & 1ULL);
+                const uint64_t mk = uint64_t{0} - b;
+                s1 = (s1 << 1) | (s0 >> 63);
+                s0 = s0 << 1;
+                s0 &= top_mask0;
+                s1 &= top_mask1;
+                s0 ^= (gm0 & mk);
+                s1 ^= (gm1 & mk);
+            }
+            if (ext) {
+                const uint64_t pb = static_cast<uint64_t>(1 ^ parity64_wire(s0 ^ s1));
+                rw1[i] = (s1 << 1) | (s0 >> 63);
+                rw0[i] = (s0 << 1) | pb;
+            } else {
+                rw0[i] = s0;
+                rw1[i] = s1;
+            }
+        }
+    }
+
+    // ---- Step 3: remaining check rows folded in on the generator side -----------------------------------------
+    uint8_t  pcol[kShortEbchMaxN];
+    int      n_app = 0;
+    uint64_t piv_app0 = 0ULL, piv_app1 = 0ULL;  // appended pivot columns (info columns promoted to parity)
+
+    uint64_t mf0, mf1;  // mask of the m_full prefix slots
+    if (m_full >= 64) { mf0 = ~uint64_t{0}; mf1 = (m_full == 64) ? 0ULL : ((uint64_t{1} << (m_full - 64)) - 1ULL); }
+    else { mf0 = (uint64_t{1} << m_full) - 1ULL; mf1 = 0ULL; }
+
+    const bool one_word = (m <= 64) && (k_full <= 64);
+    auto add_row = [&](uint64_t r0, uint64_t r1) noexcept {
+        if (n_rows >= m) return;
+        const uint64_t h0 = r0 & mask0, h1 = r1 & mask1;
+        // slot mask: prefix slot s <-> column n-1-s
+        const uint64_t a0 = rev64_wire(h1), a1 = rev64_wire(h0);  // column c at bit 127-c
+        const int sh = 128 - n_in;                                 // 32..125
+        uint64_t s0, s1;
+        if (sh < 64) { s0 = (a0 >> sh) | (a1 << (64 - sh)); s1 = a1 >> sh; }
+        else { s0 = a1 >> (sh - 64); s1 = 0ULL; }
+        s0 &= mf0;
+        s1 &= mf1;
+        for (int a = 0; a < n_app; ++a) {
+            const int pc = pcol[a];
+            const uint64_t bit = (pc < 64) ? ((h0 >> pc) & 1ULL) : ((h1 >> (pc - 64)) & 1ULL);
+            const int sl = m_full + a;
+            if (sl < 64) s0 |= bit << sl; else s1 |= bit << (sl - 64);
+        }
+        uint64_t rho0 = 0ULL, rho1 = 0ULL;
+        if (one_word) {
+            for (int i = 0; i < k_full; ++i) {
+                rho0 |= static_cast<uint64_t>(parity64_wire(s0 & rw0[i])) << i;
+            }
+            rho0 = (rho0 ^ h0) & ~piv_app0;
+            rho0 &= (k_full >= 64) ? ~uint64_t{0} : ((uint64_t{1} << k_full) - 1ULL);
+        } else {
+            for (int i = 0; i < k_full; ++i) {
+                const uint64_t pb = static_cast<uint64_t>(parity64_wire((s0 & rw0[i]) ^ (s1 & rw1[i])));
+                if (i < 64) rho0 |= pb << i; else rho1 |= pb << (i - 64);
+            }
+            rho0 = (rho0 ^ h0) & ~piv_app0;
+            rho1 = (rho1 ^ h1) & ~piv_app1;
+            if (k_full < 64) { rho0 &= (uint64_t{1} << k_full) - 1ULL; rho1 = 0ULL; }
+            else if (k_full < 128) { rho1 &= (uint64_t{1} << (k_full - 64)) - 1ULL; }
+        }
+        if ((rho0 | rho1) == 0ULL) return;
+        const int istar = (rho1 != 0ULL) ? (64 + formula::msb64_wire(rho1)) : formula::msb64_wire(rho0);
+        // Insert the new slot at its final (descending pivot column) position so the stored rows stay in output order.
+        int pos = 0;
+        for (int a2 = 0; a2 < n_app; ++a2) pos += (pcol[a2] > istar) ? 1 : 0;
+        const int sp = m_full + pos;  // slot index of the new parity bit
+        const uint64_t star0 = rw0[istar], star1 = rw1[istar];
+        if (one_word) {
+            const uint64_t lowm = (uint64_t{1} << sp) - 1ULL;
+            const uint64_t st0 = (star0 & lowm) | ((star0 & ~lowm) << 1);
+            for (int i = 0; i < k_full; ++i) {
+                const uint64_t rb = (rho0 >> i) & 1ULL;
+                const uint64_t w = rw0[i];
+                rw0[i] = ((w & lowm) | ((w & ~lowm) << 1) | (rb << sp)) ^ (st0 & (uint64_t{0} - rb));
+            }
+        } else {
+            uint64_t st0, st1;
+            uint64_t lm0, lm1;
+            if (sp < 64) {
+                lm0 = (uint64_t{1} << sp) - 1ULL; lm1 = 0ULL;
+                st0 = (star0 & lm0) | ((star0 & ~lm0) << 1);
+                st1 = (star1 << 1) | (star0 >> 63);
+            } else {
+                lm0 = ~uint64_t{0}; lm1 = (uint64_t{1} << (sp - 64)) - 1ULL;
+                st0 = star0;
+                st1 = (star1 & lm1) | ((star1 & ~lm1) << 1);
+            }
+            for (int i = 0; i < k_full; ++i) {
+                const uint64_t rb = (i < 64) ? ((rho0 >> i) & 1ULL) : ((rho1 >> (i - 64)) & 1ULL);
+                const uint64_t mk = uint64_t{0} - rb;
+                const uint64_t w0 = rw0[i], w1 = rw1[i];
+                uint64_t n0, n1;
+                if (sp < 64) {
+                    n0 = (w0 & lm0) | ((w0 & ~lm0) << 1) | (rb << sp);
+                    n1 = (w1 << 1) | (w0 >> 63);
+                } else {
+                    n0 = w0;
+                    n1 = (w1 & lm1) | ((w1 & ~lm1) << 1) | (rb << (sp - 64));
+                }
+                rw0[i] = n0 ^ (st0 & mk);
+                rw1[i] = n1 ^ (st1 & mk);
+            }
+        }
+        for (int a2 = n_app; a2 > pos; --a2) pcol[a2] = pcol[a2 - 1];
+        pcol[pos] = static_cast<uint8_t>(istar);
+        ++n_app;
+        if (istar < 64) piv_app0 |= uint64_t{1} << istar; else piv_app1 |= uint64_t{1} << (istar - 64);
+        ++n_rows;
+    };
+
+    if (n_rows < m) {
+        const int j_lim = (n_in < qm1) ? n_in : qm1;
+        const int groups = (j_lim + 7) >> 3;
+        auto add_coset = [&](int ec, int csz) noexcept {
+            alignas(8) uint8_t rowb[8][16];
+            for (int b = 0; b < 8; ++b) {
+                for (int g = 0; g < 16; ++g) rowb[b][g] = 0u;
+            }
+            int ie[9];
+            ie[0] = 0;
+            for (int i = 1; i < 9; ++i) {
+                int v = ie[i - 1] + ec;
+                v -= (v >= qm1) ? qm1 : 0;
+                ie[i] = v;
+            }
+            int base = 0;
+            for (int g = 0; g < groups; ++g) {
+                uint64_t x = 0ULL;
+                const int jb = g << 3;
+                for (int i = 0; i < 8; ++i) {
+                    const uint64_t v = (jb + i < j_lim) ? static_cast<uint64_t>(exp_tbl[base + ie[i]]) : 0ULL;
+                    x |= v << (8 * i);
+                }
+                base += ie[8];
+                base -= (base >= qm1) ? qm1 : 0;
+                const uint64_t tx = transpose8x8_wire(x);
+                for (int b = 0; b < csz; ++b) rowb[b][g] = static_cast<uint8_t>(tx >> (8 * b));
+            }
+            for (int bit = 0; bit < csz && n_rows < m; ++bit) {
+                uint64_t r0, r1;
+                __builtin_memcpy(&r0, &rowb[bit][0], 8);
+                __builtin_memcpy(&r1, &rowb[bit][8], 8);
+                add_row(r0, r1);
+            }
+        };
+        for (int d = 0; d < n_def; ++d) add_coset(deferred[d], 3);
+        for (; e < qm1 && n_rows < m; e += 2) {
+            if (used_exp[e]) continue;
+            int ce = e, csz = 0;
+            while (!used_exp[ce]) {
+                used_exp[ce] = 1u;
+                ++csz;
+                ce <<= 1;
+                if (ce >= qm1) ce -= qm1;
+            }
+            add_coset(e, csz);
+        }
+        for (int j = 0; j < n_in && n_rows < m; ++j) {
+            add_row((j < 64) ? (uint64_t{1} << j) : 0ULL, (j >= 64) ? (uint64_t{1} << (j - 64)) : 0ULL);
+        }
+    }
+
+    // ---- Step 4: emit ---------------------------------------------------------------------------------------------
+    // Parity order: prefix slots (columns n-1 .. n-m_full), then appended pivots in descending column order.
+    for (int r = 0; r < m_full; ++r) out.sys_perm[k_in + r] = perm_init[n_in - 1 - r];
+
+    for (int a = 0; a < n_app; ++a) out.sys_perm[k_in + m_full + a] = perm_init[pcol[a]];
+
+    int info_cnt = 0;
+    for (int i = 0; i < k_full; ++i) {
+        const uint64_t pv = (i < 64) ? (piv_app0 >> i) : (piv_app1 >> (i - 64));
+        if (pv & 1ULL) continue;
+        out.sys_perm[info_cnt] = perm_init[i];
+        out.r_words[info_cnt][0] = rw0[i];
+        out.r_words[info_cnt][1] = rw1[i];
+        ++info_cnt;
+    }
+    // Information columns above k_full cannot exist: the prefix parity occupies the top m_full columns.
+}
+
 // Pure zero-table on-the-fly shortened/extended eBCH synthesizer (`2 <= k < n <= 96`, `0 B` `.rodata`!).
-BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_ebch_nk(int n_in, int k_in, EbchShortCode &out) noexcept {
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) constexpr void synthesize_short_ebch(int n_in, int k_in, EbchShortCode &out) noexcept {
     out.n  = n_in;
     out.k  = k_in;
     out.m  = n_in - k_in;
@@ -469,8 +820,7 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
     const uint64_t mask0 = (n_in >= 64) ? ~uint64_t{0} : ((uint64_t{1} << n_in) - 1ULL);
     const uint64_t mask1 = (n_in <= 64) ? 0ULL : ((uint64_t{1} << (n_in - 64)) - 1ULL);
 
-    uint8_t used_exp[128];
-    zero_bytes_wire(used_exp, static_cast<size_t>(qm1));
+    uint8_t used_exp[128]{};
 
     if (n_in <= 64) {
         build_short_ebch_le64(n_in, deg, qm1, exp_tbl, perm_init, mask0, mask1, used_exp, out);
@@ -479,7 +829,44 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) static inline void build_short_e
     }
 }
 
-BOBCAT_WIRE_SCALAR_FN static inline void encode_short_ebch(const EbchShortCode &code, const uint64_t *bits, uint8_t *tx_phys) noexcept {
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+#pragma GCC pop_options
+#endif
+
+// Compile-time form of the same wire construction, used only to derive the fixed
+// 32/16 Walsh coordinate maps.  The runtime path always synthesizes on demand.
+template<int N, int K>
+consteval EbchShortCode fixed_short_code() {
+    EbchShortCode code{};
+    synthesize_short_ebch(N, K, code);
+    return code;
+}
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline void build_short_ebch_nk(int n, int k, EbchShortCode &out) noexcept {
+    if (n - k == 1) {
+        out.n = n;
+        out.k = k;
+        out.m = out.pw = 1;
+        const int stride = formula::stride(n);
+        int pos = 0;
+        for (int i = 0; i < k; ++i) {
+            out.sys_perm[i] = uint8_t(pos);
+            out.r_words[i][0] = 1;
+            out.r_words[i][1] = 0;
+            pos += stride;
+            if (pos >= n) pos -= n;
+        }
+        out.sys_perm[k] = uint8_t(pos);
+        return;
+    }
+    if (n >= 9) {
+        build_short_ebch_poly(n, k, out);
+        return;
+    }
+    synthesize_short_ebch(n, k, out);
+}
+
+[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline void encode_short_ebch(const EbchShortCode &code, const uint64_t *bits, uint8_t *tx_phys) noexcept {
     const uint64_t (*rw)[2] = code.r_words;
 #if defined(__GNUC__) || defined(__clang__)
     __asm__("" : "+r"(rw));
@@ -509,7 +896,6 @@ BOBCAT_WIRE_SCALAR_FN static inline void encode_short_ebch(const EbchShortCode &
         tx_phys[code.sys_perm[code.k + c]] = static_cast<uint8_t>((pv >> (c & 63)) & 1ULL);
     }
 }
-
 static inline bool encode_single_block_u64(int n,int k,const uint64_t *u,uint8_t *tx) noexcept {
     EbchShortCode code;
     build_short_ebch_nk(n,k,code);

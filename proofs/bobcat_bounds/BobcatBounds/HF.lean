@@ -2004,7 +2004,7 @@ theorem qc_systematic_unique (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
           exact bool_xor_solve_mid _ _ _ hs
     exact hInd r.val r.isLt
 
-/-! ### 5. VARA QC-LDPC Lifts: Zero 4-Cycles, `p[7]` Weight-3 Columns & RV0 Distance (Theorem 58) -/
+/-! ### 5. VARA QC-LDPC Lifts: Zero length-four loops, `p[7]` Weight-3 Columns & RV0 Distance (Theorem 58) -/
 
 private def varaRowEdges (r : Fin 24) : List (Nat × Nat) :=
   let (d0, d1, d2) := varaSysOffsets (r.val / 8)
@@ -2140,7 +2140,7 @@ private theorem varaRowEdges_unique_shift (r : Fin 24) {blk s1 s2 : Nat}
         · exfalso; exact hNd.1 ⟨(blk, s1), h1Tail, rfl⟩
         · exact ih h1Tail h2Tail hNd.2
 
-private def checkNo4CyclesMod16 : Bool :=
+private def checkNo4LoopsMod16 : Bool :=
   (List.finRange 24).all (fun r1 =>
     (List.finRange 24).all (fun r2 =>
       if r1 == r2 then true
@@ -2154,7 +2154,7 @@ private def checkNo4CyclesMod16 : Bool :=
                   if cB != cB2 || cA == cB then true
                   else ((s1A + s2B) % 16 != (s1B + s2A) % 16)))))))
 
-private theorem cert_no4CyclesMod16 : checkNo4CyclesMod16 = true :=
+private theorem cert_no4LoopsMod16 : checkNo4LoopsMod16 = true :=
   @Eq.refl Bool true
 
 private theorem vara_no_four_cycles_all_lifts (i : Fin 5) :
@@ -2233,9 +2233,9 @@ private theorem vara_no_four_cycles_all_lifts (i : Fin 5) :
     have hK2 := Nat.add_mod (s1B + s2A) (t1.val + t2.val) 16
     rw [hK, hK2] at hSum1
     omega
-  -- Contradict cert_no4CyclesMod16
-  have hCert := cert_no4CyclesMod16
-  unfold checkNo4CyclesMod16 at hCert
+  -- Contradict cert_no4LoopsMod16
+  have hCert := cert_no4LoopsMod16
+  unfold checkNo4LoopsMod16 at hCert
   rw [List.all_eq_true] at hCert
   have h1 := hCert r1 (List.mem_finRange r1)
   rw [List.all_eq_true] at h1
@@ -2676,7 +2676,7 @@ private def varaSysOfCoords {Z : Nat} : List (Fin 8 × Fin Z) → Fin 8 → Nat 
 
 /-- Theorem 58 (`qc_lifts_no_four_cycles`):
     Across all five VARA QC-LDPC lifts `i : Fin 5` (`Z ∈ {16, 32, 64, 128, 256}`):
-    1. **Zero Four-Cycles:** No two distinct check rows `(r1, t1) != (r2, t2)` share two distinct
+    1. **Zero length-four loops:** No two distinct check rows `(r1, t1) != (r2, t2)` share two distinct
        variable coordinates `vertex_1 != vertex_2`.
     2. **First Transmitted Parity Block `p[7]` (`kVaraParityRowOrder 0 = 7`):** Every systematic
        unit vector `(b, idx)` induces an exact weight-`3` column in `p[7]`, and all `8 * Z`

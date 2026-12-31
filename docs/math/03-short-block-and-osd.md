@@ -181,7 +181,7 @@ The hard decoder has no orientation flag. For profiles without complement symmet
 <details>
 <summary>Does reporting each look require a second search?</summary>
 
-The receiver reads the batch once and re-evaluates the saved winning look. The ordinary path keeps two reductions, one for all looks so far and one excluding the current winner. When a new winner arrives, the old full reduction becomes the new exclusion reduction.
+The receiver reads the batch once and re-evaluates the saved winning look. The ordinary path keeps two reductions, one for all looks so far and one excluding the current winner. When a new winner arrives, the previous full reduction becomes the new exclusion reduction.
 
 The M17 Turyn path accumulates upward-bounded weights in 52 base-2³² limbs and subtracts the selected look's contribution at the end. Neither path stores all input LLRs.
 

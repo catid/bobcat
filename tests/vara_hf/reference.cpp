@@ -44,7 +44,7 @@ static void gen_bhf1_ref_bytes(uint8_t seed, uint8_t out16[16]) {
 // Verify Theorem 58 (no lifted 4-cycles, distinct weight-3 p[7] columns) and roadmap counts of length-six closed walks
 static int check_qc_graph_properties() {
     static constexpr uint32_t kLifts[5] = { 128u, 256u, 512u, 1024u, 2048u };
-    static constexpr uint32_t kExpected6Cycles[5] = { 18u, 8u, 2u, 1u, 0u };
+    static constexpr uint32_t kExpectedGirthSixCount[5] = { 18u, 8u, 2u, 1u, 0u };
 
     for (uint32_t li = 0u; li < 5u; ++li) {
         const uint32_t k = kLifts[li];
@@ -120,7 +120,7 @@ static int check_qc_graph_properties() {
                 }
             }
         }
-        CHECK(six_cycles == kExpected6Cycles[li]);
+        CHECK(six_cycles == kExpectedGirthSixCount[li]);
 
         // 3. p[7] columns for all k systematic unit vectors have exact weight 3 and are pairwise distinct
         // Note: p[7, t] = sum_{r=0..7} sum_{j=0..2} u_{(r+d_j)%8, (t+s_{r,j})%Z}.

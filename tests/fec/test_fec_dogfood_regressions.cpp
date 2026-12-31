@@ -37,9 +37,9 @@
 
 namespace {
 
-alignas(64) static uint8_t g_ws_l2[524288];
-alignas(64) static uint8_t g_ws_l1[32768];
-alignas(64) static uint8_t g_ws_8k[8192];
+alignas(64) static uint8_t g_ws_l2[BOBCAT_SCRATCH_MAX_DEFAULT_BYTES];
+alignas(64) static uint8_t g_ws_l1[BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES];
+alignas(64) static uint8_t g_ws_8k[BOBCAT_SCRATCH_MAX_GREEDY_BYTES];
 
 static inline uint64_t splitmix64(uint64_t &state) noexcept {
     uint64_t z = (state += 0x9E3779B97F4A7C15ULL);

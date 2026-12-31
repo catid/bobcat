@@ -1,9 +1,6 @@
 // Bobcat 1.0
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
-#ifdef NDEBUG
-#error Assertions required
-#endif
 #if defined(BOBCAT_HAS_WASM32) && defined(BOBCAT_WASM_ONLY)
 #include "fec_freestanding.hpp"
 #else

@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — Pure C99 18-Export BOBCAT_1.0 ABI & Layout Verification
+ * Bobcat 1.0.0 — Pure C99 23-Export BOBCAT_1.0 ABI & Layout Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -86,6 +86,14 @@ int main(void) {
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_SCALAR), "Scalar") == 0);
     CHECK(strcmp(bobcat_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
     CHECK(strcmp(bobcat_status_string(BOBCAT_ERR_OVERLAP), "BOBCAT_ERR_OVERLAP") == 0);
+
+    /* By-value C arguments must reach the C++ boundary without an enum load there. */
+    bobcat_effort_t invalid_effort;
+    bobcat_isa_t invalid_isa;
+    memset(&invalid_effort, 0xff, sizeof(invalid_effort));
+    memset(&invalid_isa, 0xff, sizeof(invalid_isa));
+    CHECK(bobcat_scratch_bytes(224u, 104u, invalid_effort, 0u) == 0u);
+    CHECK(strcmp(bobcat_isa_name(invalid_isa), "UNKNOWN") == 0);
 
     /* 07-08. Parameter bounds & scratch sizing across 1 .. 65,536 bits */
     CHECK(!bobcat_params_valid(0u, 0u));
@@ -370,6 +378,23 @@ int main(void) {
         CHECK(bobcat_combine_xor_q4(8u, gl_out, q4_out, part_cw, bx_out) == BOBCAT_OK);
     }
 
-    printf("PASS: test_fec_c99_abi (18/18 BOBCAT_1.0 C99 exports verified)\n");
+    {
+        static uint8_t storage[16384 + BOBCAT_WORKSPACE_ALIGN];
+        void *p = (void *)(((uintptr_t)storage + 63u) & ~(uintptr_t)63u);
+        uint8_t m[13] = {42}, c[28], out[13];
+        int8_t q[224];
+        uint32_t i;
+        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+        opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+        CHECK(bobcat_wire_fingerprint(224, 104) != 0);
+        CHECK(bobcat_plan_bytes(224, 104) <= 16384);
+        CHECK(bobcat_plan_init(224, 104, p, 16384) == BOBCAT_OK);
+        CHECK(bobcat_encode_with_plan(p, m, c) == BOBCAT_OK);
+        for (i = 0; i < 224; ++i) q[i] = ((c[i/8] >> (i%8)) & 1) ? -127 : 127;
+        CHECK(bobcat_decode_soft_with_plan(p, q, &opts, NULL, 0, out, NULL) != BOBCAT_OK);
+        CHECK(bobcat_decode_soft_with_plan(p, q, &opts, ws64, 524288, out, NULL) == BOBCAT_OK);
+        CHECK(memcmp(out, m, sizeof m) == 0);
+    }
+    printf("PASS: test_fec_c99_abi (23/23 BOBCAT_1.0 C99 exports verified)\n");
     return 0;
 }

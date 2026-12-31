@@ -7,6 +7,11 @@
 #ifndef BOBCAT_SOFT_DECISION_H
 #define BOBCAT_SOFT_DECISION_H
 
+/* Reserve the standards initializer when both C interfaces are included. */
+#ifdef BOBCAT_H
+#undef bobcat_plan_init
+#endif
+
 #include "bobcat/common.h"
 
 #ifdef __cplusplus

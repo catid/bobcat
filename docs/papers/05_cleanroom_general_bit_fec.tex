@@ -35,7 +35,7 @@
 \maketitle
 
 
-\begin{center}\small PurrFEC Open Technical Whitepaper Portfolio --- Paper 5 of 5\\ Open Defensive Technical Disclosure $\bullet$ Bobcat 1.0.0 (\texttt{v1.0.0}, commit \texttt{e2f7f5b4})\end{center}
+\begin{center}\small PurrFEC Open Technical Whitepaper Portfolio --- Paper 5 of 5\\ Open Defensive Technical Disclosure $\bullet$ Bobcat 1.0.0 (commit \texttt{e2f7f5b4})\end{center}
 
 \textbf{Open Defensive Disclosure Notice.} The author offers this technical disclosure for public dissemination, indexing, permanent archival and examination under 35 U.S.C. \S{} 102, Article 54 of the European Patent Convention and Rules 33.1 and 64.1 of the Patent Cooperation Treaty \cite{r5,r6,r7}. The author dedicates the new methods, algorithms, mathematical constructions and wire formats originated here to the public domain as defensive prior art, to the extent permitted by law, and seeks no patent rights over them. The reference code and Bobcat Lean proofs carry the BSD-3-Clause license. The manuscript is licensed under CC BY 4.0. The identifiers INV-B7 through INV-B12 continue the Bobcat series in Paper 4. Publication dates, accessibility, subject matter, priority and jurisdiction affect the legal consequences of disclosure. The author gives \textbf{no legal warranty} of patent freedom, noninfringement, validity or freedom to operate.
 
@@ -325,7 +325,7 @@ A two-dimensional fiducial can reserve cells for orientation, clocking and quiet
 
 \textbf{Proposition 1 (systematic rank).} The short construction accepts exactly $n-k$ independent checks and gives one distinct codeword for every input.
 
-\textbf{Proof.} At insertion the proposed vector is reduced against a pivot identity submatrix. A zero residual belongs to the old span. A nonzero residual has a new pivot, and eliminating its column from the older rows leaves their pivot identity unchanged. Thus the rank increases by one. If missing rank remained after all unit vectors were offered, the final span would contain every coordinate vector while having dimension below $n$, a contradiction. In the final reduced matrix each pivot coordinate equals the dot product prescribed above. The free coordinates retain the original message and the output permutation is invertible. This proves both existence and uniqueness.
+\textbf{Proof.} At insertion the proposed vector is reduced against a pivot identity submatrix. A zero residual belongs to the existing span. A nonzero residual has a new pivot, and eliminating its column from the older rows leaves their pivot identity unchanged. Thus the rank increases by one. If missing rank remained after all unit vectors were offered, the final span would contain every coordinate vector while having dimension below $n$, a contradiction. In the final reduced matrix each pivot coordinate equals the dot product prescribed above. The free coordinates retain the original message and the output permutation is invertible. This proves both existence and uniqueness.
 
 \textbf{Proposition 2 (check scope).} In polynomial notation with earlier bits as higher powers, the $G$ input and check bits have zero remainder modulo $P_r$ for positive $r$.
 
@@ -528,7 +528,7 @@ The first bounds simultaneous gaps and predecessor rows. During the suffix trave
 \textbf{Quantity} & \textbf{Result} \\
 \midrule
 Pairs before filtering & 517360 \\
-Cycled mother words excluded & 49480 \\
+Repeated mother words excluded & 49480 \\
 Direct core, direct high dimension & 459879, 8001 \\
 Direct total & 467880 \\
 Multiplicities 2, 3, 4, 6, 8 & 274670, 86374, 42965, 42604, 21267 \\
@@ -562,8 +562,8 @@ A full event occupies eight bytes. In order it contains 16-bit winner and loser 
 \begin{verbatim}
 remap[0] = 0
 write = 0
-for old = 1,...,event_count:
-    e = events[old]
+for source_index = 1,...,event_count:
+    e = events[source_index]
     e.win, e.lose = remap[e.win], remap[e.lose]
     take = e.score < h
     if e.score == h and remaining > 0:
@@ -572,9 +572,9 @@ for old = 1,...,event_count:
     if take:
         write = write + 1
         events[write] = e
-        remap[old] = write
+        remap[source_index] = write
     else:
-        remap[old] = e.win
+        remap[source_index] = e.win
 rewrite the current state links through remap, preserving their labels
 event_count = write
 \end{verbatim}
@@ -708,7 +708,7 @@ In a camera reader a glare mask can make many branch costs exactly equal. The hi
 
 \textbf{Proposition 7 (stable quota and links).} For an acyclic event array in increasing creation order, compaction keeps exactly $\min(Q,n_e)$ events. Every retained link names a smaller retained identifier or zero.
 
-\textbf{Proof.} Summing complete bins leaves a nonnegative residual. If a threshold bin exists it contains more than that residual and the second scan takes exactly the residual earliest entries of that score. If all bins fit every entry survives. Induct on old identifier. Both children have already been mapped. A discarded entry maps to its already mapped winner. A retained entry receives the next positive number, greater than either child. The write cursor cannot overtake the read cursor. Applying the same map to live state links finishes the induction. Following a discarded node's winner means taking no deviation there, so the preferred suffix label remains valid.
+\textbf{Proof.} Summing complete bins leaves a nonnegative residual. If a threshold bin exists it contains more than that residual and the second scan takes exactly the residual earliest entries of that score. If all bins fit every entry survives. Induct on original identifier. Both children have already been mapped. A discarded entry maps to its already mapped winner. A retained entry receives the next positive number, greater than either child. The write cursor cannot overtake the read cursor. Applying the same map to live state links finishes the induction. Following a discarded node's winner means taking no deviation there, so the preferred suffix label remains valid.
 
 \textbf{Theorem 8 (admissible projected cost).} On the retained graph with nonnegative charges, a path of cost at most 125 that corrects a full syndrome by at least one deviation cannot be removed solely by the projected lower-bound comparison when it fits the remaining budget.
 
@@ -812,7 +812,7 @@ b_{i,a}=D_i(s_a)\oplus ((M_i\mathbin{\mathrm{div}}2^a)\bmod2),
 \qquad s_a\gets(2s_a+b_{i,a})\bmod 2^V.
 \]
 
-Accumulate the actual output bits for time $i$ into one word and overwrite $M_i$ only after every active lane has consumed the old word. The lane states survive the next window reload. Transpose one lane at a time to packed message bytes, compare against remembered candidates and pass to the block judge. This is a bit-matrix representation of proposed messages in which the same memory successively holds changes and reconstructed bits.
+Accumulate the actual output bits for time $i$ into one word and overwrite $M_i$ only after every active lane has consumed the preceding word. The lane states survive the next window reload. Transpose one lane at a time to packed message bytes, compare against remembered candidates and pass to the block judge. This is a bit-matrix representation of proposed messages in which the same memory successively holds changes and reconstructed bits.
 
 \par\noindent\begin{minipage}{\linewidth}
 \textbf{Table 12. Small workspace, measured in bytes.}
@@ -939,7 +939,7 @@ Broadcast the charge, add with unsigned saturation and take the unsigned minimum
 \subsection{Algorithmic Impact}\label{sec:7.2}
 
 \par\noindent\begin{minipage}{\linewidth}
-\textbf{Table 15. Single-core Deep clean-channel latencies in microseconds.} Each pair gives median and 99th percentile at $+6$ dB. The merged CSV provides the Zen 5 Threadripper 9980X wide run on CPU 28, ARM Neoverse-V2 on CPU 1 and V8 SIMD128 on Threadripper CPU 8. The supplemental AVX2 run uses the same benchmark driver with the decode selector fixed to AVX2 on CPU 48. Sibling 112 recorded zero busy ticks and 2,562 idle ticks during that run. The forced selector applies to the 280 decode records. The 28 encodes and 22 helper cases use automatic dispatch.
+\textbf{Table 15. Single-core Deep clean-channel latencies in microseconds.} Each pair gives median and 99th percentile at $+6$ dB. The merged CSV provides the Zen 5 Threadripper 9980X wide run on CPU 28, ARM Neoverse on CPU 1 and V8 SIMD128 on Threadripper CPU 8. The supplemental AVX2 run uses the same benchmark driver with the decode selector fixed to AVX2 on CPU 48. Sibling 112 recorded zero busy ticks and 2,562 idle ticks during that run. The forced selector applies to the 280 decode records. The 28 encodes and 22 helper cases use automatic dispatch.
 \begin{center}\footnotesize
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
@@ -1317,13 +1317,13 @@ The six identifiers cover the disclosed combinations and alternatives. Numerical
 
 \begin{thebibliography}{99}\small\setlength{\itemsep}{2pt}
 
-\bibitem{r1} C. A. Taylor, \href{https://github.com/catid/bobcat/releases/tag/v1.0.0}{Bobcat v1.0.0}, commit \texttt{e2f7f5b463596be48db8526dfdc6027a0004939d}, BSD-3-Clause. General C headers and implementation in \texttt{src/\allowbreak fec/\allowbreak }.
+\bibitem{r1} C. A. Taylor, \href{https://github.com/catid/bobcat/tree/e2f7f5b463596be48db8526dfdc6027a0004939d}{Bobcat 1.0.0}, commit \texttt{e2f7f5b463596be48db8526dfdc6027a0004939d}, BSD-3-Clause. General C headers and implementation in \texttt{src/\allowbreak fec/\allowbreak }.
 
-\bibitem{r2} C. A. Taylor, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}), \texttt{tests/\allowbreak fec/\allowbreak }. See the domain-linearity, ABI, allocation, contract, dogfood-regression and six-target parity tests.
+\bibitem{r2} C. A. Taylor, Bobcat 1.0.0 (\texttt{e2f7f5b4}), \texttt{tests/\allowbreak fec/\allowbreak }. See the domain-linearity, ABI, allocation, contract, dogfood-regression and six-target parity tests.
 
-\bibitem{r3} C. A. Taylor, BobcatBounds, \texttt{proofs/\allowbreak bobcat\_bounds/\allowbreak }, including \texttt{Challenge.lean}, \texttt{Solution.lean} and \texttt{AxiomAudit.lean}, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}).
+\bibitem{r3} C. A. Taylor, BobcatBounds, \texttt{proofs/\allowbreak bobcat\_bounds/\allowbreak }, including \texttt{Challenge.lean}, \texttt{Solution.lean} and \texttt{AxiomAudit.lean}, Bobcat 1.0.0 (\texttt{e2f7f5b4}).
 
-\bibitem{r4} {\raggedright C. A. Taylor, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}) measurement records, 29 December 2026. Production \texttt{results/\allowbreak bobcat\_fec\_effort\_scaling.csv}, \texttt{results/\allowbreak bobcat\_fec\_latency\_3isa.csv} and \texttt{results/\allowbreak bobcat\_fec\_api\_bler.csv}, with standalone verification, false-accept and cyclic burst experiments. Tables 4, 6, 9--11, 13, 15--16 and 19 specify the experimental populations.\par}
+\bibitem{r4} {\raggedright C. A. Taylor, Bobcat 1.0.0 (\texttt{e2f7f5b4}) measurement records, 29 December 2026. Production \texttt{results/\allowbreak bobcat\_fec\_effort\_scaling.csv}, \texttt{results/\allowbreak bobcat\_fec\_latency\_3isa.csv} and \texttt{results/\allowbreak bobcat\_fec\_api\_bler.csv}, with standalone verification, false-accept and cyclic burst experiments. Tables 4, 6, 9--11, 13, 15--16 and 19 specify the experimental populations.\par}
 
 \bibitem{r5} United States Code, \href{https://uscode.house.gov/us/usc/119-124/t35/s102/}{Title 35, \S{} 102}, Conditions for patentability and novelty.
 

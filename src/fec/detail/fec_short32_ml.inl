@@ -31,7 +31,7 @@ constexpr int popcnt32_swar(uint32_t x) noexcept {
 }
 
 constexpr int ctz32_swar(uint32_t x) noexcept {
-    return (x == 0u) ? 0 : popcnt32_swar((x & (uint32_t{0} - x)) - 1u);
+    return x ? wire::formula::ctz64_wire(x) : 0;
 }
 
 constexpr int msb32_swar(uint32_t x) noexcept {
@@ -195,7 +195,7 @@ BOBCAT_FEC_SCALAR_FN inline void build_ebch32_spec(int n_in, int k_in, uint8_t d
     }
 }
 
-#if ((BOBCAT_FEC_TU_ISA == 3) || (BOBCAT_FEC_TU_ISA == 4)) && (defined(__GNUC__) || defined(__clang__))
+#if BOBCAT_FEC_TU_ISA != 0 && (defined(__GNUC__) || defined(__clang__))
   #define BOBCAT_SHORT32_SIMD_LEAF __attribute__((noinline))
 #else
   #define BOBCAT_SHORT32_SIMD_LEAF inline
@@ -278,7 +278,11 @@ struct alignas(64) Short32Workspace {
     alignas(64) uint8_t  T_hi[8][16];
     alignas(64) uint8_t  sub_nib[8][16];
     alignas(64) int16_t  W_oct[4][8][8];  // [oct][m][q3]
+#if BOBCAT_FEC_TU_ISA == 2
+    alignas(64) __m256i pair_abs[2][8];
+#else
     alignas(64) int16_t  A_pair[2][8][8]; // [half][m][q3]
+#endif
     alignas(64) int16_t  L_pk[8][8];      // [delta][q3]: (score << 3) | (7 - m0)
     alignas(64) int16_t  R_pk[8][8];      // [delta][q3]: (score << 3) | (7 - m2)
     alignas(64) int16_t  Tot[8][8];       // [delta][q3]: L_score + R_score
@@ -372,10 +376,7 @@ struct Short32JudgeAdapter {
         if (n_tested < 64) tested[n_tested++] = u;
 
         advance_open();
-        U64 uc[16];
-        zero_bytes_novec(uc, sizeof(uc));
-        uc[0] = static_cast<U64>(u);
-        const bool ok = judge.verify_candidate(uc, nullptr);
+        const bool ok = judge.verify_candidate_short2(u, 0);
         advance_open();
         return ok;
     }
@@ -394,9 +395,8 @@ BOBCAT_FEC_SCALAR_FN inline void unpack_pair_u32(uint32_t *dst, uint64_t w) noex
 }
 
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_ebch32_spec(
-    int n, int k, Ebch32Spec &storage) noexcept {
+    int n, int k, Ebch32Spec &storage, const uint8_t *plan) noexcept {
     if (n == 8 && k == 4) {
-        zero_bytes_novec(&storage, sizeof(storage));
         storage.n = 8u; storage.k = 4u; storage.m = 4u; storage.d_min_lb = 2u;
         unpack_perm_u64(storage.sys_perm, 0x0401060307020500ULL);
         unpack_pair_u32(storage.r_mask   + 0, 0x000000070000000dULL);
@@ -406,7 +406,6 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_
         return storage;
     }
     if (n == 16 && k == 8) {
-        zero_bytes_novec(&storage, sizeof(storage));
         storage.n = 16u; storage.k = 8u; storage.m = 8u; storage.d_min_lb = 2u;
         unpack_perm_u64(storage.sys_perm + 0, 0x0f060d040b020900ULL);
         unpack_perm_u64(storage.sys_perm + 8, 0x08010a030c050e07ULL);
@@ -421,7 +420,6 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_
         return storage;
     }
     if (n == 32 && k == 16) {
-        zero_bytes_novec(&storage, sizeof(storage));
         storage.n = 32u; storage.k = 16u; storage.m = 16u; storage.d_min_lb = 2u;
         unpack_perm_u64(storage.sys_perm +  0, 0x05121f0c19061300ULL);
         unpack_perm_u64(storage.sys_perm +  8, 0x1d0a1704111e0b18ULL);
@@ -443,6 +441,32 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_
         unpack_pair_u32(storage.gen_wire + 10, 0x1c0221064020e380ULL);
         unpack_pair_u32(storage.gen_wire + 12, 0x18d002880051031aULL);
         unpack_pair_u32(storage.gen_wire + 14, 0x3c61610c1440c680ULL);
+        return storage;
+    }
+    if (plan || (n >= 9 && k >= 2 && k < n)) {
+        // Same wire code as the long-block synthesizer: reuse the algebraic builder.
+        wire::EbchShortCode code;
+        if(plan)__builtin_memcpy(&code,plan,sizeof code);
+        else wire::build_short_ebch_nk(n, k, code);
+        const int m = n - k;
+        storage.n = static_cast<uint8_t>(n);
+        storage.k = static_cast<uint8_t>(k);
+        storage.m = static_cast<uint8_t>(m);
+        storage.d_min_lb = 2u;
+        for (int i = 0; i < 32; ++i) {
+            storage.sys_perm[i] = 0u;
+            storage.r_mask[i] = 0u;
+            storage.gen_wire[i] = 0u;
+        }
+        for (int i = 0; i < n; ++i) storage.sys_perm[i] = code.sys_perm[i];
+        for (int i = 0; i < k; ++i) {
+            const uint32_t r = static_cast<uint32_t>(code.r_words[i][0]);
+            uint32_t word = 1u << code.sys_perm[i];
+            for (int j = 0; j < m; ++j)
+                if ((r >> j) & 1u) word |= 1u << code.sys_perm[k + j];
+            storage.r_mask[i] = r;
+            storage.gen_wire[i] = word;
+        }
         return storage;
     }
     build_ebch32_spec(n, k, 2u, storage);
@@ -492,7 +516,7 @@ BOBCAT_SHORT32_SIMD_LEAF void extract_hard_and_erasure32(
 #elif BOBCAT_FEC_TU_ISA == 4
         const int8x16_t r0 = vld1q_s8(clean_rx);
         const int8x16_t r1 = vld1q_s8(clean_rx + 16);
-        static constexpr uint8_t kBitWeights[16] = {1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128};
+        constexpr uint8_t kBitWeights[16] = {1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128};
         const uint8x16_t bw = vld1q_u8(kBitWeights);
         const uint8x16_t z0 = vandq_u8(vceqq_s8(r0, vdupq_n_s8(0)), bw);
         const uint8x16_t z1 = vandq_u8(vceqq_s8(r1, vdupq_n_s8(0)), bw);
@@ -550,10 +574,6 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     auto or16   = [](V16 a, V16 b) -> V16 { return _mm_or_si128(a, b); };
     auto abs16  = [](V16 a) -> V16 { return _mm_abs_epi16(a); };
     auto shl3   = [](V16 a) -> V16 { return _mm_slli_epi16(a, 3); };
-    auto negmsk = [](V16 a) -> uint8_t {
-        const __m128i pk = _mm_packs_epi16(a, a);
-        return static_cast<uint8_t>(_mm_movemask_epi8(pk) & 0xFF);
-    };
     const V16 qs0 = _mm_set1_epi32(static_cast<int>(0xFFFF0000u));
     const V16 qs1 = _mm_set1_epi64x(static_cast<long long>(0xFFFFFFFF00000000ULL));
     const V16 qs2 = _mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1));
@@ -586,7 +606,6 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     auto or16   = [](V16 a, V16 b) -> V16 { return wasm_v128_or(a, b); };
     auto abs16  = [](V16 a) -> V16 { return wasm_i16x8_abs(a); };
     auto shl3   = [](V16 a) -> V16 { return wasm_i16x8_shl(a, 3); };
-    auto negmsk = [](V16 a) -> uint8_t { return static_cast<uint8_t>(wasm_i16x8_bitmask(a)); };
     const V16 qs0 = wasm_i32x4_splat(static_cast<int32_t>(0xFFFF0000u));
     const V16 qs1 = wasm_i64x2_splat(static_cast<int64_t>(0xFFFFFFFF00000000ULL));
     const V16 qs2 = wasm_i64x2_make(0, -1);
@@ -606,11 +625,16 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     const V16 a4 = add16(v4, v5), a5 = sub16(v4, v5);
     const V16 a6 = add16(v6, v7), a7 = sub16(v6, v7);
 
-    const V16 b0 = add16(a0, a2), b2 = sub16(a0, a2);
-    const V16 b1 = add16(a1, a3), b3 = sub16(a1, a3);
-    const V16 b4 = add16(a4, a6), b6 = sub16(a4, a6);
-    const V16 b5 = add16(a5, a7), b7 = sub16(a5, a7);
+    V16 b0 = add16(a0, a2), b2 = sub16(a0, a2);
+    V16 b1 = add16(a1, a3), b3 = sub16(a1, a3);
+    V16 b4 = add16(a4, a6), b6 = sub16(a4, a6);
+    V16 b5 = add16(a5, a7), b7 = sub16(a5, a7);
 
+#if BOBCAT_FEC_TU_ISA == 1 && (defined(__GNUC__) || defined(__clang__))
+    // Keep the two completed butterfly groups together in registers.
+    __asm__("" : "+x"(b0), "+x"(b1), "+x"(b2), "+x"(b3),
+                 "+x"(b4), "+x"(b5), "+x"(b6), "+x"(b7));
+#endif
     const V16 w0 = add16(b0, b4), w4 = sub16(b0, b4);
     const V16 w1 = add16(b1, b5), w5 = sub16(b1, b5);
     const V16 w2 = add16(b2, b6), w6 = sub16(b2, b6);
@@ -618,22 +642,30 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
 
     auto save_m = [&](int m, V16 wm) noexcept {
         st16(ws.W_oct[oct][m], wm);
+#if BOBCAT_FEC_TU_ISA == 4
         ws.S_neg[oct][m] = negmsk(wm);
+#endif
         V16 ab = shl3(abs16(wm));
         if (add_tag) ab = or16(ab, sp16(static_cast<int16_t>(7 - m)));
         st16(ws.A_pair[slot][m], ab);
     };
-    save_m(0, w0); save_m(1, w1); save_m(2, w2); save_m(3, w3);
-    save_m(4, w4); save_m(5, w5); save_m(6, w6); save_m(7, w7);
+    save_m(0, w0); save_m(4, w4); save_m(1, w1); save_m(5, w5);
+    save_m(2, w2); save_m(6, w6); save_m(3, w3); save_m(7, w7);
 }
 #endif
 
-BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(
-    const Ebch32Spec &spec, Short32Workspace &ws) noexcept {
-    uint8_t *log_tbl    = ws.T_lo[0]; // reuse idle workspace bytes (0 stack arrays!)
-    uint8_t *wire_to_rm = ws.T_hi[0];
-    zero_bytes_novec(log_tbl, 32);
-    zero_bytes_novec(wire_to_rm, 32);
+// The Walsh coordinates depend only on the fixed systematic permutation.
+// Use real 32-element maps during constant evaluation, without indexing
+// across the ends of the 16-byte scoring rows.
+struct WalshMap {
+    uint8_t rm_to_wire[32], rm_shuf_lo_a[16], rm_shuf_hi_a[16], rm_shuf_lo_b[16], rm_shuf_hi_b[16];
+    uint16_t rm_basis_msg[16];
+};
+
+consteval WalshMap make_walsh_map() {
+    constexpr auto spec = wire::fixed_short_code<32,16>();
+    WalshMap ws{};
+    uint8_t log_tbl[32]{}, wire_to_rm[32]{};
     unsigned cur = 1u;
     BOBCAT_FEC_NOVEC_LOOP
     for (int j = 0; j < 31; ++j) {
@@ -657,7 +689,6 @@ BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(
         ws.rm_shuf_lo_b[x] = (wb < 16u)  ? wb : 0x80u;
         ws.rm_shuf_hi_b[x] = (wb >= 16u) ? static_cast<uint8_t>(wb - 16u) : 0x80u;
     }
-    zero_bytes_novec(ws.rm_basis_msg, sizeof(ws.rm_basis_msg));
     BOBCAT_FEC_NOVEC_LOOP
     for (int j = 0; j < 16; ++j) {
         const uint16_t jbit = static_cast<uint16_t>(1u << j);
@@ -676,9 +707,27 @@ BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(
         }
         ws.rm_basis_msg[12u + oct] |= jbit;
     }
+    return ws;
 }
 
-BOBCAT_FEC_AVX2_OCTAD BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
+BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(Short32Workspace &ws) noexcept {
+    constexpr auto map = make_walsh_map();
+    #pragma GCC unroll 16
+    for (unsigned i = 0; i < 16; ++i) {
+#if BOBCAT_FEC_TU_ISA == 0
+        ws.rm_to_wire[i] = map.rm_to_wire[i];
+        ws.rm_to_wire[i+16] = map.rm_to_wire[i+16];
+#else
+        ws.rm_shuf_lo_a[i] = map.rm_shuf_lo_a[i];
+        ws.rm_shuf_hi_a[i] = map.rm_shuf_hi_a[i];
+        ws.rm_shuf_lo_b[i] = map.rm_shuf_lo_b[i];
+        ws.rm_shuf_hi_b[i] = map.rm_shuf_hi_b[i];
+#endif
+        ws.rm_basis_msg[i] = map.rm_basis_msg[i];
+    }
+}
+
+BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     const int8_t rx_wire[32],
     Short32Workspace &ws,
     int32_t &sum_abs_out,
@@ -832,12 +881,12 @@ BOBCAT_FEC_AVX2_OCTAD BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     return;
 
 #elif BOBCAT_FEC_TU_ISA == 2
-    const __m256i sgn3 = _mm256_set1_epi32(static_cast<int>(0xFFFF0000u));
-    const __m256i sgn5 = _mm256_set1_epi64x(static_cast<long long>(0xFFFFFFFF00000000ULL));
-    const __m256i sgn6 = _mm256_broadcastsi128_si256(_mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1)));
-    const __m256i sgn7 = _mm256_xor_si256(_mm256_xor_si256(sgn3, sgn5), sgn6);
-
-    auto run_pair_fwht = [&](int base_lo, int base_hi, int oct_lo, int oct_hi, __m256i out_abs[8], bool add_tag) {
+    auto run_pair_fwht = [&](int base_lo, int base_hi, int oct_lo, int oct_hi,
+                             __m256i out_abs[8], bool add_tag) __attribute__((noinline)) {
+        const __m256i sgn3 = _mm256_set1_epi32(static_cast<int>(0xFFFF0000u));
+        const __m256i sgn5 = _mm256_set1_epi64x(static_cast<long long>(0xFFFFFFFF00000000ULL));
+        const __m256i sgn6 = _mm256_broadcastsi128_si256(_mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1)));
+        const __m256i sgn7 = _mm256_xor_si256(_mm256_xor_si256(sgn3, sgn5), sgn6);
         auto mk = [&](int xh) -> __m256i {
             const __m128i a = _mm_set1_epi16(static_cast<int16_t>(y[base_lo + xh]));
             const __m128i b = _mm_set1_epi16(static_cast<int16_t>(y[base_hi + xh]));
@@ -854,35 +903,36 @@ BOBCAT_FEC_AVX2_OCTAD BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
         const __m256i a4 = _mm256_add_epi16(v4, v5), a5 = _mm256_sub_epi16(v4, v5);
         const __m256i a6 = _mm256_add_epi16(v6, v7), a7 = _mm256_sub_epi16(v6, v7);
 
-        const __m256i b0 = _mm256_add_epi16(a0, a2), b2 = _mm256_sub_epi16(a0, a2);
-        const __m256i b1 = _mm256_add_epi16(a1, a3), b3 = _mm256_sub_epi16(a1, a3);
-        const __m256i b4 = _mm256_add_epi16(a4, a6), b6 = _mm256_sub_epi16(a4, a6);
-        const __m256i b5 = _mm256_add_epi16(a5, a7), b7 = _mm256_sub_epi16(a5, a7);
+        __m256i b0 = _mm256_add_epi16(a0, a2), b2 = _mm256_sub_epi16(a0, a2);
+        __m256i b1 = _mm256_add_epi16(a1, a3), b3 = _mm256_sub_epi16(a1, a3);
+        __m256i b4 = _mm256_add_epi16(a4, a6), b6 = _mm256_sub_epi16(a4, a6);
+        __m256i b5 = _mm256_add_epi16(a5, a7), b7 = _mm256_sub_epi16(a5, a7);
 
-        __m256i w[8];
-        w[0] = _mm256_add_epi16(b0, b4); w[4] = _mm256_sub_epi16(b0, b4);
-        w[1] = _mm256_add_epi16(b1, b5); w[5] = _mm256_sub_epi16(b1, b5);
-        w[2] = _mm256_add_epi16(b2, b6); w[6] = _mm256_sub_epi16(b2, b6);
-        w[3] = _mm256_add_epi16(b3, b7); w[7] = _mm256_sub_epi16(b3, b7);
-
-        const __m256i z = _mm256_setzero_si256();
-        const __m256i pack_shuf = _mm256_setr_epi8(
-            1,3,5,7,9,11,13,15, -1,-1,-1,-1,-1,-1,-1,-1,
-            1,3,5,7,9,11,13,15, -1,-1,-1,-1,-1,-1,-1,-1);
-        for (int m = 0; m < 8; ++m) {
-            _mm_store_si128(reinterpret_cast<__m128i *>(ws.W_oct[oct_lo][m]), _mm256_castsi256_si128(w[m]));
-            _mm_store_si128(reinterpret_cast<__m128i *>(ws.W_oct[oct_hi][m]), _mm256_extracti128_si256(w[m], 1));
-            const __m256i neg16 = _mm256_cmpgt_epi16(z, w[m]);
-            const uint32_t msk  = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_shuffle_epi8(neg16, pack_shuf)));
-            ws.S_neg[oct_lo][m] = static_cast<uint8_t>(msk & 0xFFu);
-            ws.S_neg[oct_hi][m] = static_cast<uint8_t>((msk >> 16u) & 0xFFu);
-            __m256i ab = _mm256_slli_epi16(_mm256_abs_epi16(w[m]), 3);
+#if defined(__GNUC__) || defined(__clang__)
+        // Keep the two completed butterfly groups together in registers.
+        __asm__("" : "+x"(b0), "+x"(b1), "+x"(b2), "+x"(b3),
+                     "+x"(b4), "+x"(b5), "+x"(b6), "+x"(b7));
+#endif
+        auto save = [&](int m, __m256i coeff) noexcept {
+            _mm_store_si128(reinterpret_cast<__m128i *>(ws.W_oct[oct_lo][m]), _mm256_castsi256_si128(coeff));
+            _mm_store_si128(reinterpret_cast<__m128i *>(ws.W_oct[oct_hi][m]), _mm256_extracti128_si256(coeff, 1));
+            __m256i ab = _mm256_slli_epi16(_mm256_abs_epi16(coeff), 3);
             if (add_tag) ab = _mm256_or_si256(ab, _mm256_set1_epi16(static_cast<int16_t>(7 - m)));
             out_abs[m] = ab;
-        }
+#if defined(__GNUC__) || defined(__clang__)
+            __asm__ volatile("" ::: "memory");
+#endif
+        };
+        save(0, _mm256_add_epi16(b0, b4)); save(4, _mm256_sub_epi16(b0, b4));
+        save(1, _mm256_add_epi16(b1, b5)); save(5, _mm256_sub_epi16(b1, b5));
+        save(2, _mm256_add_epi16(b2, b6)); save(6, _mm256_sub_epi16(b2, b6));
+        save(3, _mm256_add_epi16(b3, b7)); save(7, _mm256_sub_epi16(b3, b7));
     };
 
-    __m256i AE[8], AO[8];
+    // One 256-bit half per transform. Keep the first result in the
+    // caller's aligned scratch while the other half occupies the registers.
+    auto &AE = ws.pair_abs[0];
+    auto &AO = ws.pair_abs[1];
     run_pair_fwht(0, 16, 0, 2, AE, true);
     run_pair_fwht(8, 24, 1, 3, AO, false);
 
@@ -1039,13 +1089,12 @@ inline uint16_t rm_tuple_to_sys_msg(
     return msg;
 }
 
-BOBCAT_FEC_AVX2_OCTAD BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
-    const Ebch32Spec &spec,
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
     const int8_t rx_clamped[32],
     Short32Workspace &ws,
     Short32JudgeAdapter &adapter,
     int num_pins) noexcept {
-    init_rm25_bijection_ws(spec, ws);
+    init_rm25_bijection_ws(ws);
     int32_t sum_abs = 0;
     int16_t max_corr = 0;
     compute_4octad_walsh_tables(rx_clamped, ws, sum_abs, max_corr);
@@ -1311,10 +1360,6 @@ BOBCAT_FEC_SCALAR_FN void build_nibble_cost_tables(
             ws.T_hi[b][m] = static_cast<uint8_t>(cv >> 8);
         }
     }
-    for (int b = n_nibs; b < 8; ++b) {
-        zero_bytes_novec(ws.T_lo[b], 16);
-        zero_bytes_novec(ws.T_hi[b], 16);
-    }
 }
 
 inline int32_t score_single_cw32(const Short32Workspace &ws, uint32_t cw, int n_nibs) noexcept {
@@ -1432,13 +1477,13 @@ BOBCAT_FEC_SCALAR_FN inline void score_batch16_xor(
     for (int l = 0; l < valid_lanes; ++l) {
         const int32_t c = static_cast<int32_t>(ws.costs_tmp[l]);
         if (c <= ws.top.cut_cost) {
-            ws.top.offer(c, base_msg ^ sub_msg[l]);
+            ws.top.offer_unique(c, base_msg ^ sub_msg[l]);
         }
     }
 }
 
 // ============================================================================
-// 4. Sub-Engine 2: Exact SIMD Gray Codebook (`k_act <= 15`: 8/4, 16/8, 24/12, pinned 32/16)
+// 4. Sub-Engine 2: Exact SIMD Gray Codebook for up to eight active information bits
 // ============================================================================
 
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
@@ -1453,42 +1498,36 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
     Short32JudgeAdapter &adapter) noexcept {
     build_nibble_cost_tables(rx_clamped, spec.n, ws);
     const int n_nibs = (int(spec.n) + 3) >> 2;
-    ws.top.init(mn(64, adapter.judge.total_cap + adapter.n_tested));
+    ws.top.init(mn(64, adapter.judge.total_cap));
 
     if (k_act == 0) {
         (void)adapter.test_candidate(pinned_msg);
         return;
     }
 
-    // For `n <= 8` (`k_act <= 4`, e.g. `8/4`), enumerate in canonical Gray order with first-seen
-    // Break equal Q4 costs by unsigned message value.
-    if (spec.n <= 8u && k_act <= 4) {
-        const int n_lo = 1 << k_act;
-        alignas(8) uint32_t sub_msg[16];
-        zero_bytes_novec(ws.sub_nib, sizeof(ws.sub_nib));
-        zero_bytes_novec(sub_msg, sizeof(sub_msg));
-        for (int step = 0; step < n_lo; ++step) {
-            const int g = step ^ (step >> 1);
-            uint32_t cw = 0u, mb = 0u;
-            for (int i = 0; i < k_act; ++i) {
-                if ((g >> i) & 1) {
-                    cw ^= act_gen_cw[i];
-                    mb ^= act_msg_bit[i];
-                }
-            }
-            sub_msg[step] = mb;
-            for (int b = 0; b < n_nibs; ++b) {
-                ws.sub_nib[b][step] = static_cast<uint8_t>((cw >> (4 * b)) & 0xFu);
-            }
+    const int k_lo = mn(k_act, 4);
+    const int n_lo = 1 << k_lo;
+    uint32_t sub_msg[16];
+    if (k_lo < 4) zero_bytes_novec(ws.sub_nib, sizeof(ws.sub_nib));
+    uint32_t cw = 0, msg = 0;
+    for (int step = 0; step < n_lo; ++step) {
+        if (step) {
+            const int i = ctz32_swar(uint32_t(step));
+            cw ^= act_gen_cw[i];
+            msg ^= act_msg_bit[i];
         }
+        sub_msg[step] = msg;
+        for (int b = 0; b < n_nibs; ++b)
+            ws.sub_nib[b][step] = uint8_t((cw >> (4 * b)) & 15);
+    }
+
+    // Retain first-seen Gray ties for the smallest blocks.
+    if (spec.n <= 8u && k_act <= 4) {
         (void)simd_score_batch16_leaf(ws, n_nibs, pinned_cw, ws.sub_nib, 1000000000);
-        int used_list[16];
-        zero_bytes_novec(used_list, sizeof(used_list));
         for (int pick = 0; pick < n_lo && adapter.remaining(); ++pick) {
             int best_s = -1;
             int32_t best_c = 1000000000;
             for (int s = 0; s < n_lo; ++s) {
-                if (used_list[s]) continue;
                 const int32_t c = static_cast<int32_t>(ws.costs_tmp[s]);
                 if (c < best_c) {
                     best_c = c;
@@ -1496,42 +1535,11 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
                 }
             }
             if (best_s < 0) break;
-            used_list[best_s] = 1;
+            ws.costs_tmp[best_s] = 32767;
             if (adapter.test_candidate(pinned_msg ^ sub_msg[best_s])) return;
         }
         return;
     }
-
-    const int k_lo = (k_act < 4) ? k_act : 4;
-    const int n_lo = 1 << k_lo;
-    alignas(8) uint32_t sub_msg[16];
-    zero_bytes_novec(ws.sub_nib, sizeof(ws.sub_nib));
-    zero_bytes_novec(sub_msg, sizeof(sub_msg));
-
-    for (int mask = 0; mask < n_lo; ++mask) {
-        uint32_t cw = 0u, mb = 0u;
-        for (int i = 0; i < k_lo; ++i) {
-            if ((mask >> i) & 1) {
-                cw ^= act_gen_cw[i];
-                mb ^= act_msg_bit[i];
-            }
-        }
-        sub_msg[mask] = mb;
-        for (int b = 0; b < n_nibs; ++b) {
-            ws.sub_nib[b][mask] = static_cast<uint8_t>((cw >> (4 * b)) & 0xFu);
-        }
-    }
-
-    uint32_t seed_cw  = pinned_cw;
-    uint32_t seed_msg = pinned_msg;
-    for (int i = 0; i < k_act; ++i) {
-        const int wp = ctz32_swar(act_msg_bit[i]);
-        if (rx_clamped[spec.sys_perm[wp]] < 0) {
-            seed_cw  ^= act_gen_cw[i];
-            seed_msg ^= act_msg_bit[i];
-        }
-    }
-    ws.top.offer(score_single_cw32(ws, seed_cw, n_nibs), seed_msg);
 
     const int k_hi = k_act - k_lo;
     const uint32_t total_hi = uint32_t{1} << k_hi;
@@ -1539,11 +1547,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
     uint32_t cur_msg = pinned_msg;
     score_batch16_xor(ws, n_nibs, cur_cw, cur_msg, ws.sub_nib, sub_msg, n_lo);
 
-    uint32_t prev_g = 0u;
     for (uint32_t s = 1u; s < total_hi; ++s) {
-        const uint32_t g = s ^ (s >> 1u);
-        const int flip_i = ctz32_swar(g ^ prev_g);
-        prev_g = g;
+        const int flip_i = ctz32_swar(s);
         cur_cw  ^= act_gen_cw[k_lo + flip_i];
         cur_msg ^= act_msg_bit[k_lo + flip_i];
         score_batch16_xor(ws, n_nibs, cur_cw, cur_msg, ws.sub_nib, sub_msg, n_lo);
@@ -1555,227 +1560,123 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
 }
 
 // ============================================================================
-// 5. Sub-Engine 3: SIMD Nibble-LUT MRB OSD-1/2/3 + Kaneko (1994) Optimality Certificate
-//    Covers `17 <= k_act <= 31, n <= 32` (`32/21`, `32/26`, and all high-rate `n <= 32`)
-// ============================================================================
-
-BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_simd_osd(
-    const Ebch32Spec &spec,
-    const int8_t rx_clamped[32],
-    uint32_t pinned_msg,
-    uint32_t pinned_cw,
-    const uint32_t act_gen_cw[32],
-    const uint32_t act_msg_bit[32],
-    int k_act,
-    Short32Workspace &ws,
-    Short32JudgeAdapter &adapter) noexcept {
-    build_nibble_cost_tables(rx_clamped, spec.n, ws);
-    const int n_nibs = (int(spec.n) + 3) >> 2;
-    const int target_b = mn(64, adapter.judge.total_cap + adapter.n_tested);
-    ws.top.init(target_b);
-
-    uint32_t active_wire_mask = 0u;
-    for (int i = 0; i < k_act; ++i) active_wire_mask |= act_gen_cw[i];
-
-    int n_act = 0;
-    uint16_t order_key[32];
-    for (uint32_t w = 0; w < spec.n; ++w) {
-        if ((active_wire_mask >> w) & 1u) {
-            const unsigned mg = static_cast<unsigned>(mag(static_cast<int>(rx_clamped[w])));
-            order_key[n_act++] = static_cast<uint16_t>((mg << 8u) | (31u - w));
-        }
+// Every row carries the wire in its low half and the corresponding message
+// in its high half. Reduce positive-weight columns first. After that, all
+// unresolved rows change only erased positions, so we can sort those rows
+// by message significance and skip entire equal-cost subspaces.
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ranked_short(
+    const Ebch32Spec &spec, const int8_t *rx, uint32_t fixed_msg, uint32_t fixed_wire,
+    const uint32_t *generators, const uint32_t *messages, int dim,
+    Short32Workspace &ws, Short32JudgeAdapter &adapter) noexcept {
+    uint64_t rows[32];
+    uint32_t bit_at[32];
+    for (int i = 0; i < dim; ++i)
+        rows[i] = generators[i] | (uint64_t(messages[i]) << 32);
+    uint32_t hard = 0, positive = 0;
+    uint8_t links[32], heads[128];
+    uint64_t bins[2];
+    zero_bytes_novec(heads, sizeof(heads));
+    bins[0] = bins[1] = 0;
+    for (int i = 0; i < spec.n; ++i) {
+        const int w = mag(rx[i]);
+        if (!w) continue;
+        positive |= 1u << i;
+        hard |= uint32_t(rx[i] < 0) << i;
+        links[i] = heads[w];
+        heads[w] = uint8_t(i + 1);
+        bins[w >> 6] |= uint64_t{1} << (w & 63);
     }
-    for (int i = 1; i < n_act; ++i) {
-        const uint16_t kv = order_key[i];
-        int j = i;
-        while (j > 0 && order_key[j - 1] < kv) {
-            order_key[j] = order_key[j - 1];
-            --j;
-        }
-        order_key[j] = kv;
-    }
-
-    uint32_t G_cw[32];
-    uint32_t G_msg[32];
-    for (int i = 0; i < k_act; ++i) {
-        G_cw[i]  = act_gen_cw[i];
-        G_msg[i] = act_msg_bit[i];
-    }
-
-    int piv_wire[32];
-    int n_piv = 0;
-    for (int h = 0; h < n_act && n_piv < k_act; ++h) {
-        const int wcol = 31 - static_cast<int>(order_key[h] & 31u);
-        const uint32_t wbit = uint32_t{1} << wcol;
-        int found = -1;
-        for (int r = n_piv; r < k_act; ++r) {
-            if (G_cw[r] & wbit) { found = r; break; }
-        }
-        if (found < 0) continue;
-        if (found != n_piv) {
-            const uint32_t tc = G_cw[n_piv];  G_cw[n_piv]  = G_cw[found];  G_cw[found]  = tc;
-            const uint32_t tm = G_msg[n_piv]; G_msg[n_piv] = G_msg[found]; G_msg[found] = tm;
-        }
-        const uint32_t pcw  = G_cw[n_piv];
-        const uint32_t pmsg = G_msg[n_piv];
-        for (int r = 0; r < k_act; ++r) {
-            if (r != n_piv && (G_cw[r] & wbit)) {
-                G_cw[r]  ^= pcw;
-                G_msg[r] ^= pmsg;
-            }
-        }
-        piv_wire[n_piv++] = wcol;
-    }
-
-    uint32_t mrb_cw[32];
-    uint32_t mrb_msg[32];
-    int32_t  mrb_w[32];
-    uint32_t base_cw  = pinned_cw;
-    uint32_t base_msg = pinned_msg;
-
-    for (int i = 0; i < n_piv; ++i) {
-        const int src = n_piv - 1 - i;
-        const int wcol = piv_wire[src];
-        mrb_cw[i]  = G_cw[src];
-        mrb_msg[i] = G_msg[src];
-        const int v = static_cast<int>(rx_clamped[wcol]);
-        mrb_w[i] = mag(v);
-        const int cur_bit  = static_cast<int>((base_cw >> wcol) & 1u);
-        const int want_bit = (v < 0) ? 1 : 0;
-        if (cur_bit != want_bit) {
-            base_cw  ^= G_cw[src];
-            base_msg ^= G_msg[src];
-        }
-    }
-
-    const int32_t c0 = score_single_cw32(ws, base_cw, n_nibs);
-    ws.top.offer(c0, base_msg);
-
-    if (target_b == 1 && n_piv >= 1 && c0 <= mrb_w[0]) {
-        (void)adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[0] & 0xFFFFFFFFULL));
-        return;
-    }
-
-    alignas(8) uint32_t batch_msg[16];
-    zero_bytes_novec(ws.sub_nib, sizeof(ws.sub_nib));
-    zero_bytes_novec(batch_msg, sizeof(batch_msg));
-    int bcnt = 0;
-    auto flush_batch = [&]() noexcept {
-        if (bcnt > 0) {
-            score_batch16_xor(ws, n_nibs, base_cw, base_msg, ws.sub_nib, batch_msg, bcnt);
-            bcnt = 0;
-        }
+    int rank = 0;
+    auto pivot = [&](uint64_t col) {
+        int j = rank;
+        while (j < dim && !(rows[j] & col)) ++j;
+        if (j == dim) return false;
+        const uint64_t p = rows[j];
+        rows[j] = rows[rank];
+        for (int i = 0; i < dim; ++i)
+            rows[i] ^= (uint64_t{0} - uint64_t((rows[i] & col) != 0)) & p;
+        rows[rank++] = p;
+        return true;
     };
-    auto push_delta = [&](uint32_t dcw, uint32_t dmsg) noexcept {
-        for (int b = 0; b < n_nibs; ++b) {
-            ws.sub_nib[b][bcnt] = static_cast<uint8_t>((dcw >> (4 * b)) & 0xFu);
-        }
-        batch_msg[bcnt++] = dmsg;
-        if (bcnt == 16) flush_batch();
-    };
-
-    for (int i = 0; i < n_piv; ++i) {
-        if (mrb_w[i] <= ws.top.cut_cost) {
-            push_delta(mrb_cw[i], mrb_msg[i]);
-        }
-    }
-    flush_batch();
-
-    if (target_b == 1 && n_piv >= 2 && ws.top.cut_cost <= (mrb_w[0] + mrb_w[1])) {
-        (void)adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[0] & 0xFFFFFFFFULL));
-        return;
-    }
-
-    for (int i = 0; i < n_piv; ++i) {
-        const int32_t wi = mrb_w[i];
-        if (wi + ((i + 1 < n_piv) ? mrb_w[i + 1] : 0) > ws.top.cut_cost) break;
-        const uint32_t cwi  = mrb_cw[i];
-        const uint32_t msgi = mrb_msg[i];
-        for (int j = i + 1; j < n_piv; ++j) {
-            if (wi + mrb_w[j] > ws.top.cut_cost) break;
-            push_delta(cwi ^ mrb_cw[j], msgi ^ mrb_msg[j]);
-        }
-    }
-    flush_batch();
-
-    // A reduced generator changes exactly one pivot per row. Every
-    // extension pays at least the accumulated pivot disagreement plus
-    // the cost of the fixed coordinates. Search remaining subsets only
-    // while this lower bound can improve the best order-two word.
-    int fixed_cost = 0;
-    for (uint32_t j = 0; j < spec.n; ++j) {
-        if (((active_wire_mask >> j) & 1u) == 0u &&
-            ((pinned_cw >> j) & 1u) != unsigned(rx_clamped[j] < 0))
-            fixed_cost += mag(int(rx_clamped[j]));
-    }
-    struct Node { uint32_t cw, msg; int cost, next; };
-    Node path[33];
-    path[0] = {base_cw, base_msg, fixed_cost, 0};
-    int depth = 0;
-    while (depth >= 0) {
-        Node &parent = path[depth];
-        const int j = parent.next++;
-        if (j >= n_piv || parent.cost + mrb_w[j] >= int(ws.top.keys[0] >> 32)) {
-            --depth;
-            continue;
-        }
-        Node &child = path[++depth];
-        child = {parent.cw ^ mrb_cw[j], parent.msg ^ mrb_msg[j],
-                 parent.cost + mrb_w[j], j + 1};
-        if (depth >= 3) {
-            const int cost = score_single_cw32(ws, child.cw, n_nibs);
-            if (cost < int(ws.top.keys[0] >> 32)) ws.top.offer(cost, child.msg);
-        }
-    }
-    if (adapter.test_candidate(uint32_t(ws.top.keys[0])) || !adapter.remaining()) return;
-
-    const bobcat_effort_t eff = adapter.judge.req.effort;
-    if (eff == BOBCAT_EFFORT_ULTRA_FAST ||
-        (target_b == 1 && n_piv >= 3 && ws.top.cut_cost <= (mrb_w[0] + mrb_w[1] + mrb_w[2]))) {
-        for (int i = 0; i < ws.top.cnt && adapter.remaining(); ++i) {
-            if (adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[i] & 0xFFFFFFFFULL))) return;
-        }
-        return;
-    }
-
-    if (adapter.judge.live) {
-        const int pre_lim = (eff == BOBCAT_EFFORT_FAST) ? adapter.judge.total_cap : mx(adapter.uf_cap, 4);
-        for (int i = 0; i < ws.top.cnt && adapter.judge.checks_used < pre_lim && adapter.remaining(); ++i) {
-            if (adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[i] & 0xFFFFFFFFULL))) return;
-        }
-        if (!adapter.remaining() || eff == BOBCAT_EFFORT_FAST) return;
-    } else if (eff == BOBCAT_EFFORT_FAST) {
-        for (int i = 0; i < ws.top.cnt && adapter.remaining(); ++i) {
-            if (adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[i] & 0xFFFFFFFFULL))) return;
-        }
-        return;
-    }
-
-    const int w3_lim = (eff == BOBCAT_EFFORT_BALANCED) ? mn(n_piv, 18) : n_piv;
-    for (int i = 0; i < w3_lim - 2; ++i) {
-        const int32_t wi = mrb_w[i];
-        if (wi + mrb_w[i + 1] + mrb_w[i + 2] > ws.top.cut_cost) break;
-        const uint32_t cwi  = mrb_cw[i];
-        const uint32_t msgi = mrb_msg[i];
-        for (int j = i + 1; j < w3_lim - 1; ++j) {
-            const int32_t wij = wi + mrb_w[j];
-            if (wij + mrb_w[j + 1] > ws.top.cut_cost) break;
-            const uint32_t cwij  = cwi ^ mrb_cw[j];
-            const uint32_t msgij = msgi ^ mrb_msg[j];
-            for (int l = j + 1; l < w3_lim; ++l) {
-                if (wij + mrb_w[l] > ws.top.cut_cost) break;
-                push_delta(cwij ^ mrb_cw[l], msgij ^ mrb_msg[l]);
+    for (int h = 1; h >= 0 && rank < dim; --h) {
+        while (bins[h] && rank < dim) {
+            const int b = 63 - __builtin_clzll(bins[h]);
+            bins[h] ^= uint64_t{1} << b;
+            const int w = h * 64 + b;
+            for (int j = heads[w]; j && rank < dim; j = links[j - 1]) {
+                const uint32_t mask = 1u << (j - 1);
+                if (pivot(mask)) {
+                    bit_at[rank - 1] = mask;
+                }
             }
         }
     }
-    flush_batch();
+    const int paid = rank;
+    for (int i = spec.k - 1; rank < dim && i >= 0; --i)
+        pivot(uint64_t{1} << (32 + i));
 
-    for (int i = 0; i < ws.top.cnt && adapter.remaining(); ++i) {
-        if (adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[i] & 0xFFFFFFFFULL))) return;
+    uint64_t base = (uint64_t(fixed_msg) << 32) | (fixed_wire ^ hard);
+    for (int i = 0; i < paid; ++i) {
+        if (base & bit_at[i]) base ^= rows[i];
+    }
+    // A wire becomes final at its last influencing row. Visit the most
+    // reliable pivots first and charge each wire exactly once. Positions
+    // outside the active span have a constant cost and can be omitted.
+    uint32_t settled[32];
+    for (int i = paid - 1; i >= 0; --i) {
+        settled[i] = uint32_t(rows[i]) & positive;
+        positive &= ~settled[i];
+    }
+    const int limit = mn(64, adapter.judge.total_cap);
+    int cap = adapter.n_tested ? limit : 1;
+    for (;;) {
+        ws.top.init(cap);
+        uint64_t state = base;
+        uint32_t flipped = 0;
+        int prefix[33];
+        prefix[0] = 0;
+        int depth = 0;
+        for (;;) {
+            int cost = prefix[depth];
+            if (depth < paid) {
+                if (flipped & (1u << depth)) state ^= rows[depth];
+                uint32_t miss = uint32_t(state) & settled[depth];
+                while (miss && cost <= ws.top.cut_cost) {
+                    cost += mag(rx[ctz32_swar(miss)]);
+                    miss &= miss - 1;
+                }
+                if (cost <= ws.top.cut_cost) {
+                    prefix[++depth] = cost;
+                    continue;
+                }
+                ++depth;
+            } else {
+                const int count = mn(cap, 1 << mn(6, dim - paid));
+                for (int m = 0; m < count; ++m) {
+                    uint32_t msg = uint32_t(state >> 32);
+                    for (unsigned x = unsigned(m); x; x &= x - 1)
+                        msg ^= uint32_t(rows[dim - 1 - ctz32_swar(x)] >> 32);
+                    if (((uint64_t(cost) << 32) | msg) >= ws.top.cut_key) break;
+                    ws.top.offer_unique(cost, msg);
+                }
+            }
+            // Backtrack past completed right children, then take the
+            // first unexplored mismatch branch. Equality can improve ties.
+            while (depth && (flipped & (1u << (depth - 1)))) {
+                --depth;
+                state ^= rows[depth];
+                flipped ^= 1u << depth;
+            }
+            if (!depth) break;
+            flipped |= 1u << --depth;
+        }
+        for (int i = 0; i < ws.top.cnt && adapter.remaining(); ++i)
+            if (adapter.test_candidate(uint32_t(ws.top.keys[i]))) return;
+        if (cap == limit || !adapter.remaining()) return;
+        cap = limit;
     }
 }
 
-// ============================================================================
 // 6. Top-Level `solve_short32_block` Entry Point (`2 <= k < n <= 32`)
 // ============================================================================
 
@@ -1790,7 +1691,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_search(
     if (req.n == 32 && req.k == 16) {
         const int npins = adapter.has_pins ? popcnt32_swar(adapter.pin_mask) : 0;
         if (npins <= 3) {
-            if (solve_rm25_4octad(spec, ws.rx_clamped, ws, adapter, npins)) {
+            if (solve_rm25_4octad(ws.rx_clamped, ws, adapter, npins)) {
                 return;
             }
         }
@@ -1816,11 +1717,11 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_search(
         }
     }
 
-    if (k_act <= 16) {
+    if (k_act <= 8) {
         solve_ebch32_exact_codebook(
             spec, ws.rx_clamped, pinned_msg, pinned_cw, act_gen_cw, act_msg_bit, k_act, ws, adapter);
     } else {
-        solve_ebch32_simd_osd(
+        solve_ranked_short(
             spec, ws.rx_clamped, pinned_msg, pinned_cw, act_gen_cw, act_msg_bit, k_act, ws, adapter);
     }
 }
@@ -1836,7 +1737,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
     uint32_t hard32      = 0u;
     extract_hard_and_erasure32(clean_rx, req.n, ws.rx_clamped, zero_mask32, hard32);
 
-    const Ebch32Spec &spec = resolve_ebch32_spec(req.n, req.k, ws.spec_storage);
+    const Ebch32Spec &spec = resolve_ebch32_spec(req.n, req.k, ws.spec_storage, req.plan);
 
     // Fast-Path A: General `n <= 32` Clean Hard-Syndrome Shortcut (supports pinned coordinates even if erased)
     {

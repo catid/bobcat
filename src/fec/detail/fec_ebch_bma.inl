@@ -11,6 +11,7 @@
  *
  * Fits strictly inside `<= 32,768 B` L1 across all 6 ISAs (`Scalar`, `SSSE3`, `AVX2`,
  * `AVX512F+BW+VL`, `ARMv8.0-A NEON`, `WASM_SIMD128`) with 100% bit-exact cross-ISA parity,
+ * `0` floating-point instructions, `0` heap allocations, and `0` ZMM/Q stack spills.
  */
 
 namespace ebch_impl {
@@ -69,15 +70,9 @@ __attribute__((always_inline)) inline uint64_t xor_u64_scalar(uint64_t a, uint64
     return mov_u64_scalar(a ^ b);
 }
 
-// Portable De Bruijn CTZ (`0` BMI1 / `tzcnt` / `bsf` requirement across all 6 ISAs!)
-__attribute__((always_inline)) inline int ctz32_debr(uint32_t x) noexcept {
-    const uint64_t v = static_cast<uint64_t>(x);
-    const uint64_t lsb = v & (uint64_t{0} - v);
-    uint64_t idx = (lsb * 0x03F79D71B4CB0A89ULL) >> 58u;
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__("" : "+r"(idx));
-#endif
-    return static_cast<int>(kFecDeBruijnCtz64[idx]);
+// A set bit is present at each call site.
+__attribute__((always_inline)) inline int scan_low_bit(uint32_t x) noexcept {
+    return wire::formula::ctz64_wire(x);
 }
 
 #if (BOBCAT_FEC_TU_ISA == 4) && defined(__GNUC__) && !defined(__clang__)
@@ -91,7 +86,13 @@ struct ShortTopList64 {
     int      cap;
     int      cnt;
     int      cut;
-    int      cost[kMaxCap];
+    // Costs are bounded by 96 * 127. Keep the two-word messages stationary
+    // and shift only their four-byte ranking entries on insertion.
+    struct Entry { int16_t cost; uint16_t slot; };
+    Entry order[kMaxCap];
+    int cost(int i) const noexcept { return order[i].cost; }
+    uint64_t lo(int i) const noexcept { return u0[order[i].slot]; }
+    uint64_t hi(int i) const noexcept { return u1[order[i].slot]; }
     uint64_t u0[kMaxCap];
     uint64_t u1[kMaxCap];
 
@@ -101,36 +102,31 @@ struct ShortTopList64 {
         cut = 1000000000;
     }
 
-    // Exact O(1)-average cost-indexed dedup & insertion:
+    // Stable cost-indexed deduplication and insertion.
     // Because every candidate's cost `c` is its exact unperturbed L1 discrepancy against `clean_rx`,
-    // any duplicate `(v0, lane_word_1)` already in the list MUST have `cost[k] == c`!
-    BOBCAT_EBCH_HOT_FN void offer(int c, uint64_t v0, uint64_t lane_word_1) noexcept {
+    // any duplicate `(word_lo, word_hi)` already in the list MUST have `cost[k] == c`!
+    BOBCAT_EBCH_HOT_FN void offer(int c, uint64_t word_lo, uint64_t word_hi) noexcept {
         if (c >= cut) return;
-        int pos = cnt - 1;
-        while (pos >= 0 && cost[pos] > c) --pos;
-        for (int k = pos; k >= 0 && cost[k] == c; --k) {
-            if (u0[k] == v0 && u1[k] == lane_word_1) return;
-        }
-        const int ins = pos + 1;
-        int hi = cnt;
-        if (cnt < cap) ++cnt;
-        else hi = cap - 1;
-        for (int k = hi; k > ins; --k) {
-            cost[k] = cost[k - 1];
-            u0[k]   = u0[k - 1];
-            u1[k]   = u1[k - 1];
-        }
-        cost[ins] = c;
-        u0[ins]   = v0;
-        u1[ins]   = lane_word_1;
-        if (cnt == cap) cut = cost[cap - 1];
+        int pos = cnt;
+        while (pos >= 4 && cost(pos - 4) > c) pos -= 4;
+        while (pos && cost(pos - 1) > c) --pos;
+        for (int k = pos - 1; k >= 0 && cost(k) == c; --k)
+            if (lo(k) == word_lo && hi(k) == word_hi) return;
+        const int last = cnt < cap ? cnt : cap - 1;
+        const unsigned slot = cnt < cap ? unsigned(cnt++) : order[last].slot;
+        if (last > pos)
+            __builtin_memmove(order + pos + 1, order + pos, sizeof(Entry) * (last - pos));
+        order[pos] = {int16_t(c), uint16_t(slot)};
+        u0[slot] = word_lo;
+        u1[slot] = word_hi;
+        if (cnt == cap) cut = cost(cap - 1);
     }
 };
 
 // Pure leaf SIMD lower-bound filter functions (return scalar bitmask in GPR so ZERO SIMD
-
+// registers are live across `offer_cand` calls -> 0 `%zmm` and 0 ARM64 `Q` stack spills!).
 #if (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 3)
-__attribute__((always_inline)) inline uint32_t simd_filter32_x86(
+__attribute__((noinline)) uint32_t simd_filter32_x86(
     const uint8_t (*row_t)[128],
     const uint8_t (*nib_lut)[16],
     const int16_t *dc_ev_ptr,
@@ -170,7 +166,7 @@ __attribute__((always_inline)) inline uint32_t simd_filter32_x86(
     return static_cast<uint32_t>(_mm256_movemask_epi8(comb));
 }
 #elif BOBCAT_FEC_TU_ISA == 1
-__attribute__((always_inline)) inline uint32_t simd_filter16_ssse3(
+__attribute__((noinline)) uint32_t simd_filter16_ssse3(
     const uint8_t (*row_t)[128],
     const uint8_t (*nib_lut)[16],
     const int16_t *dc_ev_ptr,
@@ -250,7 +246,7 @@ __attribute__((noinline)) uint32_t simd_filter16_neon(
            (static_cast<uint32_t>(vaddv_u8(vget_high_u8(bw))) << 8u);
 }
 #elif BOBCAT_FEC_TU_ISA == 5
-__attribute__((always_inline)) inline uint32_t simd_filter16_wasm(
+__attribute__((noinline)) uint32_t simd_filter16_wasm(
     const uint8_t (*row_t)[128],
     const uint8_t (*nib_lut)[16],
     const int16_t *dc_ev_ptr,
@@ -292,12 +288,33 @@ __attribute__((always_inline)) inline uint32_t simd_filter16_wasm(
 #endif
 
 // Leaf SIMD GF(2) pivot elimination across 64-bit parity rows (`pw == 1`):
-
+// Process eight, four, or two complete rows at a time.
+#if BOBCAT_FEC_TU_ISA == 5
+__attribute__((noinline))
+#endif
 inline void pivot_rows_pw1_simd(uint64_t *mat, int k_act, int piv_r, uint64_t cbit) noexcept {
     const uint64_t p_orig = mat[piv_r];
     const uint64_t p_clr  = p_orig & ~cbit;
     int r = 0;
-#if (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 3)
+#if BOBCAT_FEC_TU_ISA == 3
+    const __m512i vc = _mm512_set1_epi64(static_cast<long long>(cbit));
+    const __m512i vp = _mm512_set1_epi64(static_cast<long long>(p_clr));
+    for (; r + 8 <= k_act; r += 8) {
+        const __m512i row = _mm512_loadu_si512(mat + r);
+        const __mmask8 hit = _mm512_test_epi64_mask(row, vc);
+        _mm512_storeu_si512(mat + r, _mm512_mask_xor_epi64(row, hit, row, vp));
+    }
+#elif BOBCAT_FEC_TU_ISA == 1
+    const __m128i vc = _mm_set1_epi64x(static_cast<long long>(cbit));
+    const __m128i vp = _mm_set1_epi64x(static_cast<long long>(p_clr));
+    for (; r + 2 <= k_act; r += 2) {
+        const __m128i row = _mm_loadu_si128(reinterpret_cast<const __m128i *>(mat + r));
+        const __m128i eq = _mm_cmpeq_epi32(_mm_and_si128(row, vc), vc);
+        const __m128i hit = _mm_and_si128(eq, _mm_shuffle_epi32(eq, 0xb1));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(mat + r),
+                         _mm_xor_si128(row, _mm_and_si128(hit, vp)));
+    }
+#elif BOBCAT_FEC_TU_ISA == 2
     const __m256i vc = _mm256_set1_epi64x(static_cast<long long>(cbit));
     const __m256i vp = _mm256_set1_epi64x(static_cast<long long>(p_clr));
     for (; r + 4 <= k_act; r += 4) {
@@ -331,6 +348,10 @@ inline void pivot_rows_pw1_simd(uint64_t *mat, int k_act, int piv_r, uint64_t cb
     mat[piv_r] = p_orig;
 }
 
+// Leaf 6-ISA SIMD `byte_cost[0..nb_par-1][256]` builder (`<= 2` vector regs -> `0` spills!):
+#if BOBCAT_FEC_TU_ISA == 5
+__attribute__((noinline))
+#endif
 inline void build_byte_cost_simd(
     uint16_t (*byte_cost)[256],
     const uint8_t *np_w,
@@ -418,9 +439,10 @@ struct alignas(64) EbchShortWorkspaceL1 {
         } bma_pool;
     } u_stage;
 
-    uint16_t            byte_cost[11][256];
+    uint16_t            byte_cost[12][256];
     uint64_t            nib_u0[12][16];
-    uint64_t            mat_pool[96 * 2];
+    // Two parity words imply m >= 65, so at most 31 active rows.
+    uint64_t            mat_pool[96];
     uint64_t            item_np[100][2];
     uint64_t            item_u0[100];
 
@@ -506,6 +528,11 @@ struct alignas(64) EbchShortWorkspaceL1 {
                  + static_cast<int>(byte_cost[3][static_cast<uint8_t>(miss >> 24u)])
                  + static_cast<int>(byte_cost[4][static_cast<uint8_t>(miss >> 32u)])
                  + static_cast<int>(byte_cost[5][static_cast<uint8_t>(miss >> 40u)]);
+        }
+        if (nb_par == 2 || nb_par == 4) {
+            int cost = byte_cost[0][uint8_t(miss)] + byte_cost[1][uint8_t(miss >> 8)];
+            if (nb_par == 4) cost += byte_cost[2][uint8_t(miss >> 16)] + byte_cost[3][uint8_t(miss >> 24)];
+            return cost;
         }
         int s = 0;
         BOBCAT_FEC_NOVEC_LOOP
@@ -692,7 +719,8 @@ struct alignas(64) EbchShortWorkspaceL1 {
                 }
             }
         }
-        const int pad_len = mn(128, (length + 31) & ~31);
+        // A SIMD range may start at any even lane, including the final pair.
+        const int pad_len = mn(128, (length + 32) & ~1);
         const int pad_h   = pad_len >> 1;
         for (int j = length; j < pad_len; ++j) simd_dc_contig[j] = 32000;
         for (int k = 0; k < pad_h; ++k) {
@@ -799,7 +827,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
                 simd_dc_contig[j] = dc;
             } else {
                 const uint16_t raw_lbl = label[j];
-                const int t = (raw_lbl != 0u) ? ctz32_debr(raw_lbl) : 0;
+                const int t = (raw_lbl != 0u) ? scan_low_bit(raw_lbl) : 0;
                 delta_cost[j]     = 0;
                 prune_cost[j]     = (raw_lbl != 0u && t < s_eff) ? dummy_prune[t] : int16_t{0};
                 item_np[j][0]     = 0ULL;
@@ -876,7 +904,18 @@ struct alignas(64) EbchShortWorkspaceL1 {
         length = k_act + s_eff;
 
         uint16_t sort_idx[96];
-        sort_desc_abs(llr, n_act, sort_idx);
+        // Initial reliabilities are exactly four times the input magnitude.
+        // Place equal magnitudes in increasing column order in one stable pass.
+        uint8_t counts[128];
+        zero_bytes_novec(counts, sizeof(counts));
+        for (int i = 0; i < n_act; ++i) ++counts[abs_y[i]];
+        uint8_t pos = 0;
+        for (int w = 127; w >= 0; --w) {
+            const uint8_t count = counts[w];
+            counts[w] = pos;
+            pos += count;
+        }
+        for (int i = 0; i < n_act; ++i) sort_idx[counts[abs_y[i]]++] = uint16_t(i);
 
         int16_t  owner[96];
         uint16_t np_idx[96];
@@ -1030,7 +1069,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
     }
 
     // 6-ISA bit-exact inner-loop batch scorer for `order_two` (`n_prefix == 1`) & `order_three` (`n_prefix == 2`)
-    BOBCAT_FEC_LIMIT_UNROLL BOBCAT_EBCH_HOT_FN inline void score_range_pw1(
+    BOBCAT_EBCH_HOT_FN inline void score_range_pw1(
         uint64_t np_prefix,
         int base_sc,
         int j_start,
@@ -1090,7 +1129,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
                 const int rem = width - j;
                 if (rem < W_STEP) hit &= ((uint32_t{1} << static_cast<unsigned>(rem)) - 1u);
                 while (hit != 0u) {
-                    const int at = ctz32_debr(hit);
+                    const int at = scan_low_bit(hit);
                     hit &= (hit - 1u);
                     const int jj = j + at;
                     const int rj = index[jj];
@@ -1128,7 +1167,29 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
     }
 
-    BOBCAT_FEC_LIMIT_UNROLL BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_two(int width) noexcept {
+    // First basis only. Pivots are sorted by rising channel penalty even
+    // when extra slots intervene. Equal costs retain the first emitted word.
+    BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void best_pair() noexcept {
+        for (int i = 0; i < length; ++i) {
+            if (index[i] < 0) continue;
+            const int first = delta_cost[i];
+            if (first * 2 >= top.cut) break;
+            const uint64_t np = base_np[0] ^ item_np[i][0];
+            for (int j = i + 1; j < length; ++j) {
+                if (index[j] < 0) continue;
+                const int lower = first + delta_cost[j];
+                if (lower >= top.cut) break;
+                const uint64_t both = np ^ item_np[j][0];
+                const int cost = lower + np_metric_w1(both);
+                if (cost < top.cut) {
+                    const int flips[2] = {index[i], index[j]};
+                    offer_cand(cost, &both, flips, 2);
+                }
+            }
+        }
+    }
+
+    BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_two(int width) noexcept {
         if (width > length) width = length;
         if (pw == 1) {
             if (!simd_tables_ready) prepare_simd_tables();
@@ -1258,16 +1319,10 @@ struct alignas(64) EbchShortWorkspaceL1 {
     }
 
     BOBCAT_FEC_SCALAR_FN inline void clear_box_heads() noexcept {
-        if (box_size <= 0) return;
-        const size_t n_bkt = (static_cast<size_t>(1u) << static_cast<unsigned>(s_eff)) + 4u;
-        uint64_t *hp = reinterpret_cast<uint64_t *>(u_mem.head);
-        const size_t hw = (n_bkt * sizeof(uint16_t) + 7u) >> 3u;
-        BOBCAT_FEC_NOVEC_LOOP
-        for (size_t w = 0u; w < hw; ++w) hp[w] = 0ULL;
-        uint64_t *bp = reinterpret_cast<uint64_t *>(u_stage.bma_pool.bkt_min_q);
-        const size_t bw = (n_bkt + 7u) >> 3u;
-        BOBCAT_FEC_NOVEC_LOOP
-        for (size_t w = 0u; w < bw; ++w) bp[w] = ~uint64_t{0};
+        if (box_size <= 0 && head_zeroed) return;
+        const size_t buckets = size_t{1} << s_eff;
+        __builtin_memset(u_mem.head, 0, buckets * sizeof(u_mem.head[0]));
+        __builtin_memset(u_stage.bma_pool.bkt_min_q, 255, buckets);
         box_size = 0;
     }
 
@@ -1510,20 +1565,9 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
         simd_tables_ready = false;
 
-        if (!head_zeroed) {
-            const size_t n_bkt = (static_cast<size_t>(1u) << static_cast<unsigned>(S)) + 4u;
-            uint64_t *hp = reinterpret_cast<uint64_t *>(u_mem.head);
-            const size_t hw = (n_bkt * sizeof(uint16_t) + 7u) >> 3u;
-            BOBCAT_FEC_NOVEC_LOOP
-            for (size_t w = 0u; w < hw; ++w) hp[w] = 0ULL;
-            uint64_t *bp = reinterpret_cast<uint64_t *>(u_stage.bma_pool.bkt_min_q);
-            const size_t bw = (n_bkt + 7u) >> 3u;
-            BOBCAT_FEC_NOVEC_LOOP
-            for (size_t w = 0u; w < bw; ++w) bp[w] = ~uint64_t{0};
-            head_zeroed = true;
-            box_size = 0;
-        } else if (box_size > 0) {
+        if (!head_zeroed || box_size > 0) {
             clear_box_heads();
+            head_zeroed = true;
         }
 
         if constexpr (A == 2) {
@@ -1866,7 +1910,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         uint32_t prev_gray = 0u;
         for (uint32_t step = 1u; step < total; ++step) {
             const uint32_t gray = step ^ (step >> 1u);
-            const int flip_i    = ctz32_debr(gray ^ prev_gray);
+            const int flip_i    = scan_low_bit(gray ^ prev_gray);
             prev_gray = gray;
 
             const bool now_one = ((gray >> static_cast<unsigned>(flip_i)) & 1u) != 0u;

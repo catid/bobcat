@@ -6,3 +6,7 @@ endif()
 if(TARGET bobcat::bobcat_soft_decision_shared AND NOT TARGET bobcat::soft_decision_shared)
     add_library(bobcat::soft_decision_shared ALIAS bobcat::bobcat_soft_decision_shared)
 endif()
+
+if(TARGET bobcat::bobcat AND NOT TARGET bobcat::bobcat_fec)
+    add_library(bobcat::bobcat_fec ALIAS bobcat::bobcat)
+endif()

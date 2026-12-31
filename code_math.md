@@ -4,7 +4,7 @@
 
 The [public size query](src/fec/api.cpp) returns zero on invalid arguments. All valid reservations are multiples of 64 bytes. Identity, repetition, single parity and the greedy-only flag take precedence at 8 KiB. Short codes and low-memory calls use 32 KiB. The remaining calls use 512 KiB.
 
-The [check decoder](src/fec/detail/fec_multihub_ldpc.inl) partitions the arena between a packed output and temporary state. At 8,192/4,096 in low memory it holds 8,704 signed 16-bit beliefs and 4,608 three-byte records. Each check stores six signs, the index of the minimum and two magnitudes. This occupies 31,232 bytes before reserving 512 bytes for the output. A rejected callback leaves the public output untouched. [The source map](CODE_MANIFEST.md) gives the other layouts.
+The [low-memory LDPC decoder](src/fec/detail/fec_ldpc.inl) packs two signed four-bit check messages per byte when the full byte workspace exceeds 32 KiB. At 8,192/4,096, the 69 columns of 128 byte beliefs use 8,832 bytes. The 222 groups of 128 check messages use 14,208 bytes. Including the 512-byte candidate, this layout occupies 23,552 bytes. A rejected callback leaves the public output untouched. [The source map](CODE_MANIFEST.md) gives the other layouts.
 
 ## Companion plans and kernels
 
@@ -252,7 +252,7 @@ The [diagnostic helpers](src/soft_decision/core/private.hpp) can reuse offset ze
 
 Use [the accessors](src/soft_decision/core/api.cpp) immediately after a rejected or uncorrectable decode. For hard reports, `out = NULL` and `capacity = 0` queries the count. A missing or mismatched record gives `BOBCAT_ERR_BAD_STATE`.
 
-An early argument or workspace error can leave an old tag intact. The presence of a record alone cannot associate it with a call. Scratch is disposable, and these internal headers are unsuitable for serialization.
+An early argument or workspace error can leave a stale tag intact. The presence of a record alone cannot associate it with a call. Scratch is disposable, and these internal headers are unsuitable for serialization.
 
 </details>
 

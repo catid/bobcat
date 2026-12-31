@@ -94,7 +94,7 @@ static bool verify_always_false_cb(const uint8_t *, uint32_t, void *) {
     return false;
 }
 
-alignas(64) static uint8_t g_scratch_l2[524288];
+alignas(64) static uint8_t g_scratch_l2[BOBCAT_SCRATCH_MAX_DEFAULT_BYTES];
 alignas(64) static uint8_t g_scratch_unaligned[32768 + 64];
 static uint8_t g_msg[8192];
 static uint8_t g_cw[8192];

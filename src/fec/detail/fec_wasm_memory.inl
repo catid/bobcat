@@ -1,9 +1,6 @@
 // Bobcat 1.0 freestanding memory primitives
 #include <stddef.h>
 #include <stdint.h>
-#ifdef NDEBUG
-#error Assertions required
-#endif
 extern "C" {
 void *memset(void *p, int c, size_t n) {
     return __builtin_memset(p, c, n);

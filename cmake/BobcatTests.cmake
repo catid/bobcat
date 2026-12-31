@@ -1,12 +1,9 @@
-add_executable(test_tbcc_rank tests/fec/test_tbcc_rank.cpp)
-target_compile_features(test_tbcc_rank PRIVATE cxx_std_20)
-target_compile_options(test_tbcc_rank PRIVATE -UNDEBUG)
-foreach(length IN ITEMS 97 128 512 513 640)
-    add_test(NAME test_fec_rank_${length} COMMAND test_tbcc_rank ${length} ${length})
-endforeach()
-
 enable_testing()
 find_package(Threads REQUIRED)
+add_executable(test_fec_plans tests/fec/test_fec_plans.cpp)
+target_compile_features(test_fec_plans PRIVATE cxx_std_20)
+target_link_libraries(test_fec_plans PRIVATE bobcat::bobcat_fec Threads::Threads)
+add_test(NAME test_fec_plans COMMAND test_fec_plans)
 
 set(BOBCAT_TEST_C_FLAGS "")
 set(BOBCAT_TEST_CXX_FLAGS "")
@@ -29,6 +26,21 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
     )
 endif()
+
+add_executable(test_fec_downstream_regressions tests/fec/test_fec_downstream_regressions.cpp)
+target_compile_features(test_fec_downstream_regressions PRIVATE cxx_std_20)
+target_compile_options(test_fec_downstream_regressions PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
+target_link_libraries(test_fec_downstream_regressions PRIVATE bobcat::bobcat_fec Threads::Threads)
+add_test(NAME test_fec_downstream_regressions COMMAND test_fec_downstream_regressions)
+
+if(BOBCAT_ENABLE_REGIME_SHORT AND BOBCAT_ENABLE_REGIME_TBCC AND BOBCAT_ENABLE_REGIME_PLOTKIN AND BOBCAT_ENABLE_REGIME_LDPC)
+add_executable(test_tbcc_rank tests/fec/test_tbcc_rank.cpp)
+target_compile_features(test_tbcc_rank PRIVATE cxx_std_20)
+target_compile_options(test_tbcc_rank PRIVATE -UNDEBUG)
+foreach(length IN ITEMS 97 128 512 513 640)
+    add_test(NAME test_fec_rank_${length} COMMAND test_tbcc_rank ${length} ${length})
+endforeach()
+
 
 # ----------------------------------------------------------------------------
 # 0. Primary Arbitrary-(n, k) Bit-FEC Tests (`libbobcat` standalone)
@@ -147,9 +159,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_short_and_osd_decoders
 endif()
 
 # ----------------------------------------------------------------------------
+endif()
+
 # 1. Dual-Library Coexistence Tests (`libbobcat` + `libbobcat_soft_decision`)
 # ----------------------------------------------------------------------------
-if(BOBCAT_BUILD_SOFT_DECISION)
+if(BOBCAT_BUILD_SOFT_DECISION AND BOBCAT_ENABLE_REGIME_SHORT AND BOBCAT_ENABLE_REGIME_TBCC AND BOBCAT_ENABLE_REGIME_PLOTKIN AND BOBCAT_ENABLE_REGIME_LDPC)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_coexistence_c99.c")
         if(TARGET bobcat_shared AND TARGET bobcat_soft_decision_shared)
             add_executable(test_coexistence_c99 tests/test_coexistence_c99.c)

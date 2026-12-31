@@ -2,11 +2,240 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace bobcat::fec_detail {
 namespace {
+#if BOBCAT_ENABLE_REGIME_TBCC
 #include "fec_tbcc_wire.hpp"
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
 #include "fec_plotkin32_wire.hpp"
-#include "fec_multihub_ldpc_wire.hpp"
+#endif
+#if BOBCAT_ENABLE_REGIME_LDPC
+#include "fec_ldpc_wire.hpp"
+#endif
 
-static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw) noexcept {
+// Each ISA has private wire types. Store the common, pointer-free object
+// representation and copy into the corresponding local type on load.
+static constexpr size_t header_size = BOBCAT_WORKSPACE_ALIGN;
+struct PlanHeader {
+    uint64_t magic;
+    uint32_t n, k;
+    uint64_t size;
+};
+static constexpr uint64_t plan_tag(uint32_t n, uint32_t k) {
+    return 0x626f626361742101ULL ^ (uint64_t(n) << 32) ^ k;
+}
+static size_t plan_size(int n, int k) {
+    if (k == 1 || n == k || k + 1 == n)
+        return header_size;
+    size_t extra = 0;
+#if BOBCAT_ENABLE_REGIME_SHORT
+    if (n <= 96)
+        extra = sizeof(fec::short_wire::EbchShortCode);
+#endif
+#if BOBCAT_ENABLE_REGIME_TBCC
+    if (n > 96 && n <= 640)
+        extra = sizeof(tbcc::Compact);
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
+    if (n > 640 && n <= 2048)
+        extra = sizeof(plotkin_wire::Plan);
+#endif
+#if BOBCAT_ENABLE_REGIME_LDPC
+    if (n > 2048 && !ldpc::tight(n, k))
+        extra = 5 * sizeof(ldpc::Plan);
+#endif
+    return header_size + ((extra + 63) & ~size_t(63));
+}
+
+static bobcat_status_t read_plan(const void *storage, PlanHeader &h) {
+    if (!storage)
+        return BOBCAT_ERR_INVALID_ARG;
+    if (reinterpret_cast<uintptr_t>(storage) % header_size)
+        return BOBCAT_ERR_UNALIGNED_WORKSPACE;
+    memcpy(&h, storage, sizeof h);
+    if (h.magic != plan_tag(h.n, h.k) || !bobcat_params_valid(h.n, h.k) || h.size != plan_size(h.n, h.k))
+        return BOBCAT_ERR_INVALID_ARG;
+    return BOBCAT_OK;
+}
+static const uint8_t *payload(const void *storage, const PlanHeader &h) {
+    return h.size == header_size ? nullptr : static_cast<const uint8_t *>(storage) + header_size;
+}
+
+static __attribute__((noinline)) void build_plan(int n, int k, [[maybe_unused]] uint8_t *p) {
+    if (k == 1 || n == k || k + 1 == n)
+        return;
+#if BOBCAT_ENABLE_REGIME_SHORT
+    if (n <= 96) {
+        fec::short_wire::EbchShortCode code{};
+        fec::short_wire::build_short_ebch_nk(n, k, code);
+        memcpy(p, &code, sizeof code);
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_TBCC
+    if (n > 96 && n <= 640) {
+        tbcc::Compact code{};
+        code.init(n, k);
+        memcpy(p, &code, sizeof code);
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
+    if (n > 640 && n <= 2048) {
+        plotkin_wire::Plan code;
+        if (!make(code, n, k))
+            __builtin_trap();
+        memcpy(p, &code, sizeof code);
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_LDPC
+    if (n > 2048) {
+        int i = ldpc::profile_index(n, k);
+        if (ldpc::tight(n, k))
+            return;
+        const auto &graph = i < 0 ? ldpc::bank[4] : ldpc::route(n, k);
+        for (int e = 0; e < 5; e++) {
+            ldpc::Plan plan{};
+            const auto &t = ldpc::schedule(i, e);
+            prepare(graph, plan, t, k);
+            memcpy(p + e * sizeof plan, &plan, sizeof plan);
+        }
+    }
+#endif
+}
+#if BOBCAT_ENABLE_REGIME_SHORT
+static __attribute__((noinline)) void encode_short(int n, int k, const uint8_t *m, uint8_t *cw,
+                                                   const uint8_t *cache) {
+    using namespace fec::short_wire;
+    EbchShortCode code;
+    if (cache)
+        memcpy(&code, cache, sizeof code);
+    else
+        build_short_ebch_nk(n, k, code);
+    uint64_t data[16];
+    uint8_t tx[96];
+    load_subblock_u64(m, 0, k, data);
+    encode_short_ebch(code, data, tx);
+    memset(cw, 0, (n + 7) / 8);
+    for (int i = 0; i < n; i++)
+        formula::set_bit_bytes(cw, i, tx[i]);
+}
+#endif
+#if BOBCAT_ENABLE_REGIME_TBCC
+static __attribute__((noinline)) void encode_tbcc(int n, int k, const uint8_t *m, uint8_t *cw,
+                                                  const uint8_t *cache) {
+    tbcc::Compact code;
+    if (cache)
+        memcpy(&code, cache, sizeof code);
+    else
+        code.init(n, k);
+    code.encode(m, cw);
+}
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
+static __attribute__((noinline)) void encode_plotkin(int n, int k, const uint8_t *m, uint8_t *cw,
+                                                     const uint8_t *cache) {
+    plotkin_wire::Plan code;
+    if (cache)
+        memcpy(&code, cache, sizeof code);
+    else if (!make(code, n, k))
+        __builtin_trap();
+    encode(code, m, cw);
+}
+#endif
+// Hash the wire description in a fixed byte order. Exclude padding, addresses,
+// CPU features, schedules and every other decoder-only choice.
+static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
+    uint64_t hash = 14695981039346656037ull;
+    auto add = [&](uint64_t value) {
+        for (int i = 0; i < 8; i++, value >>= 8)
+            hash = (hash ^ uint8_t(value)) * 1099511628211ull;
+    };
+    add(n);
+    add(k);
+    if (k == 1 || k == n)
+        add(1);
+    else if (k + 1 == n)
+        add(fec::short_wire::formula::stride(n));
+#if BOBCAT_ENABLE_REGIME_SHORT
+    else if (n <= 96) {
+        fec::short_wire::EbchShortCode code{};
+        fec::short_wire::build_short_ebch_nk(n, k, code);
+        for (int i = 0; i < n; i++)
+            add(code.sys_perm[i]);
+        for (int i = 0; i < k; i++)
+            for (int j = 0; j < code.pw; j++)
+                add(code.r_words[i][j]);
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_TBCC
+    else if (n <= 640) {
+        tbcc::Compact c;
+        c.init(n, k);
+        add(c.v);
+        add(c.t);
+        add(c.stride);
+        add(c.period);
+        for (int i = 0; i < c.m; i++)
+            add(c.g[i]);
+        for (int i = 0; i < c.t; i++) {
+            add(c.location[i]);
+            add(c.col[i]);
+        }
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
+    else if (n <= 2048) {
+        plotkin_wire::Plan p;
+        if (!make(p, n, k))
+            return 0;
+        for (int i = 0; i < p.blocks; i++) {
+            int d = p.dim[i];
+            add(d);
+            for (int j = 0; j < d; j++)
+                add(plotkin_wire::rows(d)[j]);
+        }
+        for (int i = 0; i < n % 32; i++)
+            add(p.pos[i]);
+    }
+#endif
+#if BOBCAT_ENABLE_REGIME_LDPC
+    else if (ldpc::tight(n, k)) {
+        for (int i = 0; i < k; i++)
+            for (int j = 0; j < smaller(3, n - k); j++)
+                add(ldpc::tap(n - k, i, j));
+    } else {
+        int index = ldpc::profile_index(n, k);
+        auto &g = index < 0 ? ldpc::bank[4] : ldpc::route(n, k);
+        if (index < 0) {
+            ldpc::Partition parts(n, k);
+            add(parts.period);
+            add(parts.count);
+            for (int a = 0; a < parts.count; a++) {
+                auto b = parts.span(k, a);
+                add(b.first);
+                add(b.length);
+                add(b.parity);
+                add(b.checks);
+            }
+        }
+        add(g.K);
+        add(g.P);
+        add(g.H);
+        add(g.Z);
+        add(g.map);
+        for (int j = 0; j < g.rows(); j++)
+            add(g.start[j]);
+        for (int j = 0; j < g.size(); j++) {
+            add(g.edge[j].col);
+            add(g.edge[j].shift);
+        }
+        for (auto v : g.inverse)
+            add(v);
+    }
+#endif
+    return hash ? hash : 1;
+}
+
+static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw,
+                                    [[maybe_unused]] const uint8_t *cache = nullptr) noexcept {
     using namespace fec::short_wire;
     if (k == 1 || k == n) {
         if (k == 1)
@@ -15,15 +244,12 @@ static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw)
             memcpy(cw, m, (n + 7) / 8);
         if (n % 8)
             cw[n / 8] &= (1 << (n % 8)) - 1;
-    } else if (n <= 96) {
-        uint64_t data[16];
-        uint8_t tx[96];
-        load_subblock_u64(m, 0, k, data);
-        encode_single_block_u64(n, k, data, tx);
-        memset(cw, 0, (n + 7) / 8);
-        for (int i = 0; i < n; ++i)
-            formula::set_bit_bytes(cw, i, tx[i]);
-    } else if (k == n - 1) {
+    }
+#if BOBCAT_ENABLE_REGIME_SHORT
+    else if (n <= 96)
+        encode_short(n, k, m, cw, cache);
+#endif
+    else if (k == n - 1) {
         int stride = formula::stride(n), pos = 0;
         unsigned sum = 0;
         memset(cw, 0, (n + 7) / 8);
@@ -35,17 +261,21 @@ static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw)
                 pos -= n;
         }
         formula::set_bit_bytes(cw, pos, sum);
-    } else if (n <= 640) {
-        tbcc::Compact w;
-        w.init(n, k);
-        w.encode(m, cw);
-    } else if (n <= 2048) {
-        plotkin_wire::Plan w;
-        if (!make(w, n, k))
-            return BOBCAT_ERR_INTERNAL;
-        encode(w, m, cw);
-    } else
-        multihub::encode(n, k, m, cw);
+    }
+#if BOBCAT_ENABLE_REGIME_TBCC
+    else if (n <= 640)
+        encode_tbcc(n, k, m, cw, cache);
+#endif
+#if BOBCAT_ENABLE_REGIME_PLOTKIN
+    else if (n <= 2048)
+        encode_plotkin(n, k, m, cw, cache);
+#endif
+#if BOBCAT_ENABLE_REGIME_LDPC
+    else if (ldpc::profile_index(n, k) >= 0)
+        ldpc::encode(ldpc::route(n, k), n, k, m, cw);
+    else
+        ldpc::encode_partition(n, k, m, cw);
+#endif
     return BOBCAT_OK;
 }
 } // namespace

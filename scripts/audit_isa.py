@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen Dual-Library BOBCAT_1.0 (18) + BOBCAT_SOFT_DECISION_1.0 (67) C99 ABI Manifests
+# 1. Frozen Dual-Library BOBCAT_1.0 (23) + BOBCAT_SOFT_DECISION_1.0 (67) C99 ABI Manifests
 # ============================================================================
 
 EXPECTED_FEC_ELF_VERSION_NODE = "BOBCAT_1.0"
@@ -34,6 +34,11 @@ FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_decode_soft",
     "bobcat_detected_isa",
     "bobcat_encode",
+    "bobcat_wire_fingerprint",
+    "bobcat_plan_bytes",
+    "bobcat_fec_plan_init",
+    "bobcat_encode_with_plan",
+    "bobcat_decode_soft_with_plan",
     "bobcat_glare_filter_q4",
     "bobcat_glare_filter_quads224_q4",
     "bobcat_isa_name",
@@ -116,7 +121,7 @@ FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_workspace_soft_diag",
 })
 
-if len(FROZEN_BOBCAT_1_0_EXPORTS) != 18:
+if len(FROZEN_BOBCAT_1_0_EXPORTS) != 23:
     raise RuntimeError(f"Corrupted FROZEN_BOBCAT_1_0_EXPORTS count: {len(FROZEN_BOBCAT_1_0_EXPORTS)}")
 if len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS) != 67:
     raise RuntimeError(f"Corrupted FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS count: {len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}")
@@ -2853,7 +2858,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--arm64-sha3-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod+sha3 .o to audit.")
     ap.add_argument("--wasm-obj", action="append", default=[], type=Path, help="Cross-compiled wasm32 SIMD128 .o/.a to audit.")
     ap.add_argument("--wasm-baseline-obj", action="append", default=[], type=Path, help="Cross-compiled baseline non-SIMD wasm32 .o/.a to audit.")
-    ap.add_argument("--wasm-caller-memory", action="store_true", help="Require the allocator-free ABI with a callback table and heap base for SIMD128 modules.")
+    ap.add_argument("--wasm-caller-memory", action="store_true", help="Require the allocator-free ABI with a callback table and heap base for both scalar and SIMD128 modules.")
     ap.add_argument("--wasm-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 SIMD128 reactor .wasm module to audit.")
     ap.add_argument("--wasm-scalar-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 scalar reactor .wasm module to audit.")
     ap.add_argument("--allow-wasm-relaxed-simd", action="store_true", help="Allow opt-in WebAssembly Relaxed-SIMD opcodes in SIMD128 binaries.")
@@ -3085,10 +3090,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             runtime = "caller memory" if args.wasm_caller_memory else "malloc/free"
             wasm_mod_summaries.append(f"{wm.name} (0 imports, {n_exp_w}/{n_exp_w} ABI, {runtime}, {simd_i}/{tot_i} v128 insns, 0 float)")
     for wsm in args.wasm_scalar_module:
-        tot_i, simd_i, n_exp_w, wm_errs = audit_wasm_module(wsm, expect_simd128=False)
+        tot_i, simd_i, n_exp_w, wm_errs = audit_wasm_module(wsm, expect_simd128=False, caller_memory=args.wasm_caller_memory)
         errs.extend(wm_errs)
         if not wm_errs:
-            wasm_mod_summaries.append(f"{wsm.name} (0 imports, {n_exp_w}/{n_exp_w} ABI+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
+            runtime = "caller memory" if args.wasm_caller_memory else "malloc/free"
+            wasm_mod_summaries.append(f"{wsm.name} (0 imports, {n_exp_w}/{n_exp_w} ABI, {runtime}, {simd_i}/{tot_i} v128 insns, 0 float)")
 
     if args.require_shared and not verified_shared_summaries:
         errs.append("--require-shared specified, but no shared library was audited")
