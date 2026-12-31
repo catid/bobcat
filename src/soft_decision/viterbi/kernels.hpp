@@ -143,6 +143,47 @@ int64_t scalar_line_acs_entry(
     uint8_t *win_out,
     uint32_t *delta_out) noexcept;
 
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_SSSE3)
+void ccsds_chien_ssse3(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX2)
+void ccsds_chien_avx2(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX2_GFNI)
+void ccsds_chien_avx2_gfni(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX512)
+void ccsds_chien_avx512(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX512_GFNI)
+void ccsds_chien_avx512_gfni(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_V80)
+void ccsds_chien_neon_v80(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3)
+void ccsds_chien_neon_sha3(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_WASM_SIMD128)
+void ccsds_chien_wasm_simd128(
+    const uint8_t *lambda, uint32_t tot_deg, const uint8_t *is_erased_255,
+    uint8_t *root_pos, uint32_t &root_cnt, uint32_t &eras_found) noexcept;
+#endif
+
 const ViterbiKernelTable *resolve_viterbi_kernels(uint32_t active_isa) noexcept;
 
 } // namespace bobcat::viterbi

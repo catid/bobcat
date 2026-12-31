@@ -401,12 +401,12 @@ struct Beliefs {
         return h;
     }
 #endif
-#if BOBCAT_FEC_TU_ISA == 4
+#if (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
     // All entries beyond index 63 vanish. The high byte of phi
     // vanishes from index 12 onward. Table lookups outside their
     // ranges return zero, so unsigned saturating narrowing suffices.
     struct Tables {
-        Byte lo[64]{}, high[16]{}, inv[64]{};
+        alignas(16) Byte lo[64]{}, high[16]{}, inv[64]{};
         constexpr Tables() {
             for (int i = 0; i < 64; ++i) {
                 lo[i] = Byte(Beliefs::phi[i]);
@@ -416,7 +416,184 @@ struct Beliefs {
             }
         }
     };
-
+#endif
+#if BOBCAT_FEC_TU_ISA == 2
+    // Pre-replicated 128-bit lanes + RIP-relative memory constants keep peak
+    // live YMM count <= 8 out of 16 across GCC loops (0 %sfp vector spills).
+    struct alignas(32) Tables {
+        Byte lo[4][32]{};
+        Byte high[32]{};
+        Byte inv[4][32]{};
+        Byte c15[32]{};
+        Byte c16_8[32]{};
+        Soft c63[16]{};
+        Soft c8192[16]{};
+        Soft c16[16]{};
+        Soft c32[16]{};
+        Soft c48[16]{};
+        constexpr Tables() {
+            for (int q = 0; q < 4; ++q) {
+                for (int i = 0; i < 16; ++i) {
+                    lo[q][i] = lo[q][16 + i] = Byte(Beliefs::phi[16 * q + i]);
+                    inv[q][i] = inv[q][16 + i] = Byte(Beliefs::inv[16 * q + i]);
+                }
+            }
+            for (int i = 0; i < 16; ++i) {
+                high[i] = high[16 + i] = Byte(Beliefs::phi[i] >> 8);
+                c63[i] = 63;
+                c8192[i] = 8192;
+                c16[i] = 16;
+                c32[i] = 32;
+                c48[i] = 48;
+            }
+            for (int i = 0; i < 32; ++i) {
+                c15[i] = 15;
+                c16_8[i] = 16;
+            }
+        }
+    };
+    static inline __m256i ld256_tbl(const void *p) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(p));
+#endif
+        return _mm256_load_si256(static_cast<const __m256i *>(p));
+    }
+    static inline __m256i lookup16_avx2(__m256i q, const Tables *tb) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(tb));
+#endif
+        __m256i mag = _mm256_min_epi16(_mm256_abs_epi16(q), ld256_tbl(tb->c63));
+        __m256i u = _mm256_packus_epi16(mag, mag);
+        __m256i m0 = _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15)));
+        __m256i lo_b = _mm256_shuffle_epi8(ld256_tbl(tb->lo[0]), m0);
+        __m256i hi_b = _mm256_shuffle_epi8(ld256_tbl(tb->high), m0);
+        __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
+        lo_b = _mm256_or_si256(
+            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[1]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+        d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
+        lo_b = _mm256_or_si256(
+            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[2]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+        d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
+        lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[3]), d));
+        return _mm256_unpacklo_epi8(lo_b, hi_b);
+    }
+    template <int damp>
+    static inline __m256i update16_avx2(__m256i t, __m256i signs, __m256i m0, const Tables *tb) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(tb));
+#endif
+        alignas(32) static constexpr Soft kDamp[16] = {
+            damp, damp, damp, damp, damp, damp, damp, damp,
+            damp, damp, damp, damp, damp, damp, damp, damp};
+        __m256i i = _mm256_min_epi16(t, ld256_tbl(tb->c63));
+        i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 3), ld256_tbl(tb->c16)));
+        i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 5), ld256_tbl(tb->c32)));
+        i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 7), ld256_tbl(tb->c48)));
+        __m256i u = _mm256_packus_epi16(i, i);
+        __m256i mag_b = _mm256_shuffle_epi8(
+            ld256_tbl(tb->inv[0]), _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15))));
+        __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
+        mag_b = _mm256_or_si256(
+            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[1]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+        d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
+        mag_b = _mm256_or_si256(
+            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[2]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+        d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
+        mag_b = _mm256_or_si256(mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[3]), d));
+        __m256i mag = _mm256_unpacklo_epi8(mag_b, _mm256_setzero_si256());
+        __m256i neg = _mm256_srai_epi16(signs, 15);
+        __m256i h = _mm256_sub_epi16(_mm256_xor_si256(mag, neg), neg);
+        __m256i dv = _mm256_mullo_epi16(_mm256_sub_epi16(m0, h), ld256_tbl(kDamp));
+        dv = _mm256_add_epi16(dv, _mm256_srli_epi16(_mm256_srai_epi16(dv, 15), 12));
+        return _mm256_add_epi16(h, _mm256_srai_epi16(dv, 4));
+    }
+#elif BOBCAT_FEC_TU_ISA == 1
+    struct alignas(16) Tables {
+        Byte lo[4][16]{};
+        Byte high[16]{};
+        Byte inv[4][16]{};
+        Byte c15[16]{};
+        Byte c16_8[16]{};
+        Soft c63[8]{};
+        Soft c8192[8]{};
+        Soft c16[8]{};
+        Soft c32[8]{};
+        Soft c48[8]{};
+        constexpr Tables() {
+            for (int q = 0; q < 4; ++q) {
+                for (int i = 0; i < 16; ++i) {
+                    lo[q][i] = Byte(Beliefs::phi[16 * q + i]);
+                    inv[q][i] = Byte(Beliefs::inv[16 * q + i]);
+                }
+            }
+            for (int i = 0; i < 16; ++i) {
+                high[i] = Byte(Beliefs::phi[i] >> 8);
+                c15[i] = 15;
+                c16_8[i] = 16;
+            }
+            for (int i = 0; i < 8; ++i) {
+                c63[i] = 63;
+                c8192[i] = 8192;
+                c16[i] = 16;
+                c32[i] = 32;
+                c48[i] = 48;
+            }
+        }
+    };
+    static inline __m128i ld128_tbl(const void *p) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(p));
+#endif
+        return _mm_load_si128(static_cast<const __m128i *>(p));
+    }
+    static inline __m128i lookup8_ssse3(__m128i q, const Tables *tb) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(tb));
+#endif
+        __m128i mag = _mm_min_epi16(_mm_abs_epi16(q), ld128_tbl(tb->c63));
+        __m128i u = _mm_packus_epi16(mag, mag);
+        __m128i m0 = _mm_or_si128(u, _mm_cmpgt_epi8(u, ld128_tbl(tb->c15)));
+        __m128i lo_b = _mm_shuffle_epi8(ld128_tbl(tb->lo[0]), m0);
+        __m128i hi_b = _mm_shuffle_epi8(ld128_tbl(tb->high), m0);
+        __m128i d = _mm_sub_epi8(u, ld128_tbl(tb->c16_8));
+        lo_b = _mm_or_si128(
+            lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[1]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
+        lo_b = _mm_or_si128(
+            lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[2]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
+        lo_b = _mm_or_si128(lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[3]), d));
+        return _mm_unpacklo_epi8(lo_b, hi_b);
+    }
+    template <int damp>
+    static inline __m128i update8_ssse3(__m128i t, __m128i signs, __m128i m0, const Tables *tb) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("" : "+r"(tb));
+#endif
+        alignas(16) static constexpr Soft kDamp[8] = {damp, damp, damp, damp, damp, damp, damp, damp};
+        __m128i i = _mm_min_epi16(t, ld128_tbl(tb->c63));
+        i = _mm_min_epi16(i, _mm_add_epi16(_mm_srli_epi16(t, 3), ld128_tbl(tb->c16)));
+        i = _mm_min_epi16(i, _mm_add_epi16(_mm_srli_epi16(t, 5), ld128_tbl(tb->c32)));
+        i = _mm_min_epi16(i, _mm_add_epi16(_mm_srli_epi16(t, 7), ld128_tbl(tb->c48)));
+        __m128i u = _mm_packus_epi16(i, i);
+        __m128i mag_b = _mm_shuffle_epi8(
+            ld128_tbl(tb->inv[0]), _mm_or_si128(u, _mm_cmpgt_epi8(u, ld128_tbl(tb->c15))));
+        __m128i d = _mm_sub_epi8(u, ld128_tbl(tb->c16_8));
+        mag_b = _mm_or_si128(
+            mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[1]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
+        mag_b = _mm_or_si128(
+            mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[2]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
+        mag_b = _mm_or_si128(mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[3]), d));
+        __m128i mag = _mm_unpacklo_epi8(mag_b, _mm_setzero_si128());
+        __m128i neg = _mm_srai_epi16(signs, 15);
+        __m128i h = _mm_sub_epi16(_mm_xor_si128(mag, neg), neg);
+        __m128i dv = _mm_mullo_epi16(_mm_sub_epi16(m0, h), ld128_tbl(kDamp));
+        dv = _mm_add_epi16(dv, _mm_srli_epi16(_mm_srai_epi16(dv, 15), 12));
+        return _mm_add_epi16(h, _mm_srai_epi16(dv, 4));
+    }
+#elif BOBCAT_FEC_TU_ISA == 4
     static int16x8_t lookup8(int16x8_t q, uint8x16x4_t lo, uint8x16_t high) {
         auto index = vqmovun_s16(vabsq_s16(q));
         auto a = vqtbl4_u8(lo, index), b = vqtbl1_u8(high, index);
@@ -434,17 +611,47 @@ struct Beliefs {
         d = vaddq_s16(d, vandq_s16(vshrq_n_s16(d, 15), vdupq_n_s16(15)));
         return vaddq_s16(h, vshrq_n_s16(d, 4));
     }
+#elif BOBCAT_FEC_TU_ISA == 5
+    static inline v128_t tbl64_wasm(v128_t u, v128_t t0, v128_t t1, v128_t t2, v128_t t3) {
+        const v128_t r0 = wasm_i8x16_swizzle(t0, u);
+        const v128_t r1 = wasm_i8x16_swizzle(t1, wasm_i8x16_sub(u, wasm_i8x16_splat(16)));
+        const v128_t r2 = wasm_i8x16_swizzle(t2, wasm_i8x16_sub(u, wasm_i8x16_splat(32)));
+        const v128_t r3 = wasm_i8x16_swizzle(t3, wasm_i8x16_sub(u, wasm_i8x16_splat(48)));
+        return wasm_v128_or(wasm_v128_or(r0, r1), wasm_v128_or(r2, r3));
+    }
+    static inline v128_t piece8_wasm(v128_t t) {
+        v128_t i = wasm_i16x8_min(t, wasm_i16x8_splat(63));
+        i = wasm_i16x8_min(i, wasm_i16x8_add(wasm_u16x8_shr(t, 3), wasm_i16x8_splat(16)));
+        i = wasm_i16x8_min(i, wasm_i16x8_add(wasm_u16x8_shr(t, 5), wasm_i16x8_splat(32)));
+        return wasm_i16x8_min(i, wasm_i16x8_add(wasm_u16x8_shr(t, 7), wasm_i16x8_splat(48)));
+    }
+    template <int damp>
+    static inline v128_t finish8_wasm(v128_t mag, v128_t signs, v128_t m0) {
+        const v128_t neg = wasm_i16x8_shr(signs, 15);
+        const v128_t h = wasm_i16x8_sub(wasm_v128_xor(mag, neg), neg);
+        v128_t d = wasm_i16x8_mul(wasm_i16x8_sub(m0, h), wasm_i16x8_splat(damp));
+        d = wasm_i16x8_add(d, wasm_u16x8_shr(wasm_i16x8_shr(d, 15), 12));
+        return wasm_i16x8_add(h, wasm_i16x8_shr(d, 4));
+    }
 #endif
     template <bool write, int damp>
-#if BOBCAT_FEC_TU_ISA == 4
+#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
     __attribute__((noinline))
 #endif
     inline Llr *
     pass(int r, Llr *m) const {
-#if BOBCAT_FEC_TU_ISA == 4
+#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
         static constexpr Tables table;
+#endif
+#if BOBCAT_FEC_TU_ISA == 4
         auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
         auto high = vld1q_u8(table.high);
+#elif BOBCAT_FEC_TU_ISA == 5
+        const v128_t lo0 = wasm_v128_load(table.lo + 0), lo1 = wasm_v128_load(table.lo + 16),
+                     lo2 = wasm_v128_load(table.lo + 32), lo3 = wasm_v128_load(table.lo + 48),
+                     hi0 = wasm_v128_load(table.high);
+        const v128_t inv0 = wasm_v128_load(table.inv + 0), inv1 = wasm_v128_load(table.inv + 16),
+                     inv2 = wasm_v128_load(table.inv + 32), inv3 = wasm_v128_load(table.inv + 48);
 #endif
         for (int e = first[r]; e < first[r + 1]; ++e) {
             auto *v = x + arc[e].base;
@@ -477,7 +684,61 @@ struct Beliefs {
                 _mm512_mask_storeu_epi16(v + j, lanes, q);
             }
 #else
-#if BOBCAT_FEC_TU_ISA == 4
+#if BOBCAT_FEC_TU_ISA == 2
+            for (; j + 16 <= len; j += 16) {
+                __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v + j));
+                __m256i prev = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m + j)));
+                if constexpr (!write) {
+                    __m256i q = _mm256_sub_epi16(x0, prev);
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(v + j), q);
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i *>(b + j),
+                        _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j)), q));
+                    __m256i p = lookup16_avx2(q, &table);
+                    __m256i mag = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + j));
+                    _mm256_storeu_si256(
+                        reinterpret_cast<__m256i *>(a + j),
+                        _mm256_min_epi16(_mm256_add_epi16(mag, p), ld256_tbl(table.c8192)));
+                } else {
+                    __m256i p = lookup16_avx2(x0, &table);
+                    __m256i t = _mm256_sub_epi16(
+                        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + j)), p);
+                    __m256i sgn = _mm256_xor_si256(
+                        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j)), x0);
+                    __m256i h = update16_avx2<damp>(t, sgn, prev, &table);
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(v + j), _mm256_add_epi16(x0, h));
+                    __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(m + j), _mm256_castsi256_si128(pk));
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 1
+            for (; j + 8 <= len; j += 8) {
+                __m128i x0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(v + j));
+                __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m + j));
+                __m128i prev = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+                if constexpr (!write) {
+                    __m128i q = _mm_sub_epi16(x0, prev);
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(v + j), q);
+                    _mm_storeu_si128(
+                        reinterpret_cast<__m128i *>(b + j),
+                        _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b + j)), q));
+                    __m128i p = lookup8_ssse3(q, &table);
+                    __m128i mag = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + j));
+                    _mm_storeu_si128(
+                        reinterpret_cast<__m128i *>(a + j),
+                        _mm_min_epi16(_mm_add_epi16(mag, p), ld128_tbl(table.c8192)));
+                } else {
+                    __m128i p = lookup8_ssse3(x0, &table);
+                    __m128i t = _mm_sub_epi16(
+                        _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + j)), p);
+                    __m128i sgn = _mm_xor_si128(
+                        _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + j)), x0);
+                    __m128i h = update8_ssse3<damp>(t, sgn, prev, &table);
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(v + j), _mm_add_epi16(x0, h));
+                    _mm_storel_epi64(reinterpret_cast<__m128i *>(m + j), _mm_packs_epi16(h, h));
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 4
             for (; j + 8 <= len; j += 8) {
                 auto x0 = vld1q_s16(v + j);
                 auto prev = vmovl_s8(vld1_s8(m + j));
@@ -493,6 +754,48 @@ struct Beliefs {
                         update8<damp>(vsubq_s16(mag, lookup8(x0, lo, high)), veorq_s16(sgn, x0), prev, inv);
                     vst1q_s16(v + j, vaddq_s16(x0, h));
                     vst1_s8(m + j, vmovn_s16(h));
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 5
+            const v128_t c63 = wasm_i16x8_splat(63), c8192 = wasm_i16x8_splat(8192);
+            for (; j + 16 <= len; j += 16) {
+                const v128_t m_raw = wasm_v128_load(m + j);
+                const v128_t prev0 = wasm_i16x8_extend_low_i8x16(m_raw);
+                const v128_t prev1 = wasm_i16x8_extend_high_i8x16(m_raw);
+                v128_t x0 = wasm_v128_load(v + j), x1 = wasm_v128_load(v + j + 8);
+                if constexpr (!write) {
+                    x0 = wasm_i16x8_sub(x0, prev0);
+                    x1 = wasm_i16x8_sub(x1, prev1);
+                    wasm_v128_store(v + j, x0);
+                    wasm_v128_store(v + j + 8, x1);
+                }
+                const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(x0), c63);
+                const v128_t mag1 = wasm_i16x8_min(wasm_i16x8_abs(x1), c63);
+                const v128_t u = wasm_u8x16_narrow_i16x8(mag0, mag1);
+                const v128_t lo_b = tbl64_wasm(u, lo0, lo1, lo2, lo3);
+                const v128_t hi_b = wasm_i8x16_swizzle(hi0, u);
+                const v128_t p0 = wasm_v128_or(wasm_u16x8_extend_low_u8x16(lo_b),
+                                               wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(hi_b), 8));
+                const v128_t p1 = wasm_v128_or(wasm_u16x8_extend_high_u8x16(lo_b),
+                                               wasm_i16x8_shl(wasm_u16x8_extend_high_u8x16(hi_b), 8));
+                const v128_t s0 = wasm_v128_load(a + j), s1 = wasm_v128_load(a + j + 8);
+                const v128_t g0 = wasm_v128_load(b + j), g1 = wasm_v128_load(b + j + 8);
+                if constexpr (!write) {
+                    wasm_v128_store(a + j, wasm_i16x8_min(wasm_i16x8_add(s0, p0), c8192));
+                    wasm_v128_store(a + j + 8, wasm_i16x8_min(wasm_i16x8_add(s1, p1), c8192));
+                    wasm_v128_store(b + j, wasm_v128_xor(g0, x0));
+                    wasm_v128_store(b + j + 8, wasm_v128_xor(g1, x1));
+                } else {
+                    const v128_t i0 = piece8_wasm(wasm_i16x8_sub(s0, p0));
+                    const v128_t i1 = piece8_wasm(wasm_i16x8_sub(s1, p1));
+                    const v128_t ib = tbl64_wasm(wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
+                    const v128_t h0 = finish8_wasm<damp>(
+                        wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(g0, x0), prev0);
+                    const v128_t h1 = finish8_wasm<damp>(
+                        wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(g1, x1), prev1);
+                    wasm_v128_store(v + j, wasm_i16x8_add(x0, h0));
+                    wasm_v128_store(v + j + 8, wasm_i16x8_add(x1, h1));
+                    wasm_v128_store(m + j, wasm_i8x16_narrow_i16x8(h0, h1));
                 }
             }
 #endif

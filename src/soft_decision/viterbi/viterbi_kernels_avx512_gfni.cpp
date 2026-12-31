@@ -14,6 +14,8 @@
 #pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,gfni"))), apply_to=function)
 #endif
 #include "viterbi/avx512_common.hpp"
+#include "viterbi/ccsds_chien_simd.hpp"
+#include "rs1b/kernels.hpp"
 
 namespace bobcat::viterbi {
 namespace k_avx512_gfni {
@@ -132,6 +134,54 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_avx512_gfni
+
+void ccsds_chien_avx512_gfni(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    const uint8_t *map = rs1b::gf8_tables().to_aes_lut[rs1b::kRep187Poly];
+    const uint8_t *xx = rs1b::ccsds_poly_255_223_plan().xj_inv_aes;
+    const __m512i x0 = _mm512_load_si512(xx + 0);
+    const __m512i x1 = _mm512_load_si512(xx + 64);
+    const __m512i x2 = _mm512_load_si512(xx + 128);
+    const __m512i x3 = _mm512_load_si512(xx + 192);
+    __m512i a = _mm512_set1_epi8(static_cast<char>(map[lambda[tot_deg]]));
+    __m512i b = a;
+    __m512i c = a;
+    __m512i d = a;
+    for (uint32_t i = tot_deg; i-- > 0u;) {
+        const __m512i t = _mm512_set1_epi8(static_cast<char>(map[lambda[i]]));
+        a = _mm512_xor_si512(t, _mm512_gf2p8mul_epi8(a, x0));
+        b = _mm512_xor_si512(t, _mm512_gf2p8mul_epi8(b, x1));
+        c = _mm512_xor_si512(t, _mm512_gf2p8mul_epi8(c, x2));
+        d = _mm512_xor_si512(t, _mm512_gf2p8mul_epi8(d, x3));
+    }
+    const __m512i zero = _mm512_setzero_si512();
+    auto collect = [&](uint32_t off, __m512i val) noexcept {
+        uint64_t m = _mm512_cmpeq_epi8_mask(val, zero);
+        while (m != 0ULL) {
+            const uint32_t j = off + ctz64(m);
+            if (j < 255u && root_cnt < tot_deg) {
+                root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+            }
+            m &= (m - 1ULL);
+        }
+    };
+    collect(0u, a);
+    collect(64u, b);
+    collect(128u, c);
+    collect(192u, d);
+}
 
 extern const ViterbiKernelTable kViterbiAvx512Gfni = {
     &k_avx512_gfni::conv_encode_bytes_impl,

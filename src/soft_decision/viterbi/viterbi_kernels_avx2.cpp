@@ -13,6 +13,7 @@
 #pragma clang attribute push(__attribute__((target("avx2"))), apply_to=function)
 #endif
 #include "viterbi/avx2_common.hpp"
+#include "viterbi/ccsds_chien_simd.hpp"
 
 namespace bobcat::viterbi {
 namespace k_avx2 {
@@ -152,6 +153,67 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_avx2
+
+void ccsds_chien_avx2(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    alignas(16) uint8_t lo_s[32][16];
+    alignas(16) uint8_t hi_s[32][16];
+    BOBCAT_VIT_NO_AUTOVEC
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        ccsds_simd::build_nibble_lut_0x187(lambda[i + 1u], lo_s[i], hi_s[i]);
+    }
+    const __m256i mask = _mm256_set1_epi8(0x0F);
+    const __m256i zero = _mm256_setzero_si256();
+    for (uint32_t base = 0u; base < 256u; base += 128u) {
+        __m256i v0 = _mm256_set1_epi8(1);
+        __m256i v1 = v0;
+        __m256i v2 = v0;
+        __m256i v3 = v0;
+        for (uint32_t i = 0u; i < tot_deg; ++i) {
+            const __m256i lo = k_avx2::bcast128_to_256(lo_s[i]);
+            const __m256i hi = k_avx2::bcast128_to_256(hi_s[i]);
+            const uint8_t *p = ccsds_simd::kPow187.pow[i] + base;
+            auto step = [&](__m256i &acc, uint32_t off) noexcept {
+                const __m256i x = _mm256_load_si256(reinterpret_cast<const __m256i *>(p + off));
+                acc = _mm256_xor_si256(
+                    acc,
+                    _mm256_xor_si256(
+                        _mm256_shuffle_epi8(lo, _mm256_and_si256(mask, x)),
+                        _mm256_shuffle_epi8(hi, _mm256_and_si256(mask, _mm256_srli_epi16(x, 4)))));
+            };
+            step(v0, 0u);
+            step(v1, 32u);
+            step(v2, 64u);
+            step(v3, 96u);
+        }
+        auto collect = [&](__m256i val, uint32_t off) noexcept {
+            uint64_t m = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(val, zero)));
+            while (m != 0ULL) {
+                const uint32_t j = base + off + ctz64(m);
+                if (j < 255u && root_cnt < tot_deg) {
+                    root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                    eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+                }
+                m &= (m - 1ULL);
+            }
+        };
+        collect(v0, 0u);
+        collect(v1, 32u);
+        collect(v2, 64u);
+        collect(v3, 96u);
+    }
+}
 
 extern const ViterbiKernelTable kViterbiAvx2 = {
     &k_avx2::conv_encode_bytes_impl,

@@ -339,10 +339,18 @@ struct Batch {
             auto x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(m));
             return _mm512_zextsi256_si512(_mm256_cvtepi8_epi16(x));
         };
-#elif BOBCAT_FEC_TU_ISA == 4
+#elif (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
         static constexpr Beliefs::Tables table;
+#if BOBCAT_FEC_TU_ISA == 4
         auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
         auto high = vld1q_u8(table.high);
+#elif BOBCAT_FEC_TU_ISA == 5
+        const v128_t lo0 = wasm_v128_load(table.lo + 0), lo1 = wasm_v128_load(table.lo + 16),
+                     lo2 = wasm_v128_load(table.lo + 32), lo3 = wasm_v128_load(table.lo + 48),
+                     hi0 = wasm_v128_load(table.high);
+        const v128_t inv0 = wasm_v128_load(table.inv + 0), inv1 = wasm_v128_load(table.inv + 16),
+                     inv2 = wasm_v128_load(table.inv + 32), inv3 = wasm_v128_load(table.inv + 48);
+#endif
 #endif
         for (int r = 0; r < a.g.p; ++r) {
             int first = a.begin[r], last = a.begin[r + 1], deg = last - first;
@@ -465,6 +473,129 @@ struct Batch {
                                          _mm256_cvtepi16_epi8(_mm512_castsi512_si256(h)));
                 }
             }
+#elif BOBCAT_FEC_TU_ISA == 2
+            if (deg <= max_row_deg) {
+                for (int lane = 0; lane < w; lane += 16) {
+                    __m256i sum = _mm256_set1_epi16(a.sum[r]);
+                    __m256i sign = _mm256_set1_epi16(a.sign[r]);
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        __m256i x0 = _mm256_loadu_si256(
+                            reinterpret_cast<const __m256i *>(a.x + w * a.index[j] + lane));
+                        __m256i m0 = _mm256_cvtepi8_epi16(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.msg + w * j + lane)));
+                        __m256i q = _mm256_sub_epi16(x0, m0);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.row_q + 16 * k), q);
+                        sign = _mm256_xor_si256(sign, q);
+                        __m256i p = Beliefs::lookup16_avx2(q, &table);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.row_phi + 16 * k), p);
+                        sum = _mm256_min_epi16(_mm256_add_epi16(sum, p), Beliefs::ld256_tbl(table.c8192));
+                    }
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        Llr *m = a.msg + w * j + lane;
+                        __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.row_q + 16 * k));
+                        __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.row_phi + 16 * k));
+                        __m256i m0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
+                        __m256i h = Beliefs::update16_avx2<damp>(
+                            _mm256_sub_epi16(sum, p), _mm256_xor_si256(sign, q), m0, &table);
+                        _mm256_storeu_si256(
+                            reinterpret_cast<__m256i *>(a.x + w * a.index[j] + lane), _mm256_add_epi16(q, h));
+                        __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m), _mm256_castsi256_si128(pk));
+                    }
+                }
+            } else {
+                for (int lane = 0; lane < w; lane += 16) {
+                    __m256i sum = _mm256_set1_epi16(a.sum[r]);
+                    __m256i sign = _mm256_set1_epi16(a.sign[r]);
+                    for (int j = first; j < last; ++j) {
+                        Soft *v = a.x + w * a.index[j] + lane;
+                        __m256i m0 = _mm256_cvtepi8_epi16(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.msg + w * j + lane)));
+                        __m256i q = _mm256_sub_epi16(
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v)), m0);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(v), q);
+                        sign = _mm256_xor_si256(sign, q);
+                        __m256i p = Beliefs::lookup16_avx2(q, &table);
+                        sum = _mm256_min_epi16(_mm256_add_epi16(sum, p), Beliefs::ld256_tbl(table.c8192));
+                    }
+                    for (int j = first; j < last; ++j) {
+                        Soft *v = a.x + w * a.index[j] + lane;
+                        Llr *m = a.msg + w * j + lane;
+                        __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v));
+                        __m256i p = Beliefs::lookup16_avx2(q, &table);
+                        __m256i m0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
+                        __m256i h = Beliefs::update16_avx2<damp>(
+                            _mm256_sub_epi16(sum, p), _mm256_xor_si256(sign, q), m0, &table);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(v), _mm256_add_epi16(q, h));
+                        __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m), _mm256_castsi256_si128(pk));
+                    }
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 1
+            if (deg <= max_row_deg) {
+                for (int lane = 0; lane < w; lane += 8) {
+                    __m128i sum = _mm_set1_epi16(a.sum[r]);
+                    __m128i sign = _mm_set1_epi16(a.sign[r]);
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        __m128i raw = _mm_loadl_epi64(
+                            reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
+                        __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+                        __m128i q = _mm_sub_epi16(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.x + w * a.index[j] + lane)), m0);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(a.row_q + 8 * k), q);
+                        sign = _mm_xor_si128(sign, q);
+                        __m128i p = Beliefs::lookup8_ssse3(q, &table);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(a.row_phi + 8 * k), p);
+                        sum = _mm_min_epi16(_mm_add_epi16(sum, p), Beliefs::ld128_tbl(table.c8192));
+                    }
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        Llr *m = a.msg + w * j + lane;
+                        __m128i q = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.row_q + 8 * k));
+                        __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.row_phi + 8 * k));
+                        __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m));
+                        __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+                        __m128i h = Beliefs::update8_ssse3<damp>(
+                            _mm_sub_epi16(sum, p), _mm_xor_si128(sign, q), m0, &table);
+                        _mm_storeu_si128(
+                            reinterpret_cast<__m128i *>(a.x + w * a.index[j] + lane), _mm_add_epi16(q, h));
+                        _mm_storel_epi64(reinterpret_cast<__m128i *>(m), _mm_packs_epi16(h, h));
+                    }
+                }
+            } else {
+                for (int lane = 0; lane < w; lane += 8) {
+                    __m128i sum = _mm_set1_epi16(a.sum[r]);
+                    __m128i sign = _mm_set1_epi16(a.sign[r]);
+                    for (int j = first; j < last; ++j) {
+                        Soft *v = a.x + w * a.index[j] + lane;
+                        __m128i raw = _mm_loadl_epi64(
+                            reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
+                        __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+                        __m128i q = _mm_sub_epi16(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(v)), m0);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(v), q);
+                        sign = _mm_xor_si128(sign, q);
+                        __m128i p = Beliefs::lookup8_ssse3(q, &table);
+                        sum = _mm_min_epi16(_mm_add_epi16(sum, p), Beliefs::ld128_tbl(table.c8192));
+                    }
+                    for (int j = first; j < last; ++j) {
+                        Soft *v = a.x + w * a.index[j] + lane;
+                        Llr *m = a.msg + w * j + lane;
+                        __m128i q = _mm_loadu_si128(reinterpret_cast<const __m128i *>(v));
+                        __m128i p = Beliefs::lookup8_ssse3(q, &table);
+                        __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m));
+                        __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+                        __m128i h = Beliefs::update8_ssse3<damp>(
+                            _mm_sub_epi16(sum, p), _mm_xor_si128(sign, q), m0, &table);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(v), _mm_add_epi16(q, h));
+                        _mm_storel_epi64(reinterpret_cast<__m128i *>(m), _mm_packs_epi16(h, h));
+                    }
+                }
+            }
 #elif BOBCAT_FEC_TU_ISA == 4
             if (deg <= max_row_deg) {
                 for (int lane = 0; lane < w; lane += 8) {
@@ -509,6 +640,114 @@ struct Batch {
                                                         veorq_s16(sign, q), vmovl_s8(vld1_s8(m)), inv);
                         vst1q_s16(v, vaddq_s16(q, h));
                         vst1_s8(m, vmovn_s16(h));
+                    }
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 5
+            const v128_t c63 = wasm_i16x8_splat(63), c8192 = wasm_i16x8_splat(8192);
+            if (deg <= max_row_deg) {
+                for (int lane = 0; lane < w; lane += 16) {
+                    v128_t sum0 = wasm_i16x8_splat(a.sum[r]), sum1 = sum0;
+                    v128_t sgn0 = wasm_i16x8_splat(a.sign[r]), sgn1 = sgn0;
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        const Soft *xp = a.x + w * a.index[j] + lane;
+                        const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
+                        const v128_t q0 = wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t q1 = wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
+                        const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(q0), c63);
+                        const v128_t mag1 = wasm_i16x8_min(wasm_i16x8_abs(q1), c63);
+                        const v128_t u = wasm_u8x16_narrow_i16x8(mag0, mag1);
+                        const v128_t lo_b = Beliefs::tbl64_wasm(u, lo0, lo1, lo2, lo3);
+                        const v128_t hi_b = wasm_i8x16_swizzle(hi0, u);
+                        const v128_t p0 = wasm_v128_or(wasm_u16x8_extend_low_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(hi_b), 8));
+                        const v128_t p1 = wasm_v128_or(wasm_u16x8_extend_high_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_high_u8x16(hi_b), 8));
+                        wasm_v128_store(a.row_q + 16 * k, q0);
+                        wasm_v128_store(a.row_q + 16 * k + 8, q1);
+                        wasm_v128_store(a.row_phi + 16 * k, p0);
+                        wasm_v128_store(a.row_phi + 16 * k + 8, p1);
+                        sgn0 = wasm_v128_xor(sgn0, q0);
+                        sgn1 = wasm_v128_xor(sgn1, q1);
+                        sum0 = wasm_i16x8_min(wasm_i16x8_add(sum0, p0), c8192);
+                        sum1 = wasm_i16x8_min(wasm_i16x8_add(sum1, p1), c8192);
+                    }
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        const v128_t q0 = wasm_v128_load(a.row_q + 16 * k);
+                        const v128_t q1 = wasm_v128_load(a.row_q + 16 * k + 8);
+                        const v128_t p0 = wasm_v128_load(a.row_phi + 16 * k);
+                        const v128_t p1 = wasm_v128_load(a.row_phi + 16 * k + 8);
+                        const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
+                        const v128_t i0 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum0, p0));
+                        const v128_t i1 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum1, p1));
+                        const v128_t ib = Beliefs::tbl64_wasm(
+                            wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
+                        const v128_t h0 = Beliefs::finish8_wasm<damp>(
+                            wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(sgn0, q0),
+                            wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t h1 = Beliefs::finish8_wasm<damp>(
+                            wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(sgn1, q1),
+                            wasm_i16x8_extend_high_i8x16(m_raw));
+                        Soft *xp = a.x + w * a.index[j] + lane;
+                        wasm_v128_store(xp, wasm_i16x8_add(q0, h0));
+                        wasm_v128_store(xp + 8, wasm_i16x8_add(q1, h1));
+                        wasm_v128_store(a.msg + w * j + lane, wasm_i8x16_narrow_i16x8(h0, h1));
+                    }
+                }
+            } else {
+                for (int lane = 0; lane < w; lane += 16) {
+                    v128_t sum0 = wasm_i16x8_splat(a.sum[r]), sum1 = sum0;
+                    v128_t sgn0 = wasm_i16x8_splat(a.sign[r]), sgn1 = sgn0;
+                    for (int j = first; j < last; ++j) {
+                        Soft *xp = a.x + w * a.index[j] + lane;
+                        const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
+                        const v128_t q0 = wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t q1 = wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
+                        wasm_v128_store(xp, q0);
+                        wasm_v128_store(xp + 8, q1);
+                        const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(q0), c63);
+                        const v128_t mag1 = wasm_i16x8_min(wasm_i16x8_abs(q1), c63);
+                        const v128_t u = wasm_u8x16_narrow_i16x8(mag0, mag1);
+                        const v128_t lo_b = Beliefs::tbl64_wasm(u, lo0, lo1, lo2, lo3);
+                        const v128_t hi_b = wasm_i8x16_swizzle(hi0, u);
+                        const v128_t p0 = wasm_v128_or(wasm_u16x8_extend_low_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(hi_b), 8));
+                        const v128_t p1 = wasm_v128_or(wasm_u16x8_extend_high_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_high_u8x16(hi_b), 8));
+                        sgn0 = wasm_v128_xor(sgn0, q0);
+                        sgn1 = wasm_v128_xor(sgn1, q1);
+                        sum0 = wasm_i16x8_min(wasm_i16x8_add(sum0, p0), c8192);
+                        sum1 = wasm_i16x8_min(wasm_i16x8_add(sum1, p1), c8192);
+                    }
+                    for (int j = first; j < last; ++j) {
+                        Soft *xp = a.x + w * a.index[j] + lane;
+                        Llr *mp = a.msg + w * j + lane;
+                        const v128_t q0 = wasm_v128_load(xp), q1 = wasm_v128_load(xp + 8);
+                        const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(q0), c63);
+                        const v128_t mag1 = wasm_i16x8_min(wasm_i16x8_abs(q1), c63);
+                        const v128_t u = wasm_u8x16_narrow_i16x8(mag0, mag1);
+                        const v128_t lo_b = Beliefs::tbl64_wasm(u, lo0, lo1, lo2, lo3);
+                        const v128_t hi_b = wasm_i8x16_swizzle(hi0, u);
+                        const v128_t p0 = wasm_v128_or(wasm_u16x8_extend_low_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_low_u8x16(hi_b), 8));
+                        const v128_t p1 = wasm_v128_or(wasm_u16x8_extend_high_u8x16(lo_b),
+                                                       wasm_i16x8_shl(wasm_u16x8_extend_high_u8x16(hi_b), 8));
+                        const v128_t m_raw = wasm_v128_load(mp);
+                        const v128_t i0 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum0, p0));
+                        const v128_t i1 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum1, p1));
+                        const v128_t ib = Beliefs::tbl64_wasm(
+                            wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
+                        const v128_t h0 = Beliefs::finish8_wasm<damp>(
+                            wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(sgn0, q0),
+                            wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t h1 = Beliefs::finish8_wasm<damp>(
+                            wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(sgn1, q1),
+                            wasm_i16x8_extend_high_i8x16(m_raw));
+                        wasm_v128_store(xp, wasm_i16x8_add(q0, h0));
+                        wasm_v128_store(xp + 8, wasm_i16x8_add(q1, h1));
+                        wasm_v128_store(mp, wasm_i8x16_narrow_i16x8(h0, h1));
                     }
                 }
             }

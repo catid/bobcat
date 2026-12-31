@@ -13,6 +13,7 @@
 #if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
 #pragma clang attribute push(__attribute__((target("ssse3"))), apply_to=function)
 #endif
+#include "viterbi/ccsds_chien_simd.hpp"
 namespace bobcat::viterbi {
 namespace k_ssse3 {
 namespace {
@@ -430,6 +431,67 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_ssse3
+
+void ccsds_chien_ssse3(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    alignas(16) uint8_t lo_s[32][16];
+    alignas(16) uint8_t hi_s[32][16];
+    BOBCAT_VIT_NO_AUTOVEC
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        ccsds_simd::build_nibble_lut_0x187(lambda[i + 1u], lo_s[i], hi_s[i]);
+    }
+    const __m128i mask = _mm_set1_epi8(0x0F);
+    const __m128i zero = _mm_setzero_si128();
+    for (uint32_t base = 0u; base < 256u; base += 64u) {
+        __m128i v0 = _mm_set1_epi8(1);
+        __m128i v1 = v0;
+        __m128i v2 = v0;
+        __m128i v3 = v0;
+        for (uint32_t i = 0u; i < tot_deg; ++i) {
+            const __m128i lo = _mm_load_si128(reinterpret_cast<const __m128i *>(lo_s[i]));
+            const __m128i hi = _mm_load_si128(reinterpret_cast<const __m128i *>(hi_s[i]));
+            const uint8_t *p = ccsds_simd::kPow187.pow[i] + base;
+            auto step = [&](__m128i &acc, uint32_t off) noexcept {
+                const __m128i x = _mm_load_si128(reinterpret_cast<const __m128i *>(p + off));
+                acc = _mm_xor_si128(
+                    acc,
+                    _mm_xor_si128(
+                        _mm_shuffle_epi8(lo, _mm_and_si128(mask, x)),
+                        _mm_shuffle_epi8(hi, _mm_and_si128(mask, _mm_srli_epi16(x, 4)))));
+            };
+            step(v0, 0u);
+            step(v1, 16u);
+            step(v2, 32u);
+            step(v3, 48u);
+        }
+        auto collect = [&](__m128i val, uint32_t off) noexcept {
+            uint64_t m = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(val, zero))) & 0xFFFFu;
+            while (m != 0ULL) {
+                const uint32_t j = base + off + ctz64(m);
+                if (j < 255u && root_cnt < tot_deg) {
+                    root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                    eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+                }
+                m &= (m - 1ULL);
+            }
+        };
+        collect(v0, 0u);
+        collect(v1, 16u);
+        collect(v2, 32u);
+        collect(v3, 48u);
+    }
+}
 
 extern const ViterbiKernelTable kViterbiSsse3 = {
     &k_ssse3::conv_encode_bytes_impl,

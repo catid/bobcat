@@ -192,6 +192,74 @@ static inline void xor_sparse_syndrome_delta(
     }
 }
 
+static inline bool dispatch_ccsds_chien_simd(
+    const ViterbiKernelTable &vtbl,
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (&vtbl == &kViterbiScalar) {
+        return false;
+    }
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX512_GFNI)
+    if (&vtbl == &kViterbiAvx512Gfni) {
+        ccsds_chien_avx512_gfni(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX512)
+    if (&vtbl == &kViterbiAvx512) {
+        ccsds_chien_avx512(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX2_GFNI)
+    if (&vtbl == &kViterbiAvx2Gfni) {
+        ccsds_chien_avx2_gfni(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_AVX2)
+    if (&vtbl == &kViterbiAvx2) {
+        ccsds_chien_avx2(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_SSSE3)
+    if (&vtbl == &kViterbiSsse3) {
+        ccsds_chien_ssse3(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3)
+    if (&vtbl == &kViterbiNeonSha3) {
+        ccsds_chien_neon_sha3(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_V80)
+    if (&vtbl == &kViterbiNeonV80) {
+        ccsds_chien_neon_v80(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_WASM_SIMD128)
+    if (&vtbl == &kViterbiWasmSimd128) {
+        ccsds_chien_wasm_simd128(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return true;
+    }
+#endif
+    (void)lambda;
+    (void)tot_deg;
+    (void)is_erased_255;
+    (void)root_pos;
+    (void)root_cnt;
+    (void)eras_found;
+    return false;
+}
+
 // Core algebraic errors-and-erasures solver given precomputed (syn, gamma, xi, is_erased).
 // Leaves y_base_conv untouched; writes out_cw_dual_255 only on verified 0-syndrome success.
 static bool solve_ccsds_rs_from_xi(
@@ -295,6 +363,9 @@ static bool solve_ccsds_rs_from_xi(
         if (is_erased_255[pos] != 0u) {
             eras_found = 1u;
         }
+    } else if (tot_deg >= 2u &&
+               dispatch_ccsds_chien_simd(vtbl, lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found)) {
+        // Handled by closed-form deg <= 4 or SIMD Chien leaf on non-scalar ISA tiers.
     } else if (tot_deg == 2u) {
         uint8_t r1 = kCcsdsRs.mul_step[1][lambda[1]];
         uint8_t r2 = kCcsdsRs.mul_step[2][lambda[2]];

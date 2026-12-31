@@ -13,6 +13,7 @@
 #pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl"))), apply_to=function)
 #endif
 #include "viterbi/avx512_common.hpp"
+#include "viterbi/ccsds_chien_simd.hpp"
 
 namespace bobcat::viterbi {
 namespace k_avx512 {
@@ -152,6 +153,65 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_avx512
+
+void ccsds_chien_avx512(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    alignas(16) uint8_t lo_s[32][16];
+    alignas(16) uint8_t hi_s[32][16];
+    BOBCAT_VIT_NO_AUTOVEC
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        ccsds_simd::build_nibble_lut_0x187(lambda[i + 1u], lo_s[i], hi_s[i]);
+    }
+    const __m512i mask = _mm512_set1_epi8(0x0F);
+    __m512i v0 = _mm512_set1_epi8(1);
+    __m512i v1 = v0;
+    __m512i v2 = v0;
+    __m512i v3 = v0;
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        const __m512i lo = k_avx512::bcast128_to_512(lo_s[i]);
+        const __m512i hi = k_avx512::bcast128_to_512(hi_s[i]);
+        const uint8_t *p = ccsds_simd::kPow187.pow[i];
+        auto step = [&](__m512i &acc, uint32_t off) noexcept {
+            const __m512i x = _mm512_load_si512(p + off);
+            acc = _mm512_xor_si512(
+                acc,
+                _mm512_xor_si512(
+                    _mm512_shuffle_epi8(lo, _mm512_and_si512(mask, x)),
+                    _mm512_shuffle_epi8(hi, _mm512_and_si512(mask, _mm512_srli_epi16(x, 4)))));
+        };
+        step(v0, 0u);
+        step(v1, 64u);
+        step(v2, 128u);
+        step(v3, 192u);
+    }
+    const __m512i zero = _mm512_setzero_si512();
+    auto collect = [&](__m512i val, uint32_t off) noexcept {
+        uint64_t m = _mm512_cmpeq_epi8_mask(val, zero);
+        while (m != 0ULL) {
+            const uint32_t j = off + ctz64(m);
+            if (j < 255u && root_cnt < tot_deg) {
+                root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+            }
+            m &= (m - 1ULL);
+        }
+    };
+    collect(v0, 0u);
+    collect(v1, 64u);
+    collect(v2, 128u);
+    collect(v3, 192u);
+}
 
 extern const ViterbiKernelTable kViterbiAvx512 = {
     &k_avx512::conv_encode_bytes_impl,

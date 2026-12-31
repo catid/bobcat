@@ -7,6 +7,7 @@
 #include <string.h>
 #include <wasm_simd128.h>
 #include "viterbi/kernels_common.hpp"
+#include "viterbi/ccsds_chien_simd.hpp"
 
 namespace bobcat::viterbi {
 namespace k_wasm_simd128 {
@@ -441,6 +442,65 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_wasm_simd128
+
+void ccsds_chien_wasm_simd128(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    alignas(16) uint8_t lo_s[32][16];
+    alignas(16) uint8_t hi_s[32][16];
+    BOBCAT_VIT_NO_AUTOVEC
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        ccsds_simd::build_nibble_lut_0x187(lambda[i + 1u], lo_s[i], hi_s[i]);
+    }
+    const v128_t mask = wasm_u8x16_const_splat(0x0Fu);
+    const v128_t zero = wasm_u8x16_const_splat(0u);
+    for (uint32_t base = 0u; base < 256u; base += 64u) {
+        v128_t a = wasm_u8x16_const_splat(1u);
+        v128_t b = a;
+        v128_t c = a;
+        v128_t d = a;
+        for (uint32_t i = 0u; i < tot_deg; ++i) {
+            const v128_t lo = wasm_v128_load(lo_s[i]);
+            const v128_t hi = wasm_v128_load(hi_s[i]);
+            const uint8_t *p = ccsds_simd::kPow187.pow[i] + base;
+            auto mul = [&](const uint8_t *ptr) noexcept -> v128_t {
+                const v128_t x = wasm_v128_load(ptr);
+                return wasm_v128_xor(
+                    wasm_i8x16_swizzle(lo, wasm_v128_and(x, mask)),
+                    wasm_i8x16_swizzle(hi, wasm_u8x16_shr(x, 4)));
+            };
+            a = wasm_v128_xor(a, mul(p + 0));
+            b = wasm_v128_xor(b, mul(p + 16));
+            c = wasm_v128_xor(c, mul(p + 32));
+            d = wasm_v128_xor(d, mul(p + 48));
+        }
+        auto collect = [&](v128_t val, uint32_t off) noexcept {
+            uint64_t m = static_cast<uint32_t>(wasm_i8x16_bitmask(wasm_i8x16_eq(val, zero)));
+            while (m != 0ULL) {
+                const uint32_t j = base + off + ctz64(m);
+                if (j < 255u && root_cnt < tot_deg) {
+                    root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                    eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+                }
+                m &= (m - 1ULL);
+            }
+        };
+        collect(a, 0u);
+        collect(b, 16u);
+        collect(c, 32u);
+        collect(d, 48u);
+    }
+}
 
 extern const ViterbiKernelTable kViterbiWasmSimd128 = {
     &k_wasm_simd128::conv_encode_bytes_impl,

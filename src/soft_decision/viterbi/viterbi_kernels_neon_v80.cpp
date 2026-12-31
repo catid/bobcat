@@ -8,6 +8,7 @@
 #include <string.h>
 #include <arm_neon.h>
 #include "viterbi/kernels_common.hpp"
+#include "viterbi/ccsds_chien_simd.hpp"
 
 namespace bobcat::viterbi {
 namespace k_neon_v80 {
@@ -412,6 +413,63 @@ static void build_step_bm4_unp_impl(
 
 } // namespace
 } // namespace k_neon_v80
+
+void ccsds_chien_neon_v80(
+    const uint8_t *lambda,
+    uint32_t tot_deg,
+    const uint8_t *is_erased_255,
+    uint8_t *root_pos,
+    uint32_t &root_cnt,
+    uint32_t &eras_found) noexcept {
+    if (tot_deg <= 4u) {
+        ccsds_simd::ccsds_solve_deg234(lambda, tot_deg, is_erased_255, root_pos, root_cnt, eras_found);
+        return;
+    }
+    root_cnt = 0u;
+    eras_found = 0u;
+    alignas(16) uint8_t lo_s[32][16];
+    alignas(16) uint8_t hi_s[32][16];
+    BOBCAT_VIT_NO_AUTOVEC
+    for (uint32_t i = 0u; i < tot_deg; ++i) {
+        ccsds_simd::build_nibble_lut_0x187(lambda[i + 1u], lo_s[i], hi_s[i]);
+    }
+    const uint8x16_t mask = vdupq_n_u8(0x0Fu);
+    for (uint32_t base = 0u; base < 256u; base += 64u) {
+        uint8x16_t a = vdupq_n_u8(1u);
+        uint8x16_t b = a;
+        uint8x16_t c = a;
+        uint8x16_t d = a;
+        for (uint32_t i = 0u; i < tot_deg; ++i) {
+            const uint8x16_t lo = vld1q_u8(lo_s[i]);
+            const uint8x16_t hi = vld1q_u8(hi_s[i]);
+            const uint8_t *p = ccsds_simd::kPow187.pow[i] + base;
+            auto mul = [&](const uint8_t *ptr) noexcept -> uint8x16_t {
+                const uint8x16_t x = vld1q_u8(ptr);
+                return veorq_u8(vqtbl1q_u8(lo, vandq_u8(x, mask)), vqtbl1q_u8(hi, vshrq_n_u8(x, 4)));
+            };
+            a = veorq_u8(a, mul(p + 0));
+            b = veorq_u8(b, mul(p + 16));
+            c = veorq_u8(c, mul(p + 32));
+            d = veorq_u8(d, mul(p + 48));
+        }
+        auto collect = [&](uint8x16_t val, uint32_t off) noexcept {
+            const uint8x8_t bits = vshrn_n_u16(vreinterpretq_u16_u8(vceqzq_u8(val)), 4);
+            uint64_t m = vget_lane_u64(vreinterpret_u64_u8(bits), 0) & 0x1111111111111111ULL;
+            while (m != 0ULL) {
+                const uint32_t j = base + off + (ctz64(m) >> 2u);
+                if (j < 255u && root_cnt < tot_deg) {
+                    root_pos[root_cnt++] = static_cast<uint8_t>(j);
+                    eras_found += static_cast<uint32_t>(is_erased_255[j] != 0u);
+                }
+                m &= (m - 1ULL);
+            }
+        };
+        collect(a, 0u);
+        collect(b, 16u);
+        collect(c, 32u);
+        collect(d, 48u);
+    }
+}
 
 extern const ViterbiKernelTable kViterbiNeonV80 = {
     &k_neon_v80::conv_encode_bytes_impl,
