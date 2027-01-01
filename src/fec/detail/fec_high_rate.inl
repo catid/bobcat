@@ -515,7 +515,7 @@ static __attribute__((noinline)) bool pair_columns(Receiver &f, Arena mem) {
 // On a flat channel with exactly two weaker symbols, those two are
 // the least expensive pair. Check all parity equations before offering.
 static __attribute__((noinline)) bool short_pair(Receiver &f, Arena mem) {
-    const int level = std::max({std::abs(f.y[0]), std::abs(f.y[1]), std::abs(f.y[2])});
+    const int level = std::max(std::abs(f.y[0]), std::max(std::abs(f.y[1]), std::abs(f.y[2])));
     if (!level)
         return false;
     int weak[2], count = 0;
