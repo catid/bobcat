@@ -443,7 +443,7 @@ void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept {
     for (int j = 0; j < 32; ++j) w.hi[j] = label(128*j);
 }
 
-void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw) noexcept {
+void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw, bool repeat) noexcept {
     int a = 0;
     for (int i = 0; i < w.k; ++i) a ^= (-bit_bytes(msg,i)) & w.col[i];
     auto input = [&](int i) {
@@ -453,14 +453,15 @@ void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw) noexcept {
     int x = 0;
     if (!w.terminated)
         for (int i = w.t-w.v; i < w.t; ++i) x = 2*x + input(i);
-    __builtin_memset(cw,0,(w.n+7)/8);
+    const int size = repeat ? w.n : w.period;
+    __builtin_memset(cw, 0, (size + 7) / 8);
     for (int i = 0; i < w.t; ++i) {
         x = 2*(x & w.mask) + input(i);
         int y = w.symbol(x), p = w.base[i];
         for (unsigned f = w.legs[i]; f; f &= f-1, ++p)
             if ((y >> ctz32(f)) & 1) flip_bit(cw,p);
     }
-    for (int j = w.period; j < w.n; ++j)
+    for (int j = w.period; j < size; ++j)
         if (bit_bytes(cw,w.mother_slot(j))) flip_bit(cw,j);
 }
 

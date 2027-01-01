@@ -24,6 +24,11 @@ struct DualOsd {
         put({cost, s, int16_t(a), int16_t(b), int16_t(c), int16_t(e)});
     }
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX2__) && !defined(__AVX512F__)
+    // Keep the 128-bit check masks in general registers across calls
+    // to the scorer. GCC otherwise spills their vector temporaries.
+    __attribute__((target("general-regs-only")))
+#endif
     __attribute__((noinline)) bool run(const AlgPlan &w, const i8 *q, Gate &gate, bool greedy) noexcept {
         const int n = w.n, k = w.k, p = w.p;
         const int kbytes = (k + 7) >> 3;

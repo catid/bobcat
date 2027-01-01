@@ -417,7 +417,7 @@ struct BiSplitEngine {
         return cnt;
     }
 
-    static bool run_single_cut(const View &w, const i16 *folded, int peak,
+    static __attribute__((noinline)) bool run_single_cut(const View &w, const i16 *folded, int peak,
                                Arena base_a, int cut_offset, int want_starts,
                                int init_high, int dfs_budget,
                                Gate &gate, bool has_defer, const u8 *defer_msg) {

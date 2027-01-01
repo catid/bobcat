@@ -116,7 +116,7 @@ struct TrellisPlan {
 void build_fwht_plan(int n, int k, FwhtPlan &w) noexcept;
 void build_alg_plan(int n, int k, AlgPlan &w) noexcept;
 void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept;
-void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw) noexcept;
+void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw, bool repeat = true) noexcept;
 bool trellis_inverse(const TrellisPlan &w, const u8 *hard, u8 *msg) noexcept;
 size_t cache_bytes(int n, int k) noexcept;
 void cache(int n, int k, u8 *out) noexcept;

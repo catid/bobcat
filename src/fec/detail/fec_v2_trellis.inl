@@ -840,7 +840,7 @@ struct Engine {
             // reserve a bounded graph for both zero and circular starts.
             dp_stride = 16;
             K = smaller(K,64);
-            events = len <= 48 ? 480 : len <= 64 ? 320 : len <= 80 ? 192 : 128;
+            events = w.terminated && len <= 32 ? 896 : len <= 48 ? 480 : len <= 64 ? 320 : len <= 80 ? 192 : 128;
             goal = smaller(events*4/5,goal);
         }
         Arena a{mem, compact ? 32768 : 524288};
@@ -990,9 +990,7 @@ struct CompactList {
 template<class Sample>
 static int score_msg(const TrellisPlan &w, const Sample *samples, const u8 *msg) noexcept {
     u8 cw[(kPeriod + 7) / 8];
-    auto mother = w;
-    mother.n = w.period;
-    trellis_encode(mother, msg, cw);
+    trellis_encode(w, msg, cw, false);
     int cost = 0;
     for (int i = 0; i < w.period; ++i)
         if ((samples[i] < 0) != bit_bytes(cw, i)) cost += iabs(samples[i]);
