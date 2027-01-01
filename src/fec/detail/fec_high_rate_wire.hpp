@@ -1,13 +1,14 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 namespace high {
-// Preserve the small algebraic code at sparse redundancy. The graph
-// covers both rounded rate bands once 80 checks are available.
 inline bool algebraic(int n, int k) {
-    int p = n - k;
-    if (n <= 2048 && 16 * p > n + 7)
-        return p <= 64;
-    return p < 128 && (p < 80 || n > 64 * p + 32);
+#ifdef BOBCAT_FEC_WIRE_V2_HPP
+    return ::bobcat::fec_detail::v2::classify(n, k) == ::bobcat::fec_detail::v2::Engine::Algebraic;
+#else
+    // Standalone engine builds against the original dispatcher.
+    const int cutoff = n <= 3072 ? 65 : n <= 8192 ? 80 : n <= 32768 ? 96 : 112;
+    return n - k < cutoff;
+#endif
 }
 
 inline uint32_t mix(uint32_t x) {
@@ -178,12 +179,30 @@ struct BCH {
     }
 };
 
-// Sixteen layers, with the leading p mod 16 layers one check longer.
-// Systematic circulants have width z. The final one may be shortened.
+#include "fec_high_rate_tables.inl"
+
+// Uniform PEG lifts use an unlagged staircase. The general graph
+// distributes the remainder p % L over the first layers.
 struct Matrix {
-    int k, p, z, blocks, hubs, triples;
-    bool lag;
-    Matrix(int n, int data) : k(data), p(n - k), z(p / 16), blocks((k + z - 1) / z) {
+    static constexpr int max_layers = 24;
+    int k, p, L, z, blocks, hubs, triples, hub_degree;
+    bool lag, expanded;
+    const Byte *peg;
+
+    Matrix(int n, int data) : k(data), p(n - k) {
+        const auto table = select_peg(n, p);
+        peg = table.arcs;
+        L = peg ? table.layers : 16;
+        z = p / L;
+        blocks = (k + z - 1) / z;
+        if (peg) {
+            hubs = table.hubs;
+            hub_degree = table.degree;
+            triples = blocks - hubs - table.bridges;
+            lag = expanded = false;
+            return;
+        }
+        hub_degree = 13;
         int fraction = n < 6144                                      ? 16
                        : blocks > 1024                               ? 17
                        : blocks >= 352 && blocks <= 640 && n < 12288 ? 22
@@ -191,34 +210,68 @@ struct Matrix {
         hubs = std::min(512, (fraction * blocks + 50) / 100);
         lag = p < 192 || (n < 6144 && (p < 256 || blocks < 352));
         int four = lag && blocks >= 352 && (p < 128 || blocks <= 1024) ? (39 * blocks + 50) / 100 : 0;
+        // The large p=112 family must fit layered BP in 512 KiB.
+        if (n > 32768 && p < 128)
+            four = 0;
         triples = blocks - hubs - four;
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
+        expanded = std::max(triples, four) > (extended() ? 128 : 96) * z * z;
+        if (expanded) {
+            lag = false;
+            triples = std::min(triples, 34 * 8 * z * z);
+        }
+#else
+        expanded = false;
+#endif
     }
-    int width(int r) const { return z + (r < p % 16); }
-    int start(int r) const { return z * r + std::min(r, p % 16); }
-    int index(int t) const { return start(t % 16) + t / 16; }
+    int width(int r) const { return z + (r < p % L); }
+    int start(int r) const { return z * r + std::min(r, p % L); }
+    int index(int t) const { return start(t % L) + t / L; }
     int time(int a) const {
         int r = 0;
         while (a >= start(r + 1))
             ++r;
-        return (a - start(r)) * 16 + r;
+        return (a - start(r)) * L + r;
     }
     int degree(int i) const {
         if (i >= k) {
             int t = time(i - k);
             return 1 + (t + 1 < p) + (lag && t + 7 < p);
         }
-        return i < hubs * z ? 13 : i < (hubs + triples) * z ? 3 : 4;
+        if (i < hubs * z)
+            return hub_degree;
+        return peg ? (i < (blocks - triples) * z ? 4 : 3) : (i < (hubs + triples) * z ? 3 : 4);
     }
-    int data_links() const { return 3 * blocks + 10 * hubs + (blocks - hubs - triples); }
-    int links() const { return data_links() + (lag ? 48 : 32); }
+    int data_links() const { return 3 * blocks + (hub_degree - 3) * hubs + (blocks - hubs - triples); }
+    int links() const { return data_links() + L * (lag ? 3 : 2); }
     int edges() const {
         return data_links() * z - (blocks * z - k) * degree(k - 1) + 2 * p - 1 + (lag ? p - 7 : 0);
     }
 
-    // Eight orbits cover the longest runs of triples at z=8.
-    // All other layouts need at most six orbits per family.
+    const Byte *edges_at(int c) const {
+        return peg + 3 * c + (hub_degree - 3) * std::min(c, hubs) +
+               std::max(0, std::min(c, blocks - triples) - hubs);
+    }
+
+    // A dependency among three columns must also cancel their layer
+    // masks. No mask containing data can cancel with two others,
+    // including the projected staircase columns. The parity columns
+    // alone are independent by triangularity.
     bool extended() const { return lag && p >= 128 && blocks > 1024; }
+    int period(int c) const {
+        if (expanded)
+            return c < hubs ? 48 : c < hubs + triples ? 272 : 896;
+        return extended() ? 128 : 96;
+    }
     uint32_t layers(int c, int &copy) const {
+        if (peg) {
+            copy = 0;
+            uint32_t mask = 0;
+            const Byte *e = edges_at(c);
+            for (int j = 0; j < degree(c * z); ++j)
+                mask |= 1u << (e[j] / z);
+            return mask;
+        }
         static constexpr uint16_t support[4][6] = {{0xfff8, 0xffea, 0xff7c, 0xff3e, 0xfdfa, 0xfdde},
                                                    {0x15, 0x89, 0xa1, 0x181, 0x209, 0x221},
                                                    {0x47, 0x59, 0x119, 0x149, 0x245, 0x461},
@@ -228,23 +281,54 @@ struct Matrix {
             {0xd, 0x29, 0x45, 0x61, 0x91, 0x109, 0x181, 0x241}};
         int family = c < hubs ? 0 : c < hubs + triples ? 1 : 2;
         int j = c - (family == 0 ? 0 : family == 1 ? hubs : hubs + triples);
+        copy = j / period(c);
+        assert(copy < z * z);
+        int shift = j % 16;
         uint32_t b;
-        if (extended()) {
-            copy = j / 128;
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
+        if (expanded) {
+            // Select odd weight on the alternating layers containing
+            // the final check. Every staircase column has this same
+            // projection. Use rotations by two to preserve the label.
+            static constexpr uint16_t tri[34] = {0x7, 0xb, 0xd, 0x13, 0x15, 0x19, 0x23, 0x25, 0x29, 0x31,
+                0x43, 0x45, 0x49, 0x51, 0x61, 0x85, 0x89, 0x91, 0xa1, 0xc1,
+                0x103, 0x105, 0x109, 0x111, 0x121, 0x141, 0x181, 0x205, 0x209, 0x211,
+                0x221, 0x241, 0x411, 0x421};
+            static constexpr uint16_t four[112] = {0x17, 0x1d, 0x2b, 0x35, 0x47, 0x4d, 0x53, 0x59, 0x65, 0x71,
+                0x8b, 0x95, 0xa3, 0xa9, 0xc5, 0xd1, 0x107, 0x10d, 0x113, 0x119,
+                0x125, 0x131, 0x143, 0x149, 0x161, 0x185, 0x191, 0x1c1, 0x20b, 0x215,
+                0x223, 0x229, 0x245, 0x251, 0x283, 0x289, 0x2a1, 0x305, 0x311, 0x341,
+                0x413, 0x419, 0x425, 0x431, 0x443, 0x449, 0x461, 0x485, 0x491, 0x509,
+                0x521, 0x611, 0x845, 0x851, 0x889, 0x911, 0x2e, 0x3a, 0x56, 0x6a,
+                0x8e, 0x9a, 0xa6, 0xb2, 0xca, 0xe2, 0x116, 0x12a, 0x146, 0x152,
+                0x18a, 0x1a2, 0x20e, 0x21a, 0x226, 0x232, 0x24a, 0x262, 0x286, 0x292,
+                0x2c2, 0x30a, 0x322, 0x382, 0x416, 0x42a, 0x446, 0x452, 0x48a, 0x4a2,
+                0x506, 0x512, 0x542, 0x60a, 0x622, 0x682, 0x826, 0x832, 0x84a, 0x862,
+                0x886, 0x892, 0x8c2, 0x90a, 0x922, 0xa12, 0xa42, 0xc22, 0x108a, 0x10a2,
+                0x1112, 0x1222};
+            static constexpr uint16_t hub[] = {0x57ff, 0x5dff, 0x5f7f, 0x5fdf, 0x5ff7, 0x777f};
+            int orbit = (j % period(c)) / 8;
+            b = family == 0 ? hub[orbit] : family == 1 ? tri[orbit] : four[orbit];
+            if (family != 2 && !__builtin_parity(b & 0xaaaau))
+                b = (b << 1 | b >> 15) & 65535;
+            shift = 2 * (j % 8) + (p & 1);
+        } else
+#endif
+        if (extended())
             b = extra[family][j / 16 % 8];
-        } else {
-            copy = j / 96;
+        else
             b = support[family == 1 && !lag ? 3 : family][j / 16 % 6];
-        }
-        return ((b << (j % 16)) | (b >> (16 - j % 16))) & 65535;
+        return ((b << shift) | (b >> (16 - shift))) & 65535;
     }
     int turn(int c, int r, int copy, int at) const {
+        if (peg)
+            return edges_at(c)[at] % z;
         int w = width(r);
         // The first shift identifies the lane. The next two identify
         // the copy by a permutation on pairs of base-z digits. Rotate
         // the nonzero first digits, then translate the second by a
         // function of the first. Vary the other hub edges freely.
-        int base = at < 3 ? c - copy * (extended() ? 128 : 96) : c;
+        int base = at < 3 ? c - copy * period(c) : c;
         uint32_t h = mix((base * 16 + r) ^ 0x9e3779b9u);
         int shift = int((Word(h) * w) >> 32);
         if (copy && (at == 1 || at == 2)) {
@@ -267,6 +351,12 @@ struct Matrix {
         return shift ? w - shift : 0;
     }
     template <class F> void block(int c, F f) const {
+        if (peg) {
+            const Byte *e = edges_at(c);
+            for (int j = 0; j < degree(c * z); ++j)
+                f(e[j] / z, e[j] % z);
+            return;
+        }
         int copy, at = 0;
         uint32_t mask = layers(c, copy);
         while (mask) {
@@ -297,7 +387,7 @@ struct Matrix {
     // A data column has one entry per selected layer. Its first layer
     // determines the lane, even when that layer has an extra row.
     int locate(const Word *s, int weight) const {
-        if (weight != 1 && weight != 2 && weight != 3 && weight != 4 && weight != 13)
+        if (weight != 1 && weight != 2 && weight != 3 && weight != 4 && weight != hub_degree)
             return -1;
         auto same = [&](int i) {
             bool ok = true;
@@ -312,7 +402,7 @@ struct Matrix {
                 int t = time(a);
                 first = std::min(first, a);
                 earliest = std::min(earliest, t);
-                auto b = 1u << (t % 16);
+                auto b = 1u << (t % L);
                 if (mask & b)
                     return -1;
                 mask |= b;
@@ -327,8 +417,12 @@ struct Matrix {
         if (weight < 3)
             return -1;
         int r = first_set32(mask), w = width(r);
-        int begin = weight == 13 ? 0 : weight == 3 ? hubs : hubs + triples;
-        int end = weight == 13 ? hubs : weight == 3 ? hubs + triples : blocks;
+        int begin = weight == hub_degree ? 0 : weight == 3 ? hubs : hubs + triples;
+        int end = weight == hub_degree ? hubs : weight == 3 ? hubs + triples : blocks;
+        if (peg && weight != hub_degree) {
+            begin = weight == 3 ? blocks - triples : hubs;
+            end = weight == 3 ? blocks : blocks - triples;
+        }
         for (int c = begin; c < end; ++c) {
             int copy;
             if (layers(c, copy) != mask)

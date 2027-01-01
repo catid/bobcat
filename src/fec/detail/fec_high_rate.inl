@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 namespace high {
 using Soft = int16_t;
@@ -22,7 +22,30 @@ struct Arena {
 // spend a lone verification call on a partially decoded set of checks.
 struct Receiver {
     int n, k, p;
-    const Channel &y;
+    // Direct SIMD loads are valid only for native Q4. Other scales
+    // use the same signed conversion for BP, search and scoring. No
+    // materialized n-byte copy is needed in the low-memory decoder.
+    struct Samples {
+        const Channel &source;
+        const Llr *soft;
+        int repeat;
+        explicit Samples(const Channel &y)
+#ifdef BOBCAT_FEC_WIRE_V2_HPP
+            : source(y), soft(y.llr_frac_bits == 4 ? y.soft : nullptr), repeat(y.repeat) {}
+        int operator[](int i) const { return source.to_q4(source[i]); }
+#else
+            : source(y), soft(y.soft), repeat(y.repeat) {}
+        int operator[](int i) const { return source[i]; }
+#endif
+        void pack(int start, int length, Byte *dst) const {
+            if (soft || source.hard)
+                return source.pack(start, length, dst);
+            memset(dst, 0, bytes(length));
+            for (int i = 0; i < length; ++i)
+                if ((*this)[start + i] < 0)
+                    flip(dst, i);
+        }
+    } y;
     Gate &gate;
     bool single;
     Byte *word, *list;
@@ -227,7 +250,7 @@ inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
 #endif
         // Accumulate rotations before folding the wrap. Read each data
         // block once, including the shortened last block.
-        Word row[16]{};
+        Word row[Matrix::max_layers]{};
         for (int c = 0; c < g.blocks; ++c) {
             int i = c * g.z, len = std::min(g.z, g.k - i);
             // The full hard word includes at least 64 parity bits,
@@ -238,7 +261,7 @@ inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
             g.block(c, [&](int r, int turn) { row[r] ^= v << turn; });
         }
         memset(s, 0, words(g.p) * sizeof(Word));
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r), i = g.start(r), shift = i & 63;
             Word v = (row[r] ^ (row[r] >> w)) & (bit(w) - 1);
             s[i / 64] |= v << shift;
@@ -321,6 +344,7 @@ static __attribute__((noinline)) Bits collect(Receiver &f, const BCH &code) {
 // that of any two changes. At tiny redundancy multiple columns can match.
 static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
     Word s[64];
+    int hub_degree = 0;
     if (algebraic(f.n, f.k)) {
         BCH code(f.n, f.k);
         Bits b = f.all ? collect(f, code)
@@ -333,8 +357,11 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             f.check = b;
         s[0] = b.lo;
         s[1] = b.hi;
-    } else
-        syndrome(Matrix(f.n, f.k), f.word, s);
+    } else {
+        const Matrix g(f.n, f.k);
+        hub_degree = g.hub_degree;
+        syndrome(g, f.word, s);
+    }
     int weight = 0;
     for (int j = 0; j < words(f.p); ++j)
         weight += __builtin_popcountll(s[j]);
@@ -346,7 +373,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
                 return false;
     }
     if (weight) {
-        if (!algebraic(f.n, f.k) && weight != 1 && weight != 2 && weight != 3 && weight != 4 && weight != 13)
+        if (hub_degree && weight > 4 && weight != hub_degree)
             return false;
         auto minimum_pair = [&]() {
             int a = 256, b = 256;
@@ -455,21 +482,19 @@ struct Arc {
     Id base, turn;
 };
 
-// A layer sees at most d arcs from every 16 rotations of a
-// degree-d family. Across all compact layouts there are at most
-// 77 such groups and 394 arcs, including the staircase.
+// Packed checks the actual row counts before building any schedule.
 static constexpr int layer_limit = 394;
 
 inline int packed_turn(const Matrix &g, int c, int r) {
     int copy;
     uint32_t rows = g.layers(c, copy);
-    int at = copy ? __builtin_popcount(rows & ((1u << r) - 1u)) : 0;
+    int at = (copy || g.peg) ? __builtin_popcount(rows & ((1u << r) - 1u)) : 0;
     return g.turn(c, r, copy, at);
 }
 
 struct Beliefs {
     const Matrix &g;
-    int first[17]{};
+    int first[Matrix::max_layers + 1]{};
     Arc *arc;
     Soft *x, *sum, *sign;
     Llr *msg;
@@ -486,7 +511,7 @@ struct Beliefs {
         if (g.width(0) > 16)
             return;
         int count = 0;
-        for (int r = 0; r < 16; ++r)
+        for (int r = 0; r < g.L; ++r)
             count = std::max(count, first[r + 1] - first[r]);
         // This buffer expires before the next search. It cannot
         // affect the choice of a basis or the number of trials.
@@ -518,7 +543,7 @@ struct Beliefs {
     // One byte encodes the number of absent columns and the rotation.
     // A skip marker covers a whole run of floor(255 / width) columns.
     Byte *schedule = nullptr;
-    int at[17]{};
+    int at[Matrix::max_layers + 1]{};
 
     bool compressed(Arena m) {
         const int w = g.width(0);
@@ -531,14 +556,14 @@ struct Beliefs {
         sign = sum + 2 * w;
         // Every marker accounts for at least floor(255 / w) of
         // the unoccupied row and block pairs.
-        int size = g.data_links() + (16 * g.blocks - g.data_links()) / (255 / w);
+        int size = g.data_links() + (g.L * g.blocks - g.data_links()) / (255 / w);
         schedule = m.take<Byte>(size);
         return schedule && m.data <= reinterpret_cast<Byte *>(x);
     }
 
     void compress() {
         int u = 0;
-        for (int r = 0; r < 16; r++) {
+        for (int r = 0; r < g.L; r++) {
             at[r] = u;
             int prev = 0, w = g.width(r), skip = 255 / w;
             for (int c = 0; c < g.blocks; c++) {
@@ -554,8 +579,8 @@ struct Beliefs {
                 }
             }
         }
-        at[16] = u;
-        assert(u <= g.data_links() + (16 * g.blocks - g.data_links()) / (255 / g.width(0)));
+        at[g.L] = u;
+        assert(u <= g.data_links() + (g.L * g.blocks - g.data_links()) / (255 / g.width(0)));
     }
 
     template <int W = 0> __attribute__((always_inline)) void layer(int r) {
@@ -574,9 +599,9 @@ struct Beliefs {
         }
         assert(count + 2 + g.lag <= layer_limit);
         arc[count++] = {Id(g.k + g.start(r)), 0};
-        arc[count++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+        arc[count++] = {Id(g.k + g.start((r + g.L - 1) % g.L)), Id(!r)};
         if (g.lag)
-            arc[count++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+            arc[count++] = {Id(g.k + g.start((r + g.L - 7) % g.L)), Id(r < 7)};
         first[r] = 0;
         first[r + 1] = count;
     }
@@ -591,20 +616,20 @@ struct Beliefs {
         if (!arc || !x || !msg || !sum)
             return false;
         sign = sum + 2 * g.width(0);
-        int cursor[16];
+        int cursor[Matrix::max_layers];
         for (int c = 0; c < g.blocks; ++c)
             g.block(c, [&](int r, int) { ++first[r + 1]; });
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             cursor[r] = first[r];
             first[r + 1] += first[r] + 2 + g.lag;
         }
         for (int c = 0; c < g.blocks; ++c)
             g.block(c, [&](int r, int turn) { arc[cursor[r]++] = {Id(c * g.z), Id(turn)}; });
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             arc[cursor[r]++] = {Id(g.k + g.start(r)), 0};
-            arc[cursor[r]++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+            arc[cursor[r]++] = {Id(g.k + g.start((r + g.L - 1) % g.L)), Id(!r)};
             if (g.lag)
-                arc[cursor[r]++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+                arc[cursor[r]++] = {Id(g.k + g.start((r + g.L - 7) % g.L)), Id(r < 7)};
             assert(cursor[r] == first[r + 1]);
         }
         return true;
@@ -1333,7 +1358,7 @@ struct Beliefs {
         auto m = b.msg;
         auto *const post = b.x;
         const auto *const arcs = b.arc;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < b.g.L; ++r) {
             if constexpr (narrow)
                 b.layer<W>(r);
             int w = b.g.width(r);
@@ -1436,7 +1461,7 @@ struct Beliefs {
                         _mm512_load_si512(b.row + W * (i - b.first[r])) : gather<W>(post, a);
                     auto sel = select(a, true);
                     __m512i h;
-                    if constexpr (partial && W == 16 && (damp == 1 || damp == 2)) {
+                    if constexpr ((!partial || W == 16) && (damp == 1 || damp == 2)) {
                         if (!_mm512_mask_cmplt_epi16_mask(used, _mm512_abs_epi16(q), _mm512_set1_epi16(61))) {
                             h = _mm512_permutexvar_epi16(sel, common);
                             h = _mm512_mask_sub_epi16(h, _mm512_movepi16_mask(q), _mm512_setzero_si512(), h);
@@ -1491,7 +1516,7 @@ struct Beliefs {
         auto high = vld1q_u8(table.high);
 #endif
         auto *m = b.msg;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < b.g.L; ++r) {
             int first = b.first[r], last = b.first[r + 1];
             int end = std::min(last - 3 - int(b.g.lag), first + b.cached);
             int start = first;
@@ -1645,9 +1670,9 @@ struct Beliefs {
 #endif
     template <int damp, bool narrow = false> static __attribute__((noinline)) void sweep(Beliefs &b) {
 #ifdef WIDE
-        if (b.g.z == 8 && !(b.g.p % 16))
+        if (b.g.z == 8 && !(b.g.p % b.g.L))
             return short_rows<8, damp, narrow>(b);
-        if (b.g.z == 16 && !(b.g.p % 16))
+        if (b.g.z == 16 && !(b.g.p % b.g.L))
             return short_rows<16, damp, narrow>(b);
         if constexpr (!narrow) {
             if (b.g.width(0) <= 8)
@@ -1659,18 +1684,18 @@ struct Beliefs {
             return short_rows<0, damp, narrow>(b);
 #elif BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
         if constexpr (!narrow) {
-            if (b.cached >= 8 && !(b.g.p % 16)) {
+            if (b.cached >= 8 && !(b.g.p % b.g.L)) {
                 if (b.g.z == 12)
                     return cached_rows<12, damp>(b);
-#if BOBCAT_FEC_TU_ISA == 2
                 if (b.g.z == 8)
                     return cached_rows<8, damp>(b);
-#endif
+                if (b.g.z == 16)
+                    return cached_rows<16, damp>(b);
             }
         }
 #endif
         auto *m = b.msg;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < b.g.L; ++r) {
             if constexpr (narrow)
                 b.layer(r);
             int w = b.g.width(r);
@@ -1688,7 +1713,7 @@ struct Beliefs {
     bool valid() const {
 #ifdef WIDE
         if (g.width(0) <= 32) {
-            for (int r = 0; r < 16; ++r) {
+            for (int r = 0; r < g.L; ++r) {
                 int w = g.width(r);
                 Word row_sign = 0;
                 for (int e = first[r]; e < first[r + 1]; ++e) {
@@ -1703,7 +1728,7 @@ struct Beliefs {
             return true;
         }
 #endif
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r);
             memset(sign, 0, 2 * w * sizeof(Soft));
             for (int e = first[r]; e < first[r + 1]; ++e) {
@@ -1806,9 +1831,9 @@ template <int D> struct Reencode {
         Word hard[max_n / 64]{};
         Byte *rows = nullptr;
         Arena spare{};
-        int hubs = 0;
+        int hubs = 0, extra = 0;
 
-        Byte *column(int i) const { return rows + 4 * i + 9 * std::min(hubs, i); }
+        Byte *column(int i) const { return rows + 4 * i + extra * std::min(hubs, i); }
 
         void prepare(Arena &mem, const Matrix &g, bool dense) {
             // Leave room for the full basis buffers, byte table, hits
@@ -1820,13 +1845,14 @@ template <int D> struct Reencode {
             if (mem.left >= reserve + int(sizeof(Vec)) * g.p)
                 inverse = mem.take<Vec>(g.p);
 #endif
-            if (!dense && !rows && mem.left >= reserve + 4 * g.k + 9 * g.hubs * g.z)
+            if (!dense && !rows && mem.left >= reserve + 4 * g.k + (g.hub_degree - 4) * g.hubs * g.z)
                 cache_rows(mem, g);
         }
 
         void cache_rows(Arena &mem, const Matrix &g) {
             hubs = g.hubs * g.z;
-            rows = mem.take<Byte>(4 * g.k + 9 * hubs);
+            extra = g.hub_degree - 4;
+            rows = mem.take<Byte>(4 * g.k + extra * hubs);
             assert(rows);
             data_columns(g, [&](int i, int j, int r) { column(i)[j] = Byte(r); });
         }
@@ -1878,7 +1904,7 @@ template <int D> struct Reencode {
         if constexpr (D == 4) {
             // Keep the dense reservation so the inverse, window and key
             // width are unchanged. A pass-local cache needs only the
-            // row indices of each data column (at most 13 bytes). Lend
+            // row indices of each data column (one byte per row). Lend
             // the unused tail to Grouped after projection.
             if (last) {
                 last->spare = {reinterpret_cast<Byte *>(v), int(sizeof(Vec)) * n};
@@ -2679,7 +2705,7 @@ template <int D> struct Reencode {
     // With the channel ordering the base payload is fixed. A
     // sorted set of changes stores an exact list entry in a few bytes.
     __attribute__((noinline)) void sparse(const Vec &b, int i, int j, int u, int v, int w, int value) {
-        Id set[133];
+        Id set[140];
         int len = 0;
         auto add = [&](int r) {
             if (r >= f.k)
@@ -3777,15 +3803,19 @@ template <int D> struct Reencode {
     }
 };
 
+#if BOBCAT_MAX_BLOCK > 16384
 #include "fec_high_rate_gmd.inl"
+#endif
 
 static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
-    const bool algebra = f.n > 16384 && f.p > 64 && !low && f.y.soft && !f.gate.opts.known_mask;
+#if BOBCAT_MAX_BLOCK > 16384
+    const bool algebra = f.n > 16384 && f.p > 64 && !low && !f.y.source.hard && !f.gate.opts.known_mask;
     // Before the first save the list and free arena are contiguous.
     // The field tables expire before any candidate is stored.
     if (algebra && !f.single && !f.used &&
         Algebraic::run(f, {f.list, int(mem.data - f.list) + mem.left}))
         return;
+#endif
     int effort = int(f.gate.opts.effort), allowance = f.allowance();
     int span = f.p <= 24 ? 112 : f.p <= 48 ? 196 : 328;
     // At most 38p + 40w + 400 bytes during elimination, including
@@ -3824,11 +3854,13 @@ static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
                                             trial ? budget : 0, std::min(800, w * 2));
             if (f.single && (optimal || f.best <= allowance - 28) && f.emit(1))
                 return;
+#if BOBCAT_MAX_BLOCK > 16384
             // With a single offer, keep the first channel-order result
             // and pay for algebraic trials only if it remains uncertain.
             if (algebra && f.single && !trial &&
                 (Algebraic::run(f, mem) || (f.best <= allowance - 28 && f.emit(1))))
                 return;
+#endif
             if (!f.single && f.best < shown) {
                 shown = f.best;
                 if (f.emit(1))
@@ -3911,7 +3943,8 @@ static __attribute__((noinline)) void refine(Receiver &f, Arena mem, Beliefs &b,
     int margin = f.allowance();
     if (!acc || (f.single && !f.best))
         return;
-    if ((f.n <= 12288 || (f.p > 256 && f.n <= 18432)) && f.p <= 640 && margin >= 2 * f.p && scale == 32 &&
+    if ((f.n <= 12288 || (f.p > 256 && f.n <= 18432)) && f.p <= 640 &&
+        (margin >= 2 * f.p || (f.n <= 1024 && !f.single)) && scale == 32 &&
         Batch::run(b, f, mem, acc, margin))
         return;
     int budget = f.n <= 8192 ? 10 : f.n <= 16384 ? 6 : 2;
@@ -4110,7 +4143,7 @@ static __attribute__((noinline)) void scheduled(const Beliefs &b, const Byte *wo
     const Matrix &g = b.g;
     assert(g.p >= 64 && g.p <= 512);
     memset(s, 0, words(g.p) * sizeof(Word));
-    for (int r = 0; r < 16; ++r) {
+    for (int r = 0; r < g.L; ++r) {
         Word row = 0;
         int end = b.first[r + 1] - 2 - int(g.lag);
         for (int e = b.first[r]; e < end; ++e) {
@@ -4198,12 +4231,12 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g,
         if (count < limit)
             ++count;
     };
-    if (!fast_hits && g.z <= 31) {
+    if (!fast_hits && g.z <= 31 && g.hub_degree < 16) {
         // Rotate the residual once per block edge. The lanes of each
         // block occupy consecutive checks within a layer. Only positions
         // touching a failed check can enter the existing ranking.
-        uint32_t layer[16];
-        for (int r = 0; r < 16; ++r) {
+        uint32_t layer[Matrix::max_layers];
+        for (int r = 0; r < g.L; ++r) {
             int at = g.start(r), shift = at % 64, w = g.width(r);
             Word v = s[at / 64] >> shift;
             if (shift + w > 64)
@@ -4244,7 +4277,7 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g,
     }
     // Every immediate neighbor can be pinned while a displaced
     // triple remains eligible on the next row.
-    bool triples = weight == 1 && f.n > 8192 && !g.lag && g.triples <= 544;
+    bool triples = weight == 1 && f.n > 8192 && !g.peg && !g.expanded && !g.lag && g.triples <= 544;
     if (!count && !triples)
         return {};
     int base = f.measure();
@@ -4403,7 +4436,10 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
     b.cache_row(mem);
 #endif
     b.reset(f);
-    constexpr int steps[] = {6, 14, 24, 32};
+    // Reencode<2/4> shares a 32-sweep prefix between the two search
+    // schedules. Wider parities retain the cheaper 24-sweep BALANCED tier.
+    const bool shared = f.p <= 256;
+    const int steps[] = {6, 14, shared ? 32 : 24, 32};
     int done = 0;
     for (int stage = 0; stage <= int(f.gate.opts.effort); ++stage) {
         f.gate.stage = static_cast<bobcat_effort_t>(stage);
@@ -4418,24 +4454,29 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
                     return;
             }
         }
+        // Finish the shared BP prefix only once. In particular, do
+        // not spend an extra verification call before DEEP repair.
+        if (shared && stage == 2 && f.gate.opts.effort == BOBCAT_EFFORT_DEEP)
+            continue;
         if (!f.single || stage == int(f.gate.opts.effort)) {
             b.pack(f);
-            if (stage == 3 && alternative(f, b.g, &b))
+            if ((stage == 3 || (shared && stage == 2)) && alternative(f, b.g, &b))
                 return;
             complete(f, &b);
             if (!f.single && f.emit(1))
                 return;
         }
     }
-    if (f.gate.opts.effort == BOBCAT_EFFORT_DEEP)
+    if (f.gate.opts.effort == BOBCAT_EFFORT_DEEP || (shared && f.gate.opts.effort == BOBCAT_EFFORT_BALANCED))
         refine(f, mem, b, acc, done);
     if (!f.gate.accepted)
         f.emit(64);
+#if BOBCAT_MAX_BLOCK > 16384
     // Long graphs have only one list slot while BP is live. After
     // every original proposal failed, recycle its workspace for one
     // posterior basis and a short list. Keep the gate history intact.
     if (f.n > 16384 && f.p >= 128 && f.p <= 256 && !f.single && !f.gate.accepted &&
-        f.gate.opts.effort == BOBCAT_EFFORT_DEEP && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask &&
+        f.gate.opts.effort == BOBCAT_EFFORT_DEEP && !f.y.source.hard && !f.y.repeat && !f.gate.opts.known_mask &&
         f.gate.diag.verify_calls < std::min(f.gate.cap, f.gate.ceiling) && free.left > 350000) {
         f.slots = 8;
         f.used = f.worst = 0;
@@ -4452,6 +4493,7 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
         Reencode<4>::run(f, free, &b.g, {nullptr, posterior}, 1, 0, 360, 154, 4000, 435);
         f.emit(64);
     }
+#endif
 }
 
 // Flooding offset min-sum for frames too large for the layered state.
@@ -4503,8 +4545,8 @@ struct Compact {
             assert(buf);
             bank[a].pair = reinterpret_cast<Id *>(buf);
             bank[a].tag = buf + 2 * g.p;
-            bank[a].high = g.blocks + 16 > 1024 ? mem.take<Byte>(g.p) : nullptr;
-            assert(bank[a].high || g.blocks + 16 <= 1024);
+            bank[a].high = g.blocks + g.L > 1024 ? mem.take<Byte>(g.p) : nullptr;
+            assert(bank[a].high || g.blocks + g.L <= 1024);
         }
         signs = mem.take<Byte>(bytes(g.edges()));
         sum = signs ? mem.take<Soft>(g.p) : nullptr;
@@ -4811,9 +4853,9 @@ struct Compact {
             if (c.signs)
                 memset(c.signs, 0, bytes(g.edges()));
         }
-        int rows[13], end[13], base[13];
+        int rows[Matrix::max_layers], end[Matrix::max_layers], base[Matrix::max_layers];
         auto update = [&](int i, int id, int len) {
-            int q[13], x = f.input(i) + (i == pos ? force : 0);
+            int q[Matrix::max_layers], x = f.input(i) + (i == pos ? force : 0);
             if (round) {
                 // When per-edge signs do not fit, approximate the other
                 // signs by the last decision. The minimum is always exact.
@@ -4877,7 +4919,7 @@ struct Compact {
                 rows[1] = g.index(t + 1);
             if (g.lag && t + 7 < g.p)
                 rows[2] = g.index(t + 7);
-            update(g.k + rows[0], g.blocks + t % 16, 1 + (t + 1 < g.p) + (g.lag && t + 7 < g.p));
+            update(g.k + rows[0], g.blocks + t % g.L, 1 + (t + 1 < g.p) + (g.lag && t + 7 < g.p));
         }
         assert(edge == g.edges());
         // When there is room, exclude the minimum exactly and use the
@@ -5054,7 +5096,6 @@ struct Packed {
     Byte *edges;
     Beliefs exact;
     bool precise;
-    Id support[77];
     static constexpr Llr value[16] = {0, 2, 4, 8, 12, 20, 32, 56, 0, -2, -4, -8, -12, -20, -32, -56};
 #ifdef WIDE
     using Level = Soft;
@@ -5072,19 +5113,6 @@ struct Packed {
             large = mem.take<Soft>(split);
             small = mem.take<Llr>(f.n - split);
             edges = mem.take<Byte>((g.edges() + 1) / 2 + 16);
-            // Store reflected support to enumerate the blocks in each row.
-            int count = 0, base = 0;
-            for (int end : {g.hubs, g.hubs + g.triples, g.blocks}) {
-                for (int c = base; c < end; c += 16) {
-                    int copy;
-                    uint32_t m = g.layers(c, copy), row = 0;
-                    for (; m; m &= m - 1)
-                        row |= 1u << ((16 - first_set32(m)) & 15);
-                    assert(count < 77);
-                    support[count++] = Id(row);
-                }
-                base = end;
-            }
         }
     }
     void reset() {
@@ -5278,24 +5306,20 @@ struct Packed {
             exact.arc = nullptr;
             return exact.first[r + 1];
         }
-        int count = 0, j = 0, base = 0;
-        for (int end : {g.hubs, g.hubs + g.triples, g.blocks}) {
-            for (int start = base; start < end; start += 16) {
-                uint32_t m = support[j++];
-                m = ((m << r) | (m >> (16 - r))) & ((1u << std::min(16, end - start)) - 1u);
-                for (; m; m &= m - 1) {
-                    int c = start + first_set32(m);
-                    assert(count < layer_limit);
-                    arc[count++] = {Id(c * g.z), Id(packed_turn(g, c, r))};
-                }
+        int count = 0;
+        for (int c = 0; c < g.blocks; ++c) {
+            int copy;
+            auto mask = g.layers(c, copy);
+            if (mask & (1u << r)) {
+                int rank = __builtin_popcount(mask & ((1u << r) - 1));
+                arc[count++] = {Id(c * g.z), Id(g.turn(c, r, copy, rank))};
             }
-            base = end;
         }
         assert(count + 2 + g.lag <= layer_limit);
         arc[count++] = {Id(g.k + g.start(r)), 0};
-        arc[count++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+        arc[count++] = {Id(g.k + g.start((r + g.L - 1) % g.L)), Id(!r)};
         if (g.lag)
-            arc[count++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+            arc[count++] = {Id(g.k + g.start((r + g.L - 7) % g.L)), Id(r < 7)};
         return count;
     }
 
@@ -5309,7 +5333,7 @@ struct Packed {
         }
         const Matrix &g = b.g;
         int edge = 0;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r), count = b.arcs(arc, r);
             // Each row starts on a byte, with at most one unused nibble.
             edge = (edge + 1) & ~1;
@@ -5321,7 +5345,7 @@ struct Packed {
             }
             edge = b.pass<true, damp>(edge, arc, count, w, sum, sign);
         }
-        assert(g.edges() <= edge && edge < g.edges() + 16);
+        assert(g.edges() <= edge && edge < g.edges() + g.L);
     }
     bool valid() const {
         if (precise)
@@ -5347,7 +5371,7 @@ struct Packed {
         for (int i = 0; i < f.n; ++i)
             total += 8 * std::abs(f.input(i)) + (g.degree(i) - 1) * Batch::normal(posterior(i));
         Arc arc[layer_limit];
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r), count = arcs(arc, r);
             if (!precise)
                 edge = (edge + 1) & ~1;
@@ -5411,7 +5435,7 @@ struct Packed {
                 total += Batch::logpart[std::min(h, 63)] + ((sign[j] ^ sign[j + w]) < 0 ? 16 * h : 0);
             }
         }
-        assert(g.edges() <= edge && edge < g.edges() + 16);
+        assert(g.edges() <= edge && edge < g.edges() + g.L);
 
         return total;
     }
@@ -5546,6 +5570,13 @@ struct Packed {
     }
 
     static __attribute__((noinline)) bool run(Receiver &f, Arena mem, const Matrix &g) {
+        int counts[Matrix::max_layers]{};
+        for (int c = 0; c < g.blocks; ++c) {
+            int copy;
+            for (auto m = g.layers(c, copy); m; m &= m - 1)
+                if (++counts[first_set32(m)] + 2 + g.lag > layer_limit)
+                    return false;
+        }
         // This scoped buffer stores one candidate and both queue arrays.
         alignas(8) Byte storage[4096];
         Arena local{storage, sizeof storage};
@@ -5559,7 +5590,7 @@ struct Packed {
         Packed b(f, g, mem);
         if (!b.precise && (!b.large || !b.small || !b.edges))
             return false;
-        int budget = (f.n <= 6144 && g.p > 64) ? 28 : (borrow ? 48 : 64);
+        int budget = f.n <= 6144 ? 28 : (borrow ? 48 : 64);
         Byte *best = local.take<Byte>(bytes(f.k));
         auto word = borrow ? local.take<Byte>(bytes(f.n)) : f.word;
         Decisions queue;
@@ -5603,7 +5634,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     // A systematic payload can pass independently of parity errors.
     // Preserve the short clean path when verification can try again.
     if (!greedy && gate.opts.verify_cb && gate.cap > 1) {
-        y.pack(0, k, data);
+        Receiver::Samples(y).pack(0, k, data);
         if (gate.opts.known_mask)
             for (int i = 0; i < k; ++i)
                 if (get(gate.opts.known_mask, i) && get(gate.opts.known_bits, i) != get(data, i))
@@ -5617,7 +5648,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     // buckets fit independently in the remaining 172 KiB.
     int hi_bytes = n - k > 64 ? int(Receiver::Columns::capacity * sizeof(Word)) : 0;
     if (!low && !greedy && n >= 6144 && n <= 16384 && f.p >= 49 && algebraic(n, k) &&
-        y.soft && !gate.opts.known_mask &&
+        f.y.soft && !gate.opts.known_mask &&
         mem.left - f.slots * bytes(k) >= n * (f.p > 96 ? 16 : 12) + 176160) {
         f.all = mem.take<Word>(n);
         f.upper = mem.take<uint32_t>(f.p > 96 ? 2 * n : n);
@@ -5628,7 +5659,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
         if (mem.left - f.slots * bytes(k) >= n * 4 + 176160)
             f.samples = mem.take<uint32_t>(n);
 #endif
-    } else if (!low && !greedy && algebraic(n, k) && n >= 1536 && y.soft && !gate.opts.known_mask &&
+    } else if (!low && !greedy && algebraic(n, k) && n >= 1536 && f.y.soft && !gate.opts.known_mask &&
         mem.left - f.slots * bytes(k) >= int(sizeof(Receiver::Columns)) + hi_bytes + 176128) {
         f.columns = mem.take<Receiver::Columns>(1);
         f.columns->hi = hi_bytes ? mem.take<Word>(Receiver::Columns::capacity) : nullptr;
@@ -5636,7 +5667,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     }
     Arena compact_mem = mem;
     if (greedy)
-        y.pack(0, n, f.word);
+        f.y.pack(0, n, f.word);
     else {
         f.list = mem.take<Byte>(f.slots * bytes(k));
         assert(f.list);

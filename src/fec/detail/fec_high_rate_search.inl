@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 
 // A heap item denotes a set of absolute variable assignments. Both
@@ -61,6 +61,15 @@ struct Paths {
     }
 };
 
+// 4A by default. Set to 1 for the 4B schedule. Short verified
+// blocks retain their second pass in DEEP under either policy.
+#ifndef BOBCAT_HIGH_PRUNE_DEEP
+#define BOBCAT_HIGH_PRUNE_DEEP 0
+#endif
+static inline bool pruned(const Receiver &f) {
+    return f.gate.opts.effort == BOBCAT_EFFORT_BALANCED || (BOBCAT_HIGH_PRUNE_DEEP && f.n > 1024);
+}
+
 // Each row here is a single parity check. A lane is a conditioned BP
 // evaluation. All lanes restart from the same unconditioned state.
 struct Batch {
@@ -70,7 +79,7 @@ struct Batch {
     const Beliefs &b;
     int margin, estimate, pass;
     int active = 0, edges = 0, lanes = 32, batches, keep;
-    bool wide, small;
+    bool wide, small, tight;
     Id *pos, *index;
     int *begin;
     Soft *x, *sum, *sign, *row_q, *row_phi;
@@ -90,6 +99,12 @@ struct Batch {
         : g(b.g), f(f), b(b), margin(margin), estimate(estimate), pass(pass), prior(prior) {
         wide = g.blocks >= 352;
         small = f.n <= 6144;
+        tight = pruned(f) && f.n > 3072 && f.n <= 8192 && f.p <= 256;
+        if (tight) {
+            batches = small ? 3 : 4;
+            keep = 2;
+            return;
+        }
         if (f.p > 256) {
             batches = f.n <= 8192 ? (pass == 1 ? 7 : 11) : 4;
             keep = 0;
@@ -193,7 +208,7 @@ struct Batch {
         auto seq = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         auto one = _mm512_set1_epi32(1), zero = _mm512_setzero_si512();
         int t = 0, live = 0;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r), start = g.start(r);
             auto width = _mm512_set1_epi32(w);
             auto counts = zero, mag = zero, signs = zero;
@@ -275,11 +290,13 @@ struct Batch {
             lanes = width;
             active = edges = 0;
             int cap = pass == 1 ? (small ? 86 : 80) : pass == 3 ? 90 : 92;
+            if (tight)
+                cap = small ? 74 : 70;
             for (int u = 0; u <= cap; ++u) {
                 active += vars[u];
                 edges += links[u];
             }
-            int lower = width == 32 ? (small ? 78 : 63) : 62;
+            int lower = width == 32 ? (small ? (tight ? 62 : 78) : 63) : 62;
             for (; cap >= lower; --cap) {
                 if (active >= 1 && reserve(mem, spare)) {
                     cut = cap;
@@ -318,7 +335,7 @@ struct Batch {
         // During filling, begin[r] is a cursor, one past the last
         // written edge. Shift the array back to starts afterwards.
         int t = 0;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r);
             for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
                 int len = b.length(e, r), lane = b.arc[e].turn;
@@ -351,7 +368,7 @@ struct Batch {
             // edges there in arc order so we can count rows without
             // regenerating the circulants for each selected variable.
             int live = 0, t = 0;
-            for (int r = 0; r < 16; ++r) {
+            for (int r = 0; r < g.L; ++r) {
                 int w = g.width(r), base = g.start(r);
                 for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
                     int len = b.length(e, r), lane = b.arc[e].turn;
@@ -1043,7 +1060,7 @@ struct Batch {
         for (int i = 0; i < f.n; ++i)
             total += 8 * std::abs(f.input(i)) + (g.degree(i) - 1) * normal(b.x[i]);
         int edge = 0;
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < g.L; ++r) {
             int w = g.width(r);
             memset(b.sum, 0, w * sizeof(Soft));
             memset(b.sign, 0, w * sizeof(Soft));
@@ -1198,6 +1215,14 @@ struct Batch {
 #endif
     }
 
+    void update_worst() {
+        if (retained == keep) {
+            worst = 0;
+            for (int t = 1; t < keep; ++t)
+                if (rank[t].score >= rank[worst].score)
+                    worst = t;
+        }
+    }
     void snapshot(int j, int score, int id) {
         if (!keep || (retained == keep && score >= rank[worst].score))
             return;
@@ -1213,8 +1238,11 @@ struct Batch {
             }
             for (int r = 0; r < retained; ++r) {
                 if (!memcmp(pool + rank[r].slot * active, cand, active)) {
-                    if (score < rank[r].score)
+                    if (score < rank[r].score) {
                         rank[r].score = score;
+                        if (r == worst)
+                            update_worst();
+                    }
                     return;
                 }
             }
@@ -1222,12 +1250,7 @@ struct Batch {
         int i = retained < keep ? retained++ : worst;
         Llr *v = pool + i * active;
         rank[i] = {score, i};
-        if (retained == keep) {
-            worst = 0;
-            for (int t = 1; t < keep; ++t)
-                if (rank[t].score >= rank[worst].score)
-                    worst = t;
-        }
+        update_worst();
         if (active <= 512) {
             memcpy(v, cand, active);
             return;
@@ -1341,8 +1364,13 @@ struct Batch {
                 int width = !a.small ? 440 : a.wide ? 742 : 634;
                 int span = !a.small ? 540 : a.wide ? 841 : 714;
                 int limit = !a.small ? 7000 : a.wide ? 12600 : 11900;
-                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, a.small ? 90 : 84, limit, span, cache, 1,
-                                 last);
+                if (a.tight && a.small) {
+                    width = 540;
+                    span = 640;
+                    limit = 9000;
+                }
+                const int pairs = a.small && !a.tight ? 90 : 84;
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, pairs, limit, span, cache, 1, last);
             } else if (a.pass == 2) {
                 int width = !a.small ? 540 : 670;
                 int span = !a.small ? 700 : 900;
@@ -1395,6 +1423,10 @@ struct Batch {
         int passes = f.p > 256 ? 2 : f.n > 8192 ? 1 : f.n <= 6144 ? 3 : 2;
         if (passes == 3 && f.single && b.g.blocks >= 352)
             ++passes;
+        if (pruned(f))
+            passes = 1;
+        else if (f.n <= 1024 && !f.single)
+            passes = std::min(passes, 2);
         for (int pass = 1; pass <= passes; ++pass) {
             if (f.single && !f.best)
                 break;
@@ -1420,7 +1452,7 @@ struct Batch {
                 unsigned used = f.gate.diag.verify_calls;
                 if (pass == 1 && f.gate.ceiling >= used + 32 && f.emit(7))
                     return true;
-                if (a.small && estimate >= margin + (a.wide ? 10 : -18))
+                if (f.n > 1024 && a.small && estimate >= margin + (a.wide ? 10 : -18))
                     break;
             } else {
                 int cut = a.wide ? (margin + estimate) / 2 + (a.small ? 20 : 27)

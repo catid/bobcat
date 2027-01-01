@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Ultra-Short (`n <= 32`), Short (`33 <= n <= 96`) & Tight-Parity OSD Verification
+ * Bobcat (BOBCAT_2.0) — Ultra-Short (`n <= 32`), Short (`33 <= n <= 96`) & Tight-Parity OSD Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -179,13 +179,21 @@ static void test_short32_all_528_shapes_and_exact_ml() {
             const uint8_t pmask_b[2] = {static_cast<uint8_t>(pmask & 0xFFu), static_cast<uint8_t>((pmask >> 8u) & 0xFFu)};
             const uint8_t pbits_b[2] = {static_cast<uint8_t>(pbits & 0xFFu), static_cast<uint8_t>((pbits >> 8u) & 0xFFu)};
 
-            // Small codebooks break ties in Gray traversal order over free bits.
+            // Exercise a nontrivial tie in the split transform.
             if (n == 4 && t == 0) {
                 memset(llr, 0, n);
                 llr[1] = -1;
             }
-            const uint32_t free_bits = k - static_cast<uint32_t>(__builtin_popcount(pmask));
-            const bool gray = n <= 8 && free_bits <= 4;
+            // Independent exhaustive oracle. Transform bins are visited in
+            // message order. SPC breaks ties by the flip-set mask ordered
+            // from weakest to strongest, then by wire index.
+            uint32_t rank[32]{};
+            if (n == k + 1) {
+                auto mag = [&](uint32_t j) { return llr[j] == -128 ? 127 : abs(int(llr[j])); };
+                for (uint32_t j = 0; j < n; ++j)
+                    for (uint32_t i = 0; i < n; ++i)
+                        rank[j] += mag(i) < mag(j) || (mag(i) == mag(j) && i < j);
+            }
             uint64_t top64[64];
             int n_top = 0;
             for (uint32_t u = 0u; u < n_words; ++u) {
@@ -201,13 +209,12 @@ static void test_short32_all_528_shapes_and_exact_ml() {
                     }
                 }
                 uint32_t tie = u;
-                if (gray) {
-                    uint32_t packed = 0;
-                    for (uint32_t j = k; j-- > 0;)
-                        if (!(pmask & (1u << j))) packed = (packed << 1) | ((u >> j) & 1u);
-                    tie = packed ^ (packed >> 1) ^ (packed >> 2) ^ (packed >> 3);
+                if (n == k + 1) {
+                    tie = 0;
+                    for (uint32_t j = 0; j < n; ++j)
+                        tie |= (((cw_u >> j) & 1u) ^ uint32_t(llr[j] < 0)) << rank[j];
                 }
-                const uint64_t key = (static_cast<uint64_t>(cost) << 32u) | (tie << 16u) | u;
+                const uint64_t key = (uint64_t(cost) << 40) | (uint64_t(tie) << 16) | u;
                 if (n_top == 64 && key >= top64[63]) continue;
                 int pos = (n_top < 64) ? n_top++ : 63;
                 while (pos > 0 && key < top64[pos - 1]) {

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Low-memory layered decoding. Store either edge nibbles for one residue
 // class, or two minima, an index and signs per check for the entire graph.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("no-tree-loop-distribute-patterns","no-tree-pre","no-tree-loop-im","no-move-loop-invariants","no-code-hoisting","no-schedule-insns","no-schedule-insns2","no-gcse")
+#endif
 namespace packed {
 using u8  = uint8_t;
 using u16 = uint16_t;
@@ -16,39 +20,39 @@ constexpr int MAX_DEG = max_degree, MAX_SPAN = 384, LOCAL_HARD = local_bytes;
 static constexpr int VL16 = 32;
 using V16 = __m512i;
 using M16 = __mmask32;
-static inline V16 v16_zero() { return _mm512_setzero_si512(); }
-static inline V16 v16_set1(i16 x) { return _mm512_set1_epi16(x); }
-static inline V16 v16_load(const i16 *p) { return _mm512_loadu_si512(p); }
-static inline void v16_store(i16 *p, V16 v) { _mm512_storeu_si512(p, v); }
-static inline V16 v16_add(V16 a, V16 b) { return _mm512_add_epi16(a, b); }
-static inline V16 v16_sub(V16 a, V16 b) { return _mm512_sub_epi16(a, b); }
-static inline V16 v16_min(V16 a, V16 b) { return _mm512_min_epi16(a, b); }
-static inline V16 v16_max(V16 a, V16 b) { return _mm512_max_epi16(a, b); }
-static inline V16 v16_abs(V16 a) { return _mm512_abs_epi16(a); }
-static inline V16 v16_srai(V16 a, int n) { return _mm512_srai_epi16(a, n); }
-static inline V16 v16_srli(V16 a, int n) { return _mm512_srli_epi16(a, n); }
-static inline V16 v16_slli(V16 a, int n) { return _mm512_slli_epi16(a, n); }
-static inline V16 v16_and(V16 a, V16 b) { return _mm512_and_si512(a, b); }
-static inline V16 v16_or(V16 a, V16 b) { return _mm512_or_si512(a, b); }
-static inline M16 v16_lt(V16 a, V16 b) { return _mm512_cmplt_epi16_mask(a, b); }
-static inline M16 v16_ge(V16 a, V16 b) { return _mm512_cmpge_epi16_mask(a, b); }
-static inline M16 v16_eq(V16 a, V16 b) { return _mm512_cmpeq_epi16_mask(a, b); }
-static inline M16 v16_neg_mask(V16 a) { return _mm512_cmplt_epi16_mask(a, _mm512_setzero_si512()); }
-static inline V16 v16_blend(M16 m, V16 if_true, V16 if_false) { return _mm512_mask_blend_epi16(m, if_false, if_true); }
-static inline V16 v16_neg_if(V16 mag, M16 neg) { return _mm512_mask_sub_epi16(mag, neg, _mm512_setzero_si512(), mag); }
-static inline V16 v16_add_mask(V16 a, M16 m, V16 b) { return _mm512_mask_add_epi16(a, m, a, b); }
-static inline V16 v16_load_u8_zext(const u8 *p) {
+static inline __attribute__((always_inline)) V16 v16_zero() { return _mm512_setzero_si512(); }
+static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { return _mm512_set1_epi16(x); }
+static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { return _mm512_loadu_si512(p); }
+static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { _mm512_storeu_si512(p, v); }
+static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { return _mm512_add_epi16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { return _mm512_sub_epi16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { return _mm512_min_epi16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_max(V16 a, V16 b) { return _mm512_max_epi16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_abs(V16 a) { return _mm512_abs_epi16(a); }
+static inline __attribute__((always_inline)) V16 v16_srai(V16 a, int n) { return _mm512_srai_epi16(a, n); }
+static inline __attribute__((always_inline)) V16 v16_srli(V16 a, int n) { return _mm512_srli_epi16(a, n); }
+static inline __attribute__((always_inline)) V16 v16_slli(V16 a, int n) { return _mm512_slli_epi16(a, n); }
+static inline __attribute__((always_inline)) V16 v16_and(V16 a, V16 b) { return _mm512_and_si512(a, b); }
+static inline __attribute__((always_inline)) V16 v16_or(V16 a, V16 b) { return _mm512_or_si512(a, b); }
+static inline __attribute__((always_inline)) M16 v16_lt(V16 a, V16 b) { return _mm512_cmplt_epi16_mask(a, b); }
+static inline __attribute__((always_inline)) M16 v16_ge(V16 a, V16 b) { return _mm512_cmpge_epi16_mask(a, b); }
+static inline __attribute__((always_inline)) M16 v16_eq(V16 a, V16 b) { return _mm512_cmpeq_epi16_mask(a, b); }
+static inline __attribute__((always_inline)) M16 v16_neg_mask(V16 a) { return _mm512_cmplt_epi16_mask(a, _mm512_setzero_si512()); }
+static inline __attribute__((always_inline)) V16 v16_blend(M16 m, V16 if_true, V16 if_false) { return _mm512_mask_blend_epi16(m, if_false, if_true); }
+static inline __attribute__((always_inline)) V16 v16_neg_if(V16 mag, M16 neg) { return _mm512_mask_sub_epi16(mag, neg, _mm512_setzero_si512(), mag); }
+static inline __attribute__((always_inline)) V16 v16_add_mask(V16 a, M16 m, V16 b) { return _mm512_mask_add_epi16(a, m, a, b); }
+static inline __attribute__((always_inline)) V16 v16_load_u8_zext(const u8 *p) {
     return _mm512_cvtepu8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)));
 }
-static inline V16 v16_load_i8_sext(const i8 *p) {
+static inline __attribute__((always_inline)) V16 v16_load_i8_sext(const i8 *p) {
     return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)));
 }
-static inline void v16_store_u8_trunc(u8 *p, V16 v) {
+static inline __attribute__((always_inline)) void v16_store_u8_trunc(u8 *p, V16 v) {
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(p), _mm512_cvtepi16_epi8(v));
 }
-static inline u32 m16_to_u32(M16 m) { return u32(m); }
-static inline M16 u32_to_m16(u32 x) { return M16(x); }
-static inline V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
+static inline __attribute__((always_inline)) u32 m16_to_u32(M16 m) { return u32(m); }
+static inline __attribute__((always_inline)) M16 u32_to_m16(u32 x) { return M16(x); }
+static inline __attribute__((always_inline)) V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
     __m512i t = _mm512_broadcast_i64x4(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(tbl)));
     return _mm512_permutexvar_epi16(idx, t);
 }
@@ -56,16 +60,16 @@ static inline V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
 static constexpr int VL16 = 8;
 using V16 = int16x8_t;
 using M16 = uint16x8_t;
-static inline V16 v16_zero() { return vdupq_n_s16(0); }
-static inline V16 v16_set1(i16 x) { return vdupq_n_s16(x); }
-static inline V16 v16_load(const i16 *p) { return vld1q_s16(p); }
-static inline void v16_store(i16 *p, V16 v) { vst1q_s16(p, v); }
-static inline V16 v16_add(V16 a, V16 b) { return vaddq_s16(a, b); }
-static inline V16 v16_sub(V16 a, V16 b) { return vsubq_s16(a, b); }
-static inline V16 v16_min(V16 a, V16 b) { return vminq_s16(a, b); }
-static inline V16 v16_max(V16 a, V16 b) { return vmaxq_s16(a, b); }
-static inline V16 v16_abs(V16 a) { return vabsq_s16(a); }
-static inline V16 v16_srai(V16 a, int n) {
+static inline __attribute__((always_inline)) V16 v16_zero() { return vdupq_n_s16(0); }
+static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { return vdupq_n_s16(x); }
+static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { return vld1q_s16(p); }
+static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { vst1q_s16(p, v); }
+static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { return vaddq_s16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { return vsubq_s16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { return vminq_s16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_max(V16 a, V16 b) { return vmaxq_s16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_abs(V16 a) { return vabsq_s16(a); }
+static inline __attribute__((always_inline)) V16 v16_srai(V16 a, int n) {
     switch (n) {
         case 1: return vshrq_n_s16(a, 1);
         case 2: return vshrq_n_s16(a, 2);
@@ -74,7 +78,7 @@ static inline V16 v16_srai(V16 a, int n) {
         default: return vshlq_s16(a, vdupq_n_s16(i16(-n)));
     }
 }
-static inline V16 v16_srli(V16 a, int n) {
+static inline __attribute__((always_inline)) V16 v16_srli(V16 a, int n) {
     switch (n) {
         case 1: return vreinterpretq_s16_u16(vshrq_n_u16(vreinterpretq_u16_s16(a), 1));
         case 2: return vreinterpretq_s16_u16(vshrq_n_u16(vreinterpretq_u16_s16(a), 2));
@@ -86,7 +90,7 @@ static inline V16 v16_srli(V16 a, int n) {
         default: return vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(a), vdupq_n_s16(i16(-n))));
     }
 }
-static inline V16 v16_slli(V16 a, int n) {
+static inline __attribute__((always_inline)) V16 v16_slli(V16 a, int n) {
     switch (n) {
         case 1: return vshlq_n_s16(a, 1);
         case 2: return vshlq_n_s16(a, 2);
@@ -98,27 +102,27 @@ static inline V16 v16_slli(V16 a, int n) {
         default: return vshlq_s16(a, vdupq_n_s16(i16(n)));
     }
 }
-static inline V16 v16_and(V16 a, V16 b) { return vandq_s16(a, b); }
-static inline V16 v16_or(V16 a, V16 b) { return vorrq_s16(a, b); }
-static inline M16 v16_lt(V16 a, V16 b) { return vcltq_s16(a, b); }
-static inline M16 v16_ge(V16 a, V16 b) { return vcgeq_s16(a, b); }
-static inline M16 v16_eq(V16 a, V16 b) { return vceqq_s16(a, b); }
-static inline M16 v16_neg_mask(V16 a) { return vcltzq_s16(a); }
-static inline V16 v16_blend(M16 m, V16 if_true, V16 if_false) { return vbslq_s16(m, if_true, if_false); }
-static inline V16 v16_neg_if(V16 mag, M16 neg) { return vbslq_s16(neg, vnegq_s16(mag), mag); }
-static inline V16 v16_add_mask(V16 a, M16 m, V16 b) { return vaddq_s16(a, vandq_s16(vreinterpretq_s16_u16(m), b)); }
-static inline V16 v16_load_u8_zext(const u8 *p) { return vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p))); }
-static inline V16 v16_load_i8_sext(const i8 *p) { return vmovl_s8(vld1_s8(p)); }
-static inline void v16_store_u8_trunc(u8 *p, V16 v) { vst1_u8(p, vmovn_u16(vreinterpretq_u16_s16(v))); }
-static inline u32 m16_to_u32(M16 m) {
+static inline __attribute__((always_inline)) V16 v16_and(V16 a, V16 b) { return vandq_s16(a, b); }
+static inline __attribute__((always_inline)) V16 v16_or(V16 a, V16 b) { return vorrq_s16(a, b); }
+static inline __attribute__((always_inline)) M16 v16_lt(V16 a, V16 b) { return vcltq_s16(a, b); }
+static inline __attribute__((always_inline)) M16 v16_ge(V16 a, V16 b) { return vcgeq_s16(a, b); }
+static inline __attribute__((always_inline)) M16 v16_eq(V16 a, V16 b) { return vceqq_s16(a, b); }
+static inline __attribute__((always_inline)) M16 v16_neg_mask(V16 a) { return vcltzq_s16(a); }
+static inline __attribute__((always_inline)) V16 v16_blend(M16 m, V16 if_true, V16 if_false) { return vbslq_s16(m, if_true, if_false); }
+static inline __attribute__((always_inline)) V16 v16_neg_if(V16 mag, M16 neg) { return vbslq_s16(neg, vnegq_s16(mag), mag); }
+static inline __attribute__((always_inline)) V16 v16_add_mask(V16 a, M16 m, V16 b) { return vaddq_s16(a, vandq_s16(vreinterpretq_s16_u16(m), b)); }
+static inline __attribute__((always_inline)) V16 v16_load_u8_zext(const u8 *p) { return vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p))); }
+static inline __attribute__((always_inline)) V16 v16_load_i8_sext(const i8 *p) { return vmovl_s8(vld1_s8(p)); }
+static inline __attribute__((always_inline)) void v16_store_u8_trunc(u8 *p, V16 v) { vst1_u8(p, vmovn_u16(vreinterpretq_u16_s16(v))); }
+static inline __attribute__((always_inline)) u32 m16_to_u32(M16 m) {
     static constexpr uint16_t kW[8] = {1, 2, 4, 8, 16, 32, 64, 128};
     return u32(vaddvq_u16(vandq_u16(m, vld1q_u16(kW))));
 }
-static inline M16 u32_to_m16(u32 x) {
+static inline __attribute__((always_inline)) M16 u32_to_m16(u32 x) {
     static constexpr uint16_t kW[8] = {1, 2, 4, 8, 16, 32, 64, 128};
     return vtstq_u16(vdupq_n_u16(uint16_t(x)), vld1q_u16(kW));
 }
-static inline V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
+static inline __attribute__((always_inline)) V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
     uint8x8_t id8 = vmovn_u16(vreinterpretq_u16_s16(idx));
     uint8x16x2_t t = vld2q_u8(reinterpret_cast<const uint8_t *>(tbl));
     uint8x8_t lo = vqtbl1_u8(t.val[0], id8);
@@ -129,68 +133,68 @@ static inline V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
 static constexpr int VL16 = 8;
 struct V16 { i16 d[8]; };
 struct M16 { u8 m; };
-static inline V16 v16_zero() { V16 r{}; return r; }
-static inline V16 v16_set1(i16 x) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = x; return r; }
-static inline V16 v16_load(const i16 *p) { V16 r; std::memcpy(r.d, p, 16); return r; }
-static inline void v16_store(i16 *p, V16 v) { std::memcpy(p, v.d, 16); }
-static inline V16 v16_add(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] + b.d[i]); return r; }
-static inline V16 v16_sub(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] - b.d[i]); return r; }
-static inline V16 v16_min(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] < b.d[i] ? a.d[i] : b.d[i]; return r; }
-static inline V16 v16_max(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] > b.d[i] ? a.d[i] : b.d[i]; return r; }
-static inline V16 v16_abs(V16 a) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] < 0 ? i16(-a.d[i]) : a.d[i]; return r; }
-static inline V16 v16_srai(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] >> n); return r; }
-static inline V16 v16_srli(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(u16(a.d[i]) >> n); return r; }
-static inline V16 v16_slli(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(u16(a.d[i]) << n); return r; }
-static inline V16 v16_and(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] & b.d[i]); return r; }
-static inline V16 v16_or(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] | b.d[i]); return r; }
-static inline M16 v16_lt(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] < b.d[i]) m |= u8(1u << i); return {m}; }
-static inline M16 v16_ge(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] >= b.d[i]) m |= u8(1u << i); return {m}; }
-static inline M16 v16_eq(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] == b.d[i]) m |= u8(1u << i); return {m}; }
-static inline M16 v16_neg_mask(V16 a) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] < 0) m |= u8(1u << i); return {m}; }
-static inline V16 v16_blend(M16 m, V16 t, V16 f) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (m.m & (1u << i)) ? t.d[i] : f.d[i]; return r; }
-static inline V16 v16_neg_if(V16 mag, M16 neg) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (neg.m & (1u << i)) ? i16(-mag.d[i]) : mag.d[i]; return r; }
-static inline V16 v16_add_mask(V16 a, M16 m, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (m.m & (1u << i)) ? i16(a.d[i] + b.d[i]) : a.d[i]; return r; }
-static inline V16 v16_load_u8_zext(const u8 *p) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(p[i]); return r; }
-static inline V16 v16_load_i8_sext(const i8 *p) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(p[i]); return r; }
-static inline void v16_store_u8_trunc(u8 *p, V16 v) { for (int i = 0; i < 8; ++i) p[i] = u8(v.d[i]); }
-static inline u32 m16_to_u32(M16 m) { return m.m; }
-static inline M16 u32_to_m16(u32 x) { return {u8(x & 255u)}; }
-static inline V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = tbl[idx.d[i] & 15]; return r; }
+static inline __attribute__((always_inline)) V16 v16_zero() { V16 r{}; return r; }
+static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = x; return r; }
+static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { V16 r; std::memcpy(r.d, p, 16); return r; }
+static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { std::memcpy(p, v.d, 16); }
+static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] + b.d[i]); return r; }
+static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] - b.d[i]); return r; }
+static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] < b.d[i] ? a.d[i] : b.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_max(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] > b.d[i] ? a.d[i] : b.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_abs(V16 a) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] < 0 ? i16(-a.d[i]) : a.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_srai(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] >> n); return r; }
+static inline __attribute__((always_inline)) V16 v16_srli(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(u16(a.d[i]) >> n); return r; }
+static inline __attribute__((always_inline)) V16 v16_slli(V16 a, int n) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(u16(a.d[i]) << n); return r; }
+static inline __attribute__((always_inline)) V16 v16_and(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] & b.d[i]); return r; }
+static inline __attribute__((always_inline)) V16 v16_or(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] | b.d[i]); return r; }
+static inline __attribute__((always_inline)) M16 v16_lt(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] < b.d[i]) m |= u8(1u << i); return {m}; }
+static inline __attribute__((always_inline)) M16 v16_ge(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] >= b.d[i]) m |= u8(1u << i); return {m}; }
+static inline __attribute__((always_inline)) M16 v16_eq(V16 a, V16 b) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] == b.d[i]) m |= u8(1u << i); return {m}; }
+static inline __attribute__((always_inline)) M16 v16_neg_mask(V16 a) { u8 m = 0; for (int i = 0; i < 8; ++i) if (a.d[i] < 0) m |= u8(1u << i); return {m}; }
+static inline __attribute__((always_inline)) V16 v16_blend(M16 m, V16 t, V16 f) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (m.m & (1u << i)) ? t.d[i] : f.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_neg_if(V16 mag, M16 neg) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (neg.m & (1u << i)) ? i16(-mag.d[i]) : mag.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_add_mask(V16 a, M16 m, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = (m.m & (1u << i)) ? i16(a.d[i] + b.d[i]) : a.d[i]; return r; }
+static inline __attribute__((always_inline)) V16 v16_load_u8_zext(const u8 *p) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(p[i]); return r; }
+static inline __attribute__((always_inline)) V16 v16_load_i8_sext(const i8 *p) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(p[i]); return r; }
+static inline __attribute__((always_inline)) void v16_store_u8_trunc(u8 *p, V16 v) { for (int i = 0; i < 8; ++i) p[i] = u8(v.d[i]); }
+static inline __attribute__((always_inline)) u32 m16_to_u32(M16 m) { return m.m; }
+static inline __attribute__((always_inline)) M16 u32_to_m16(u32 x) { return {u8(x & 255u)}; }
+static inline __attribute__((always_inline)) V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = tbl[idx.d[i] & 15]; return r; }
 #endif
 
-static inline V16 load_u8_cyclic(const u8 *p, int pos, int len) {
+static inline __attribute__((always_inline)) V16 load_u8_cyclic(const u8 *p, int pos, int len) {
     if (pos + VL16 <= len) return v16_load_u8_zext(p + pos);
     alignas(64) u8 tmp[VL16];
     int r = len - pos;
-    std::memcpy(tmp, p + pos, size_t(r));
-    std::memcpy(tmp + r, p, size_t(VL16 - r));
+    for (int i = 0; i < VL16; ++i)
+        tmp[i] = p[i < r ? pos + i : i - r];
     return v16_load_u8_zext(tmp);
 }
 
-static inline V16 load_i16_cyclic(const i16 *p, int pos, int len) {
+static inline __attribute__((always_inline)) V16 load_i16_cyclic(const i16 *p, int pos, int len) {
     if (pos + VL16 <= len) return v16_load(p + pos);
     alignas(64) i16 tmp[VL16];
     int r = len - pos;
-    std::memcpy(tmp, p + pos, size_t(r) * sizeof(i16));
-    std::memcpy(tmp + r, p, size_t(VL16 - r) * sizeof(i16));
+    for (int i = 0; i < VL16; ++i)
+        tmp[i] = p[i < r ? pos + i : i - r];
     return v16_load(tmp);
 }
 
-static inline void add_i16_cyclic(i16 *p, int pos, int len, V16 delta) {
+static inline __attribute__((always_inline)) void add_i16_cyclic(i16 *p, int pos, int len, V16 delta) {
     if (pos + VL16 <= len) {
         v16_store(p + pos, v16_add(v16_load(p + pos), delta));
         return;
     }
     alignas(64) i16 tmp[VL16];
     int r = len - pos;
-    std::memcpy(tmp, p + pos, size_t(r) * sizeof(i16));
-    std::memcpy(tmp + r, p, size_t(VL16 - r) * sizeof(i16));
+    for (int i = 0; i < VL16; ++i)
+        tmp[i] = p[i < r ? pos + i : i - r];
     v16_store(tmp, v16_add(v16_load(tmp), delta));
-    std::memcpy(p + pos, tmp, size_t(r) * sizeof(i16));
-    std::memcpy(p, tmp + r, size_t(VL16 - r) * sizeof(i16));
+    for (int i = 0; i < VL16; ++i)
+        p[i < r ? pos + i : i - r] = tmp[i];
 }
 
-static inline u32 load_bits_cyclic(const u8 *bits, int pos, int len) {
+static inline __attribute__((always_inline)) u32 load_bits_cyclic(const u8 *bits, int pos, int len) {
     int byte_pos = pos >> 3;
     int bit_off  = pos & 7;
     int nbytes   = len >> 3;
@@ -216,12 +220,12 @@ static inline u32 load_bits_cyclic(const u8 *bits, int pos, int len) {
     }
 }
 
-static inline void store_bits_aligned(u8 *bits, int l, u32 m) {
+static inline __attribute__((always_inline)) void store_bits_aligned(u8 *bits, int l, u32 m) {
     if constexpr (VL16 == 32) std::memcpy(bits + (l >> 3), &m, 4);
     else                      bits[l >> 3] = u8(m);
 }
 
-static inline V16 combine_box(V16 a, V16 b) {
+static inline __attribute__((always_inline)) V16 combine_box(V16 a, V16 b) {
     V16 z = v16_zero();
     V16 diff = v16_abs(v16_sub(a, b));
     V16 sum  = v16_add(a, b);
@@ -232,13 +236,13 @@ static inline V16 combine_box(V16 a, V16 b) {
     return v16_max(z, v16_add(v16_sub(v16_min(a, b), fd), fs));
 }
 
-static inline V16 adjust_min(V16 a, V16 b, i16 gap) {
+static inline __attribute__((always_inline)) V16 adjust_min(V16 a, V16 b, i16 gap) {
     V16 z = v16_zero();
     V16 corr = v16_srai(v16_max(z, v16_sub(v16_set1(gap), v16_sub(b, a))), 2);
     return v16_max(z, v16_sub(a, corr));
 }
 
-static inline V16 scale_clamp_vec(V16 raw, int ch_scale_num, i16 cap_v) {
+static inline __attribute__((always_inline)) V16 scale_clamp_vec(V16 raw, int ch_scale_num, i16 cap_v) {
     V16 v = v16_max(raw, v16_set1(-127));
     if (ch_scale_num == 4)
         v = v16_add(v, v);
@@ -256,7 +260,7 @@ static inline V16 scale_clamp_vec(V16 raw, int ch_scale_num, i16 cap_v) {
 // Column adjacency for reconstructing check messages on demand.
 // -----------------------------------------------------------------------------
 struct Graph {
-    Match m;
+    const Match &m;
     const Layout &p;
     const Base *b = nullptr;
     int n = 0, k = 0, length = 0, first = 0, z = 0;
@@ -265,17 +269,17 @@ struct Graph {
 
     int shared_cnt = 0;
 
-    u16 edge_rot[MAX_EDGES]{};
-    u16 edge_sh[MAX_EDGES]{};
-    u8  edge_side[MAX_EDGES]{};
-    u8  edge_col[MAX_EDGES]{};
-    u8  edge_row[MAX_EDGES]{};
-    u8  edge_pos[MAX_EDGES]{};
+    u16 edge_rot[MAX_EDGES];
+    u16 edge_sh[MAX_EDGES];
+    u8  edge_side[MAX_EDGES];
+    u8  edge_col[MAX_EDGES];
+    u8  edge_row[MAX_EDGES];
+    u8  edge_pos[MAX_EDGES];
 
-    u16 col_start[MAX_COLS + 1]{};
-    u16 col_edges[MAX_EDGES]{};
-    u8  col_present[MAX_COLS]{};
-    i8  col_shared[MAX_COLS]{};
+    u16 col_start[MAX_COLS + 1];
+    u16 col_edges[MAX_EDGES];
+    u8  col_present[MAX_COLS];
+    i8  col_shared[MAX_COLS];
 
 
     const Input &input;
@@ -472,12 +476,12 @@ struct Graph {
         }
     }
 
-    static inline int get_hard(const u8 *hard, const u8 *tail, int bit) {
+    static inline __attribute__((always_inline)) int get_hard(const u8 *hard, const u8 *tail, int bit) {
         if (bit < LOCAL_HARD * 8) return (hard[bit >> 3] >> (bit & 7)) & 1;
         int tb = bit - LOCAL_HARD * 8;
         return (tail[tb >> 3] >> (tb & 7)) & 1;
     }
-    static inline void set_hard(u8 *hard, u8 *tail, int bit, int val) {
+    static inline __attribute__((always_inline)) void set_hard(u8 *hard, u8 *tail, int bit, int val) {
         if (bit < LOCAL_HARD * 8) {
             if (val) hard[bit >> 3] |= u8(1u << (bit & 7));
             else     hard[bit >> 3] &= u8(~(1u << (bit & 7)));
@@ -487,7 +491,7 @@ struct Graph {
             else     tail[tb >> 3] &= u8(~(1u << (tb & 7)));
         }
     }
-    static inline void store_hard_col_full(u8 *hard, u8 *tail, int c, int z, const i16 *buf) {
+    static inline __attribute__((always_inline)) void store_hard_col_full(u8 *hard, u8 *tail, int c, int z, const i16 *buf) {
         int col_bit0 = c * z;
         if (col_bit0 + z <= LOCAL_HARD * 8) {
             u8 *dst = hard + (col_bit0 >> 3);
@@ -571,7 +575,7 @@ struct Boundary4 {
         }
     }
 
-    static inline V16 quant_code(V16 x) {
+    static inline __attribute__((always_inline)) V16 quant_code(V16 x) {
         M16 neg = v16_neg_mask(x);
         V16 m   = v16_abs(x);
         V16 v   = v16_zero();
@@ -604,21 +608,21 @@ struct Nibbles {
         0, -5, -10, -17, -28, -44, -72, -144
     };
 
-    static inline V16 read_edge_cyclic(const u8 *edge_data, int e, int pos, int span) {
+    static inline __attribute__((always_inline)) V16 read_edge_cyclic(const u8 *edge_data, int e, int pos, int span) {
         const u8 *p = edge_data + (e >> 1) * span;
         V16 raw = load_u8_cyclic(p, pos, span);
         V16 nib = (e & 1) ? v16_srli(raw, 4) : v16_and(raw, v16_set1(15));
         return v16_lut16_i16(nib, kLevels);
     }
 
-    static inline V16 read_edge_aligned(const u8 *edge_data, int e, int l, int span) {
+    static inline __attribute__((always_inline)) V16 read_edge_aligned(const u8 *edge_data, int e, int l, int span) {
         const u8 *p = edge_data + (e >> 1) * span;
         V16 raw = v16_load_u8_zext(p + l);
         V16 nib = (e & 1) ? v16_srli(raw, 4) : v16_and(raw, v16_set1(15));
         return v16_lut16_i16(nib, kLevels);
     }
 
-    static inline void write_edge_aligned(u8 *edge_data, int e, int l, int span, V16 code) {
+    static inline __attribute__((always_inline)) void write_edge_aligned(u8 *edge_data, int e, int l, int span, V16 code) {
         u8 *p = edge_data + (e >> 1) * span;
         V16 cur = v16_load_u8_zext(p + l);
         V16 out = (e & 1)
@@ -627,8 +631,8 @@ struct Nibbles {
         v16_store_u8_trunc(p + l, out);
     }
 
-    static bool decode(const Graph &g, const i8 *soft, u8 *mem, int mem_bytes,
-                       Gate &gate) {
+    static __attribute__((noinline)) bool decode(const Graph &g, const i8 *soft, u8 *mem, int mem_bytes,
+                                                 Gate &gate, i16 *const *vals) {
         const int span   = g.wire_span;
         const int groups = g.wire_groups;
         const int epairs = (g.edges + 1) >> 1;
@@ -668,10 +672,9 @@ struct Nibbles {
 
         alignas(64) i16 ch_buf[MAX_SPAN];
         alignas(64) i16 bnd_buf[MAX_SPAN];
-        alignas(64) i16 vals[MAX_DEG][MAX_SPAN];
 
         auto sum_col_side = [&](int group, int c, int s, int skip_e, int ch_scale_num,
-                                i16 *dst, bool include_channel_and_bnd) {
+                                i16 *dst, bool include_channel_and_bnd) __attribute__((noinline)) {
             if (use_hub_cache && c >= hub_col0) {
                 const i16 *hp = hubs + hub_slot[c - hub_col0][s] * span;
                 std::memcpy(dst, hp, size_t(span) * sizeof(i16));
@@ -728,7 +731,7 @@ struct Nibbles {
         };
 
         // Returns true if ALL rows had zero posterior syndrome during this sweep!
-        auto sweep_group = [&](int group, int ch_scale_num, bool rev_rows) -> bool {
+        auto sweep_group = [&](int group, int ch_scale_num, bool rev_rows) __attribute__((noinline)) -> bool {
             const int damp_sh = (g.b->K <= g.b->P) ? 2 : 1;
             u32 any_unsat = 0;
             for (int ri = 0; ri < g.rows; ++ri) {
@@ -801,7 +804,7 @@ struct Nibbles {
             return any_unsat == 0;
         };
 
-        auto pack_group = [&](int group, int ch_scale_num, bool send_bnd) {
+        auto pack_group = [&](int group, int ch_scale_num, bool send_bnd) __attribute__((noinline)) {
             for (int c = 0; c < g.cols; ++c) {
                 if (send_bnd && g.col_present[c] != 3) continue;
                 for (int s = 0; s < 2; ++s) {
@@ -881,7 +884,7 @@ struct Nibbles {
 
 // Check packets. Only use the complete lift when it fits the arena.
 struct CheckPackets {
-    enum Mode { P2_16B = 0, P1_8B_D8 = 1, P1_8B_D16 = 2 };
+    enum Mode { P2_16B = 0, P1_8B_D8 = 1 };
 
     static constexpr i16 kP1Base[16] = {
         0, 8, 16, 32,   0, 8, 16, 32,   0, 8, 16, 32,   0, 8, 16, 32
@@ -909,7 +912,6 @@ struct CheckPackets {
         const int tail = g.m.tail_bytes();
         auto try_cfg = [&](int dg, Mode md, Plan &out) -> bool {
             if (md == P1_8B_D8 && g.max_deg > 8) return false;
-            if (md == P1_8B_D16 && g.max_deg > 16) return false;
             int dspan = g.z / dg;
             int hbpl = (md == P2_16B) ? 2 : 1;
             int sp = 0;
@@ -917,8 +919,7 @@ struct CheckPackets {
                 int d = g.b->start[r + 1] - g.b->start[r];
                 out.row_sign_off[r] = u16(sp);
                 if (md == P2_16B)        sp += std::max(0, d - 3);
-                else if (md == P1_8B_D8) sp += std::max(0, d - 1);
-                else                     sp += d;
+                else                     sp += std::max(0, d - 1);
             }
             int hbytes = g.rows * dspan * hbpl;
             int sbytes = sp * (dspan >> 3);
@@ -945,7 +946,7 @@ struct CheckPackets {
         return {};
     }
 
-    static inline V16 quant_p1_2b(V16 x) {
+    static inline __attribute__((always_inline)) V16 quant_p1_2b(V16 x) {
         V16 one = v16_set1(1), q = v16_zero();
         q = v16_add_mask(q, v16_ge(x, v16_set1(4)),  one);
         q = v16_add_mask(q, v16_ge(x, v16_set1(12)), one);
@@ -953,14 +954,14 @@ struct CheckPackets {
         return q;
     }
 
-    static inline V16 quant_p2_4b(V16 x) {
+    static inline __attribute__((always_inline)) V16 quant_p2_4b(V16 x) {
         static constexpr i16 kMid[15] = {2, 5, 8, 11, 14, 18, 23, 28, 35, 42, 51, 62, 75, 90, 107};
         V16 q = v16_zero(), one = v16_set1(1);
         for (int i = 0; i < 15; ++i) q = v16_add_mask(q, v16_ge(x, v16_set1(kMid[i])), one);
         return q;
     }
 
-    static inline V16 read_msg_cyclic(const Plan &pl, const u8 *hdr, const u8 *signs,
+    static inline __attribute__((always_inline)) V16 read_msg_cyclic(const Plan &pl, const u8 *hdr, const u8 *signs,
                                       int r, int j_in_row, int blk_off, int pos, int len, int dspan) {
         if (pl.mode == P2_16B) {
             const u8 *h0 = hdr + (r * 2) * dspan + blk_off;
@@ -981,7 +982,7 @@ struct CheckPackets {
                 neg = u32_to_m16(load_bits_cyclic(sp, pos, len));
             }
             return v16_neg_if(mag, neg);
-        } else if (pl.mode == P1_8B_D8) {
+        } else {
             const u8 *hp = hdr + r * dspan + blk_off;
             V16 code = load_u8_cyclic(hp, pos, len);
             V16 idx = v16_and(code, v16_set1(7));
@@ -995,21 +996,11 @@ struct CheckPackets {
                 neg = u32_to_m16(load_bits_cyclic(sp, pos, len));
             }
             return v16_neg_if(mag, neg);
-        } else {
-            const u8 *hp = hdr + r * dspan + blk_off;
-            V16 code = load_u8_cyclic(hp, pos, len);
-            V16 idx = v16_and(code, v16_set1(15));
-            V16 mq  = v16_srli(code, 4);
-            M16 is_min1 = v16_eq(idx, v16_set1(i16(j_in_row)));
-            V16 mag = v16_blend(is_min1, v16_lut16_i16(mq, kP1High), v16_lut16_i16(mq, kP1Base));
-            const u8 *sp = signs + (pl.row_sign_off[r] + j_in_row) * (dspan >> 3) + (blk_off >> 3);
-            M16 neg = u32_to_m16(load_bits_cyclic(sp, pos, len));
-            return v16_neg_if(mag, neg);
         }
     }
 
-    static bool decode(const Graph &g, const i8 *soft, u8 *mem, int mem_bytes,
-                       Gate &gate) {
+    static __attribute__((noinline)) bool decode(const Graph &g, const i8 *soft, u8 *mem, int mem_bytes,
+                                                 Gate &gate, i16 *const *vals) {
         const Plan pl = make_plan(g, mem_bytes);
         const int dg    = pl.dg;
         const int dspan = g.z / dg;
@@ -1032,9 +1023,8 @@ struct CheckPackets {
         std::memset(tail, 0, size_t(g.m.tail_bytes()));
 
         alignas(64) i16 ch_buf[MAX_SPAN];
-        alignas(64) i16 vals[MAX_DEG][MAX_SPAN];
 
-        auto sum_col_unsplit = [&](int c, int skip_e, int ch_scale_num, int ch_clip, i16 *dst) {
+        auto sum_col_unsplit = [&](int c, int skip_e, int ch_scale_num, int ch_clip, i16 *dst) __attribute__((noinline)) {
             if (use_hub_i8 && c >= hub_col0) {
                 const i8 *hp = hubs8 + (c - hub_col0) * g.z;
                 for (int l = 0; l < g.z; l += VL16) {
@@ -1049,14 +1039,17 @@ struct CheckPackets {
             }
             if (use_hub_i16 && c >= hub_col0) {
                 const i16 *hp = hubs16 + (c - hub_col0) * g.z;
-                std::memcpy(dst, hp, size_t(g.z) * sizeof(i16));
-                if (skip_e >= 0) {
-                    int rot = g.edge_rot[skip_e];
-                    for (int l = 0; l < g.z; l += VL16) {
-                        int pos = l - rot; if (pos < 0) pos += g.z;
-                        v16_store(dst + l, v16_sub(v16_load(dst + l),
-                                                   read_msg_cyclic(pl, hdr, signs, g.edge_row[skip_e], g.edge_pos[skip_e], 0, pos, g.z, g.z)));
-                    }
+                if (skip_e < 0) {
+                    std::memcpy(dst, hp, size_t(g.z) * sizeof(i16));
+                    return;
+                }
+                int rot = g.edge_rot[skip_e];
+                for (int l = 0; l < g.z; l += VL16) {
+                    int pos = l - rot;
+                    if (pos < 0) pos += g.z;
+                    V16 msg = read_msg_cyclic(pl, hdr, signs, g.edge_row[skip_e], g.edge_pos[skip_e],
+                                              0, pos, g.z, g.z);
+                    v16_store(dst + l, v16_sub(v16_load(hp + l), msg));
                 }
                 return;
             }
@@ -1068,13 +1061,13 @@ struct CheckPackets {
                 int rot = g.edge_rot[e], r = g.edge_row[e], j = g.edge_pos[e];
                 for (int l = 0; l < g.z; l += VL16) {
                     int pos = l - rot; if (pos < 0) pos += g.z;
-                    v16_store(dst + l, v16_add(v16_load(dst + l),
-                                               read_msg_cyclic(pl, hdr, signs, r, j, 0, pos, g.z, g.z)));
+                    V16 msg = read_msg_cyclic(pl, hdr, signs, r, j, 0, pos, g.z, g.z);
+                    v16_store(dst + l, v16_add(v16_load(dst + l), msg));
                 }
             }
         };
 
-        auto run_check_row = [&](int r, int blk_off, int len) -> u32 {
+        auto run_check_row = [&](int r, int blk_off, int len) __attribute__((noinline)) -> u32 {
             const int s0 = g.b->start[r], s1 = g.b->start[r + 1];
             const int deg = s1 - s0;
             u32 row_unsat = 0;
@@ -1097,21 +1090,13 @@ struct CheckPackets {
                         }
                         prev_parity ^= prev_s[j];
                     }
-                } else if (pl.mode == P1_8B_D8) {
+                } else {
                     prev_code_p1 = v16_load_u8_zext(hdr + r * dspan + blk_off + l);
                     damp_m = v16_lt(v16_zero(), v16_and(prev_code_p1, v16_set1(24)));
                     prev_s[0] = m16_to_u32(v16_eq(v16_and(prev_code_p1, v16_set1(128)), v16_set1(128)));
                     prev_parity = prev_s[0];
                     for (int j = 1; j < deg; ++j) {
                         const u8 *sp = signs + (pl.row_sign_off[r] + (j - 1)) * (dspan >> 3) + (blk_off >> 3);
-                        prev_s[j] = load_bits_cyclic(sp, l, len);
-                        prev_parity ^= prev_s[j];
-                    }
-                } else {
-                    V16 code = v16_load_u8_zext(hdr + r * dspan + blk_off + l);
-                    damp_m = v16_lt(v16_zero(), v16_and(code, v16_set1(48)));
-                    for (int j = 0; j < deg; ++j) {
-                        const u8 *sp = signs + (pl.row_sign_off[r] + j) * (dspan >> 3) + (blk_off >> 3);
                         prev_s[j] = load_bits_cyclic(sp, l, len);
                         prev_parity ^= prev_s[j];
                     }
@@ -1188,7 +1173,7 @@ struct CheckPackets {
                     }
                     v16_store_u8_trunc(hdr + (r * 2) * dspan + blk_off + l, b0);
                     v16_store_u8_trunc(hdr + (r * 2 + 1) * dspan + blk_off + l, b1);
-                } else if (pl.mode == P1_8B_D8) {
+                } else {
                     V16 q = quant_p1_2b(low);
                     V16 base_v = v16_lut16_i16(q, kP1Base);
                     V16 dt = quant_p1_2b(v16_max(v16_zero(), v16_sub(high, base_v)));
@@ -1222,28 +1207,13 @@ struct CheckPackets {
                         }
                     }
                     v16_store_u8_trunc(hdr + r * dspan + blk_off + l, next_code);
-                } else {
-                    V16 q = quant_p1_2b(low);
-                    V16 base_v = v16_lut16_i16(q, kP1Base);
-                    V16 dt = quant_p1_2b(v16_max(v16_zero(), v16_sub(high, base_v)));
-                    V16 code = v16_or(idx1, v16_or(v16_slli(q, 4), v16_slli(dt, 6)));
-                    V16 next_mq = v16_or(q, v16_slli(dt, 2));
-                    V16 nbase = v16_lut16_i16(next_mq, kP1Base), nhigh = v16_lut16_i16(next_mq, kP1High);
-                    v16_store_u8_trunc(hdr + r * dspan + blk_off + l, code);
-                    for (int j = 0; j < deg; ++j) {
-                        u32 ns = sign_all ^ in_s[j];
-                        V16 nv = v16_neg_if(v16_blend(v16_eq(idx1, v16_set1(i16(j))), nhigh, nbase), u32_to_m16(ns));
-                        post_par ^= m16_to_u32(v16_neg_mask(v16_add(v16_load(vals[j] + l), nv)));
-                        u8 *sp = signs + (pl.row_sign_off[r] + j) * (dspan >> 3) + (blk_off >> 3);
-                        store_bits_aligned(sp, l, ns);
-                    }
                 }
                 row_unsat |= post_par;
             }
             return row_unsat;
         };
 
-        auto sweep_unsplit = [&](int ch_scale_num, int ch_clip, bool rev) -> bool {
+        auto sweep_unsplit = [&](int ch_scale_num, int ch_clip, bool rev) __attribute__((noinline)) -> bool {
             u32 unsat = 0;
             for (int ri = 0; ri < g.rows; ++ri) {
                 int r = rev ? (g.rows - 1 - ri) : ri;
@@ -1263,7 +1233,7 @@ struct CheckPackets {
             return unsat == 0;
         };
 
-        auto pack_unsplit = [&](int ch_scale_num, int ch_clip) {
+        auto pack_unsplit = [&](int ch_scale_num, int ch_clip) __attribute__((noinline)) {
             for (int c = 0; c < g.cols; ++c) {
                 sum_col_unsplit(c, -1, ch_scale_num, ch_clip, ch_buf);
                 Graph::store_hard_col_full(hard, tail, c, g.z, ch_buf);
@@ -1309,13 +1279,32 @@ struct CheckPackets {
     }
 };
 
+// Large-span checks have few edges. Size row storage by the number
+// of lifted sockets, including up to seven extra edges on high rates.
+static __attribute__((noinline)) bool decode_rows(const Graph &graph, const i8 *soft, Byte *mem,
+                                                  Gate &gate, i16 *extra) {
+    bool packets = graph.z <= MAX_SPAN && graph.b->K >= graph.b->P &&
+                   CheckPackets::make_plan(graph, 32768).total_bytes;
+    int stride = packets ? graph.z : graph.wire_span;
+    alignas(64) i16 row[15 * MAX_SPAN];
+    i16 *vals[MAX_DEG];
+    int capacity = int(sizeof(row) / sizeof(i16)) / stride;
+    assert(graph.max_deg <= MAX_DEG && (graph.max_deg - capacity) * stride <= 7 * MAX_SPAN);
+    for (int j = 0; j < graph.max_deg; ++j)
+        vals[j] = j < capacity ? row + j * stride : extra + (j - capacity) * stride;
+    if (packets)
+        return CheckPackets::decode(graph, soft, mem, 32768, gate, vals);
+    return Nibbles::decode(graph, soft, mem, 32768, gate, vals);
+}
+
 static __attribute__((noinline)) bool decode(const Input &in, Byte *mem, Gate &gate) {
     Graph graph(in);
     const auto *soft = !in.opts.known_mask && !in.y.repeat && in.y.llr_frac_bits == 4 ? in.y.soft : nullptr;
     assert(graph.wire_span <= MAX_SPAN && graph.wire_span % 64 == 0);
-    if (graph.z <= MAX_SPAN && graph.b->K >= graph.b->P &&
-        CheckPackets::make_plan(graph, 32768).total_bytes)
-        return CheckPackets::decode(graph, soft, mem, 32768, gate);
-    return Nibbles::decode(graph, soft, mem, 32768, gate);
+    alignas(64) i16 extra[7 * MAX_SPAN];
+    return decode_rows(graph, soft, mem, gate, extra);
 }
 } // namespace packed
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif

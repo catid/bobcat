@@ -1,7 +1,6 @@
 // Bobcat 1.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
-#include "../../src/fec/fec_short_wire.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -19,23 +18,28 @@ void require(bool ok, int line) {
 alignas(64) uint8_t scratch[32768], plan[16384];
 
 void layouts() {
-    namespace wire = bobcat::fec::wire_default;
-    uint64_t h = 14695981039346656037ULL;
-    auto add = [&](uint8_t x) { h = (h ^ x) * 1099511628211ULL; };
     int count = 0;
     for (int n = 3; n <= 96; ++n)
         for (int k = 2; k < n; ++k) {
-            wire::EbchShortCode c{};
-            wire::build_short_ebch_nk(n, k, c);
-            for (int i = 0; i < n; ++i)
-                add(c.sys_perm[i]);
-            for (int i = 0; i < k; ++i)
-                for (int j = 0; j < c.pw; ++j)
-                    for (int s = 0; s < 64; s += 8)
-                        add(uint8_t(c.r_words[i][j] >> s));
+            CHECK(bobcat_fec_plan_init(n,k,plan,sizeof plan) == BOBCAT_OK);
+            uint8_t m[12]{}, a[12], b[12], out[12];
+            auto opts = bobcat_decode_opts_default();
+            opts.flags = BOBCAT_FLAG_GREEDY_ONLY | BOBCAT_FLAG_ALLOW_UNVERIFIED;
+            for (int i = 0; i < k; ++i) {
+                m[i/8] = uint8_t(1u << (i%8));
+                CHECK(bobcat_encode(n,k,m,a) == BOBCAT_OK);
+                CHECK(bobcat_encode_with_plan(plan,m,b) == BOBCAT_OK);
+                CHECK(!std::memcmp(a,b,(n+7)/8));
+                int weight = 0;
+                for (int j=0;j<n;++j) weight += (a[j/8] >> (j%8)) & 1;
+                CHECK(weight >= 2);
+                CHECK(bobcat_decode_hard(n,k,a,&opts,scratch,sizeof scratch,out,nullptr) == BOBCAT_OK);
+                CHECK(!std::memcmp(m,out,(k+7)/8));
+                m[i/8] = 0;
+            }
             ++count;
         }
-    CHECK(count == 4465 && h == 0x1f9cd58f901492c9ULL);
+    CHECK(count == 4465);
 }
 
 struct Offers {
@@ -179,7 +183,7 @@ void walsh() {
         }
         int best = -20000, winner = -1;
         for (int i = 0; i < 2048; ++i) {
-            const int u = i ^ (i >> 1);
+            const int u = i; // FWHT bins break equal-score ties by message index.
             int score = 0;
             for (int j = 0; j < 96; ++j) {
                 int q = std::max(int(y[j]), -127);

@@ -38,7 +38,7 @@ struct Input {
     // Only complete transmission periods are accelerated. The five-sixths
     // profile has a shortened data column and a punctured parity sequence.
     bool accelerated() const {
-        return long_frames && n >= 4096 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
+        return long_frames && !(m.base->K == 64 && m.base->P == 64 && n >= 32768) && n >= 4096 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
                !(opts.flags & BOBCAT_FLAG_LOW_RAM_32K) && opts.effort == BOBCAT_EFFORT_DEEP &&
                (8 * k == n || 4 * k == n || 2 * k == n || 4 * k == 3 * n || k == (5 * n + 3) / 6 ||
                 8 * k == 7 * n);
@@ -486,19 +486,26 @@ template <class T, bool rotating = false> struct Decoder {
     }
     __attribute__((noinline)) int residual(int limit = 1) const {
         int total = 0;
+#ifdef __AVX2__
         if (z % lanes) {
+            // Each short lift is a whole number of 128-bit strips.
+            using Strip = BP<T, 16>;
             for (int r = 0; r < b.rows(); ++r)
-                for (int l = 0; l < z; ++l) {
-                    int sign = 0;
-                    for (int j = b.start[r]; j < b.start[r+1]; ++j) {
-                        int a = x[doubled ? map.link[j].check + l : location(j, l)];
-                        sign ^= a < 0 && (!small || a != -128);
+                for (int l = 0; l < z; l += Strip::L) {
+                    auto sign = Strip::val(0);
+                    for (int j = b.start[r]; j < b.start[r + 1]; ++j) {
+                        auto v = Strip::load(x + (doubled ? map.link[j].check + l : location(j, l)));
+                        if constexpr (small)
+                            v = v == Strip::val(-128) ? Strip::val(0) : v;
+                        sign ^= v;
                     }
-                    if (sign && ++total >= limit)
-                        return total;
+                    unsigned mask = _mm_movemask_epi8((__m128i)sign) & (small ? 0xffffu : 0xaaaau);
+                    if (mask && (limit == 1 || (total += __builtin_popcount(mask)) >= limit))
+                        return limit;
                 }
             return total;
         }
+#endif
         for (int r = 0; r < b.rows(); r++)
             for (int l = 0; l < z; l += lanes) {
                 V syndrome = Kernel::val(0);
@@ -691,7 +698,15 @@ template <class T, bool rotating = false> struct Decoder {
         else
             for (int j = first; j < first + degree; ++j) {
                 T *dst = x + b.edge[j].col * pitch;
+#ifdef WIDE
+                auto mask = (1u << (p.rotation[j] % lanes)) - 1;
+                if constexpr (lanes == 16)
+                    _mm256_mask_storeu_epi16(dst, mask, (__m256i)K::load(dst + z));
+                else
+                    _mm_mask_storeu_epi16(dst, mask, (__m128i)K::load(dst + z));
+#else
                 memcpy(dst, dst + z, (p.rotation[j] % lanes) * sizeof(T));
+#endif
                 K::put(dst + z, K::load(dst));
             }
     }
@@ -960,8 +975,12 @@ template <class T, bool rotating = false> struct Decoder {
                 }
 #endif
 #ifdef __AVX2__
-                else if (z % lanes)
+                else if (z == 24)
                     wide_row<BP<int16_t, 16>>(first, d, damping);
+#ifdef WIDE
+                else if (z % lanes)
+                    wide_row<BP<int16_t, 32>>(first, d, damping);
+#endif
 #endif
                 else if (short_rows && d == 3)
                     four_min<3, false, true>(first, d, damping);
@@ -1487,7 +1506,7 @@ template <class T, bool rotating = false> struct Decoder {
                 for (int steps : {6, 10, 16, 24, 48}) {
                     if (steps == 48 && t.branches)
                         break;
-                    if (!b.E && short_retry() && steps != 10)
+                    if ((in.n <= 2048 || (!b.E && short_retry())) && steps != 10)
                         continue;
                     reset(t.scale);
                     bool exact = advance(t, steps);
@@ -1624,7 +1643,7 @@ template <class T, bool rotating = false> struct Decoder {
             }
             // Before uncertain signs reinforce each other, a reverse
             // pass can bring a different group into the weak set.
-            if (repair && b.K > b.P) {
+            if (repair && in.n > 2048 && b.K > b.P) {
                 for (int steps : {5, 8}) {
                     reset(t.scale, 40);
                     bool exact = advance(t, steps, Order::reverse, 2);
@@ -1727,7 +1746,8 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             return forward.retry(mem, gate);
         }
     }
-    if (!low && !pins && !b.E && (b.K == 66 || b.K == 36) && b.size() * m.z > 180000 &&
+    if (!low && !pins && !b.E && ((b.K == 64 && b.P == 64 && input.n >= 32768) ||
+        ((b.K == 66 || b.K == 36) && b.size() * m.z > 180000)) &&
         wide_bytes <= available) {
         if (cache)
             memcpy(&a, cache + sizeof(Layout), sizeof a);
@@ -1799,8 +1819,8 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         int trials = edges <= 15360 ? (sparse ? 32 : 48) : edges <= 30720 ? 12 : edges <= 61440 ? 4 : 0;
         int length = trials == 4 && b.K > b.P ? 108 : 64;
         if (input.n <= 2048) {
-            trials = smaller(trials, m.z <= 32 ? 20 : 12);
-            length = 48;
+            trials = smaller(trials, m.z <= 32 ? (b.K > b.P ? 8 : 12) : 8);
+            length = b.K > b.P ? 24 : 28;
         }
         if (10 * input.k < input.n) {
             trials = smaller(trials, 8);

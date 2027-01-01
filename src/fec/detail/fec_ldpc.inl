@@ -207,11 +207,16 @@ template <class T, int width = ldpc::width> struct BP {
     }
 };
 #include "fec_high_rate.inl"
-#if defined(WIDE) || (defined(__ARM_NEON) && BOBCAT_FEC_TU_ISA == 4) || \
-    (defined(__wasm_simd128__) && BOBCAT_FEC_TU_ISA == 5 && BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640)
+#if defined(WIDE) || (defined(__ARM_NEON) && BOBCAT_FEC_TU_ISA == 4)
 #define BOBCAT_HAS_RATE_SWEEPS
 #endif
+#if defined(__wasm__)
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
+#endif
 #include "fec_rate_decode.inl"
+#if defined(__wasm__)
+#pragma clang attribute pop
+#endif
 #undef BOBCAT_HAS_RATE_SWEEPS
 #undef WIDE
 #undef SCALAR

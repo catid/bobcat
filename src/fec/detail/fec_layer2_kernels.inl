@@ -788,11 +788,16 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
         return;
     }
 
+    // Finish the reduction before the sorting network needs all 14 rows.
+    int n_zero_112 = static_cast<int>(hsum_u16x8(zero_acc));
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && BOBCAT_FEC_TU_ISA == 2
+    __asm__ volatile("" : "+r"(n_zero_112) : : "memory");
+#endif
     #define BOBCAT_AVX_CS(I, J) do { __m128i a_ = sub[I], b_ = sub[J]; sub[I] = _mm_min_epi16(a_, b_); sub[J] = _mm_max_epi16(a_, b_); } while (0)
     BOBCAT_BATCHER_SORT14(BOBCAT_AVX_CS);
     #undef BOBCAT_AVX_CS
 
-    const int n_zero_112 = static_cast<int>(hsum_u16x8(zero_acc));
+
     int z_rows = (n_zero_112 + 4) >> 3;
     if (z_rows > 13) z_rows = 13;
     const int rem = 14 - z_rows;
@@ -1361,17 +1366,6 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
 
 #elif BOBCAT_FEC_TU_ISA == 5
     // WebAssembly SIMD128 path (0 floats, 0 divs, 0 imports!)
-    #define BOBCAT_WASM_DIAG_ROT(lo, hi, R) \
-        wasm_i16x8_shuffle((lo), (hi), \
-            ((0 + (R)) & 7) == 0 ? 0 : ((0 + (R)) & 7) == 1 ? 3 : ((0 + (R)) & 7) == 2 ? 4 : ((0 + (R)) & 7) == 3 ? 7 : ((0 + (R)) & 7) == 4 ? 8 : ((0 + (R)) & 7) == 5 ? 11 : ((0 + (R)) & 7) == 6 ? 12 : 15, \
-            ((1 + (R)) & 7) == 0 ? 0 : ((1 + (R)) & 7) == 1 ? 3 : ((1 + (R)) & 7) == 2 ? 4 : ((1 + (R)) & 7) == 3 ? 7 : ((1 + (R)) & 7) == 4 ? 8 : ((1 + (R)) & 7) == 5 ? 11 : ((1 + (R)) & 7) == 6 ? 12 : 15, \
-            ((2 + (R)) & 7) == 0 ? 0 : ((2 + (R)) & 7) == 1 ? 3 : ((2 + (R)) & 7) == 2 ? 4 : ((2 + (R)) & 7) == 3 ? 7 : ((2 + (R)) & 7) == 4 ? 8 : ((2 + (R)) & 7) == 5 ? 11 : ((2 + (R)) & 7) == 6 ? 12 : 15, \
-            ((3 + (R)) & 7) == 0 ? 0 : ((3 + (R)) & 7) == 1 ? 3 : ((3 + (R)) & 7) == 2 ? 4 : ((3 + (R)) & 7) == 3 ? 7 : ((3 + (R)) & 7) == 4 ? 8 : ((3 + (R)) & 7) == 5 ? 11 : ((3 + (R)) & 7) == 6 ? 12 : 15, \
-            ((4 + (R)) & 7) == 0 ? 0 : ((4 + (R)) & 7) == 1 ? 3 : ((4 + (R)) & 7) == 2 ? 4 : ((4 + (R)) & 7) == 3 ? 7 : ((4 + (R)) & 7) == 4 ? 8 : ((4 + (R)) & 7) == 5 ? 11 : ((4 + (R)) & 7) == 6 ? 12 : 15, \
-            ((5 + (R)) & 7) == 0 ? 0 : ((5 + (R)) & 7) == 1 ? 3 : ((5 + (R)) & 7) == 2 ? 4 : ((5 + (R)) & 7) == 3 ? 7 : ((5 + (R)) & 7) == 4 ? 8 : ((5 + (R)) & 7) == 5 ? 11 : ((5 + (R)) & 7) == 6 ? 12 : 15, \
-            ((6 + (R)) & 7) == 0 ? 0 : ((6 + (R)) & 7) == 1 ? 3 : ((6 + (R)) & 7) == 2 ? 4 : ((6 + (R)) & 7) == 3 ? 7 : ((6 + (R)) & 7) == 4 ? 8 : ((6 + (R)) & 7) == 5 ? 11 : ((6 + (R)) & 7) == 6 ? 12 : 15, \
-            ((7 + (R)) & 7) == 0 ? 0 : ((7 + (R)) & 7) == 1 ? 3 : ((7 + (R)) & 7) == 2 ? 4 : ((7 + (R)) & 7) == 3 ? 7 : ((7 + (R)) & 7) == 4 ? 8 : ((7 + (R)) & 7) == 5 ? 11 : ((7 + (R)) & 7) == 6 ? 12 : 15)
-
     const v128_t v_min16  = wasm_i16x8_splat(-32767);
     const v128_t v_max16  = wasm_i16x8_splat(32767);
     const v128_t v_cap64  = wasm_i16x8_splat(64);
@@ -1399,23 +1393,17 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
         const v128_t alo = wasm_i16x8_abs(vlo);
         const v128_t ahi = wasm_i16x8_abs(vhi);
         gate_acc = wasm_i16x8_add(gate_acc, wasm_i16x8_add(wasm_i16x8_min(alo, v_cap64), wasm_i16x8_min(ahi, v_cap64)));
-        v128_t d;
-        switch ((3 * r) & 7) {
-            case 0: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 0); break;
-            case 1: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 1); break;
-            case 2: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 2); break;
-            case 3: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 3); break;
-            case 4: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 4); break;
-            case 5: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 5); break;
-            case 6: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 6); break;
-            default: d = BOBCAT_WASM_DIAG_ROT(alo, ahi, 7); break;
-        }
+        // First take the diagonal from the two halves, then rotate
+        // its eight lanes by 3*r using a byte permutation.
+        const v128_t diag = wasm_i16x8_shuffle(alo, ahi, 0,3,4,7,8,11,12,15);
+        const v128_t seq = wasm_i8x16_make(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+        const v128_t idx = wasm_i8x16_add(seq, wasm_i8x16_splat(int8_t(6 * r)));
+        const v128_t d = wasm_i8x16_swizzle(diag, wasm_v128_and(idx, wasm_i8x16_splat(15)));
         zero_acc = wasm_i16x8_sub(zero_acc, wasm_i16x8_eq(d, v_zero));
         return d;
     };
 
     for (int r = 0; r < 14; ++r) sub[r] = prep_row(r);
-    #undef BOBCAT_WASM_DIAG_ROT
 
     auto hsum_u16x8 = [](v128_t x) noexcept -> uint32_t {
         v128_t s32 = wasm_u32x4_extadd_pairwise_u16x8(x);
@@ -1428,9 +1416,17 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
         return;
     }
 
-    #define BOBCAT_WASM_CS(I, J) do { v128_t a_ = sub[I], b_ = sub[J]; sub[I] = wasm_i16x8_min(a_, b_); sub[J] = wasm_i16x8_max(a_, b_); } while (0)
-    BOBCAT_BATCHER_SORT14(BOBCAT_WASM_CS);
-    #undef BOBCAT_WASM_CS
+    // Keep the eight column sorts in SIMD lanes. Odd-even transposition
+    // needs 14 alternating passes over these 14 rows.
+    #pragma clang loop unroll(disable)
+    for (int pass = 0; pass < 14; ++pass) {
+        #pragma clang loop unroll(disable)
+        for (int i = pass & 1; i < 13; i += 2) {
+            v128_t a = sub[i], b = sub[i+1];
+            sub[i] = wasm_i16x8_min(a,b);
+            sub[i+1] = wasm_i16x8_max(a,b);
+        }
+    }
 
     const v128_t m_s1 = wasm_i16x8_make(0, -1, 0, -1, 0, -1, 0, -1);
     const v128_t m_s2 = wasm_i16x8_make(0, 0, -1, -1, 0, 0, -1, -1);
@@ -1438,7 +1434,7 @@ BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
     const v128_t m_s4 = wasm_i16x8_make(0, 0, 0, 0, -1, -1, -1, -1);
     const v128_t m_s5 = wasm_i16x8_make(0, 0, 0, 0, -1, -1, 0, 0);
     const v128_t m_s6 = wasm_i16x8_make(0, 0, -1, 0, -1, 0, -1, 0);
-    auto med8_simd = [&](v128_t x) noexcept -> int16_t {
+    auto med8_simd = [&](v128_t x) __attribute__((noinline)) -> int16_t {
         v128_t p = wasm_i16x8_shuffle(x, x, 1,0, 3,2, 5,4, 7,6);
         x = wasm_v128_bitselect(wasm_i16x8_max(x, p), wasm_i16x8_min(x, p), m_s1);
         p = wasm_i16x8_shuffle(x, x, 2,3, 0,1, 6,7, 4,5);
@@ -1871,21 +1867,9 @@ BOBCAT_FEC_SCALAR_FN void glare_filter_quads224_q4_impl(
     const uint8_t *sat_lsb,
     uint32_t valid_symbols,
     int8_t *out_q4) noexcept {
+    alignas(16) static constexpr uint8_t kZeroSat28[28] = {};
     if (valid_symbols == 224u) {
-        if (sat_lsb == nullptr) {
-            quads224_detail::prep224_q4_core<false>(raw_q3, nullptr, out_q4);
-            return;
-        }
-        uint8_t any_sat = 0u;
-        BOBCAT_FEC_NOVEC_LOOP
-        for (uint32_t b = 0u; b < 28u; ++b) {
-            any_sat |= sat_lsb[b];
-        }
-        if (any_sat == 0u) {
-            quads224_detail::prep224_q4_core<false>(raw_q3, nullptr, out_q4);
-        } else {
-            quads224_detail::prep224_q4_core<true>(raw_q3, sat_lsb, out_q4);
-        }
+        quads224_detail::prep224_q4_core<true>(raw_q3, sat_lsb ? sat_lsb : kZeroSat28, out_q4);
         return;
     }
 
@@ -1901,7 +1885,6 @@ BOBCAT_FEC_SCALAR_FN void glare_filter_quads224_q4_impl(
     zero_bytes_novec(p_sat, 28u);
 
     uint32_t src_i = 0u;
-    uint8_t any_sat = 0u;
     BOBCAT_FEC_NOVEC_LOOP
     for (uint32_t i = 0u; i < 224u; ++i) {
         p_q3[i] = raw_q3[src_i];
@@ -1909,7 +1892,6 @@ BOBCAT_FEC_SCALAR_FN void glare_filter_quads224_q4_impl(
             if (((sat_lsb[src_i >> 3u] >> (src_i & 7u)) & 1u) != 0u) {
                 const uint8_t bit = static_cast<uint8_t>(1u << (i & 7u));
                 p_sat[i >> 3u] |= bit;
-                any_sat |= bit;
             }
         }
         if (++src_i == valid_symbols) {
@@ -1917,11 +1899,7 @@ BOBCAT_FEC_SCALAR_FN void glare_filter_quads224_q4_impl(
         }
     }
 
-    if (any_sat == 0u) {
-        quads224_detail::prep224_q4_core<false>(p_q3, nullptr, p_out);
-    } else {
-        quads224_detail::prep224_q4_core<true>(p_q3, p_sat, p_out);
-    }
+    quads224_detail::prep224_q4_core<true>(p_q3, p_sat, p_out);
 
     BOBCAT_FEC_NOVEC_LOOP
     for (uint32_t i = 0u; i < valid_symbols; ++i) {

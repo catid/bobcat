@@ -1,0 +1,136 @@
+// Bobcat 2.0
+// SPDX-License-Identifier: BSD-3-Clause
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace bobcat::fec_detail::v2short {
+
+using u8  = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using i8  = int8_t;
+using i16 = int16_t;
+
+inline constexpr int kMaxN = BOBCAT_MAX_BLOCK <= 256 ? 256 : 640;
+inline constexpr int kPeriod = BOBCAT_MAX_BLOCK <= 256 ? 256 : 2080;
+inline constexpr int kWords = kMaxN / 64;
+inline constexpr int kBytes = kMaxN / 8;
+inline constexpr int kMaxT = kMaxN;
+
+inline constexpr int bit_bytes(const u8 *buf, int i) noexcept {
+    return (buf[i >> 3] >> (i & 7)) & 1;
+}
+inline constexpr void set_bit_bytes(u8 *buf, int i, int b) noexcept {
+    const u8 m = u8(1u << (i & 7));
+    if (b & 1) buf[i >> 3] |= m;
+    else       buf[i >> 3] &= u8(~m);
+}
+inline constexpr void flip_bit(u8 *buf, int i) noexcept {
+    buf[i >> 3] ^= u8(1u << (i & 7));
+}
+inline constexpr int parity32(u32 a) noexcept {
+    return __builtin_parity(a);
+}
+inline constexpr int ctz32(u32 x) noexcept {
+    return __builtin_ctz(x);
+}
+inline constexpr int ctz64(u64 x) noexcept {
+    return __builtin_ctzll(x);
+}
+inline constexpr int msb64(u64 x) noexcept {
+    return 63 - __builtin_clzll(x);
+}
+inline constexpr int gcd_i(int a, int b) noexcept {
+    while (b) { int c = a % b; a = b; b = c; }
+    return a;
+}
+__attribute__((noinline)) inline int stride_n(int n) noexcept {
+    if (n <= 1) return 1;
+    int s = (618034ULL * n / 1000000) | 1;
+    if (s >= n) s = 1;
+    while (gcd_i(n, s) != 1) { s += 2; if (s >= n) s = 1; }
+    return s;
+}
+
+// Only n <= 96 may need more than 40 check bits. Avoid wide variable
+// shifts so freestanding wasm never needs compiler runtime imports.
+using Checks = __uint128_t;
+inline Checks unit(int i) noexcept {
+    u64 b = u64(1) << (i & 63);
+    return i < 64 ? Checks(b) : Checks(b) << 64;
+}
+inline int first(Checks x) noexcept {
+    return u64(x) ? ctz64(u64(x)) : 64 + ctz64(u64(x >> 64));
+}
+struct FwhtPlan {
+    int n, k, period;
+    u16 col[kPeriod], sys_pos[16];
+};
+struct AlgPlan {
+    int n, k, p;
+    u64 lo[kMaxN];
+    u16 hi[96];
+    Checks column(int i) const noexcept {
+        return Checks(lo[i]) | (i < 96 ? Checks(hi[i]) << 64 : 0);
+    }
+    void set(int i, Checks c) noexcept {
+        lo[i] = u64(c);
+        if (i < 96) hi[i] = u16(c >> 64);
+    }
+    u16 sys_perm[kMaxN];
+};
+struct TrellisPlan {
+    int n, k, t, v, s, mask, r, m, g[8], period;
+    bool terminated;
+    u16 base[kMaxT + 1], seam[kPeriod];
+    u8 legs[kMaxT], col[kMaxT], sym[64], hi[32];
+    int lut(int i) const { return sym[i & 63] ^ hi[i >> 6]; }
+    int symbol(int x) const {
+        return lut((x & mask) >> 1) ^ ((-((x ^ (x >> v)) & 1)) & ((1 << m) - 1));
+    }
+    bool scale_repeats() const { return period < n; }
+    int mother_slot(int j) const {
+        const int cutoff = n - n % period;
+        if (j < cutoff) return j % period;
+        int tail = j - cutoff;
+        return (tail % t) * m + tail / t;
+    }
+};
+void build_fwht_plan(int n, int k, FwhtPlan &w) noexcept;
+void build_alg_plan(int n, int k, AlgPlan &w) noexcept;
+void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept;
+void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw) noexcept;
+bool trellis_inverse(const TrellisPlan &w, const u8 *hard, u8 *msg) noexcept;
+size_t cache_bytes(int n, int k) noexcept;
+void cache(int n, int k, u8 *out) noexcept;
+void encode(int n, int k, const u8 *msg, u8 *cw, const u8 *payload = nullptr) noexcept;
+template<class Add> void fingerprint(int n, int k, Add sink) noexcept {
+    // Keep one instance of the common fingerprint mixer across all wires.
+    auto add = [&](u32 word) __attribute__((noinline)) { sink(word); };
+    const auto e = v2::classify(n,k);
+    add(stride_n(n));
+    if (e == v2::Engine::Fwht) {
+        FwhtPlan w;
+        build_fwht_plan(n,k,w);
+        for (int i=0;i<w.period;++i) add(w.col[i]);
+    } else if (e == v2::Engine::Algebraic) {
+        AlgPlan w;
+        build_alg_plan(n,k,w);
+        for (int i=0;i<n;++i) {
+            add(w.sys_perm[i]);
+            Checks x = w.column(i);
+            for(int j=0;j<w.p;j+=32,x>>=32) add(u32(x));
+        }
+    } else if (e == v2::Engine::Trellis) {
+        TrellisPlan w;
+        build_trellis_plan(n,k,w);
+        add(w.period);
+        add(w.terminated);
+        for(int j=0;j<w.m;++j) add(w.g[j]);
+        for(int i=0;i<w.t;++i) {add(w.legs[i]); add(w.col[i]);}
+    }
+}
+} // namespace bobcat::fec_detail::v2short

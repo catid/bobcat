@@ -1,9 +1,17 @@
 #ifdef NDEBUG
 #error "Assertions required"
 #endif
-#include "../../src/fec/detail/fec_platform.hpp"
-#include "../../src/fec/detail/fec_tbcc_wire.hpp"
-using namespace tbcc;
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <cstdint>
+#ifndef BOBCAT_MAX_BLOCK
+#define BOBCAT_MAX_BLOCK 65536
+#endif
+#include "../../src/fec/detail/fec_wire_v2.hpp"
+#include "../../src/fec/detail/fec_v2_short_wire.inl"
+using namespace bobcat::fec_detail;
+using namespace bobcat::fec_detail::v2short;
 #include <cstdio>
 int main(int argc, char **argv) {
     assert(argc == 3);
@@ -21,42 +29,17 @@ int main(int argc, char **argv) {
     u64 h = 14695981039346656037ull;
     for (int n = atoi(argv[1]); n <= atoi(argv[2]); n++)
         for (int k = 2; k <= n - 2; k++) {
-            Compact c{};
-            c.init(n, k);
-            if (c.parity_list() && n <= 32 * (n - k) + 16) {
-                u32 h[N];
-                u8 imp[N];
-                c.columns(h, imp);
-                for (int j = 0; j < n; j++)
-                    assert(h[j] != 0);
-            }
-            const int d = n - k;
-            const bool fixed = d >= 25 && d <= 40 && 16 * (d - 2) < n && n < 21 * (d - 2);
-            assert(c.sparse_pair() == fixed);
-            if (fixed) {
-                assert(!c.anchor && c.g[0] == 01131 && c.g[1] == 01537);
-                for (int i = 0; i < c.t; ++i)
-                    assert(c.location[i] & 1);
-            }
-            if (d >= 25 && d <= 40 && n >= 15 * (d - 2)) {
-                // Every coordinate is checked. At exactly 15/16
-                // even a pair of flipped bits must fail membership.
-                u8 received[N]{}, decoded[N / 8];
-                for (int j = 0; j < n; j++) {
-                    received[j] = 1;
-                    assert(!c.inverse<true>(received, decoded));
-                    if (n == 16 * d)
-                        for (int i = 0; i < j; i++) {
-                            received[i] = 1;
-                            assert(!c.inverse<true>(received, decoded));
-                            received[i] = 0;
-                        }
-                    received[j] = 0;
-                }
-            }
+            if (v2::classify(n,k) != v2::Engine::Trellis) continue;
+            TrellisPlan c{};
+            build_trellis_plan(n,k,c);
+            assert(c.t <= kMaxT && c.base[c.t] == c.period);
+            assert(c.terminated == (k < 80));
+            assert(c.v == (c.terminated ? 10 : 12));
+            if (c.m == 2)
+                for (int i = 0; i < c.t; ++i) assert(c.legs[i] & 1);
             pairs++;
-            anchors += c.anchor;
-            falls += c.anchor && c.r;
+            anchors += c.g[0] == 010173;
+            falls += c.g[0] == 010173 && c.r;
             shorts += c.t < 12;
             reps += c.period < c.n;
             u64 bas[896][14] = {};
@@ -67,11 +50,11 @@ int main(int argc, char **argv) {
                 if (i == k)
                     memset(msg, 255, k / 8), msg[k / 8] = (1u << (k % 8)) - 1;
                 else
-                    flip(msg, i);
-                c.encode(msg, buf);
+                    flip_bit(msg, i);
+                trellis_encode(c,msg,buf);
                 for (int j = 0; j < n; j++)
-                    hard[j] = bit(buf, j);
-                assert(c.inverse<true>(hard, out) && !memcmp(msg, out, (k + 7) / 8));
+                    hard[j] = bit_bytes(buf, j);
+                assert(trellis_inverse(c,hard,out) && !memcmp(msg, out, (k + 7) / 8));
                 if (i == k) {
                     assert(!memcmp(buf, all, 112));
                     continue;
@@ -103,5 +86,5 @@ int main(int argc, char **argv) {
     printf("pairs=%u full_rank=%u anchor=%u fallback=%u T_lt_12=%u repetition=%u units=%u "
            "unit_and_allones_roundtrips=%u hash=%016llx plan=%zu\n",
            pairs, pairs, anchors, falls, shorts, reps, units, units + pairs, (unsigned long long)h,
-           sizeof(Compact));
+           sizeof(TrellisPlan));
 }

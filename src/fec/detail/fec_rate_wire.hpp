@@ -159,6 +159,10 @@ inline Match select(int n, int k) {
             return q;
     }
     if (4 * k >= n && 16 * k <= 9 * n) {
+        // A 128-lane lift of the 64-column mother leaves at least half
+        // the information columns fixed on these shorter frames.
+        if (n <= 9216)
+            return fit(half_16);
         if (2 * k <= n)
             return fit(half);
         auto h = fit(half_kplus2);
