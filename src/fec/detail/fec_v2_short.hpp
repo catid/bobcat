@@ -20,7 +20,14 @@ inline constexpr int kWords = kMaxN / 64;
 inline constexpr int kBytes = kMaxN / 8;
 inline constexpr int kMaxT = kMaxN;
 
-static constexpr int bit_bytes(const u8 *buf, int i) noexcept {
+// Match DualOsd::run on GCC AVX2. Keep its integer helpers inlined
+// across both target contexts to avoid ISA-specific weak definitions.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX2__) && !defined(__AVX512F__)
+#define BOBCAT_OSD_INLINE __attribute__((always_inline, target("general-regs-only")))
+#else
+#define BOBCAT_OSD_INLINE
+#endif
+BOBCAT_OSD_INLINE static constexpr int bit_bytes(const u8 *buf, int i) noexcept {
     return (buf[i >> 3] >> (i & 7)) & 1;
 }
 inline constexpr void set_bit_bytes(u8 *buf, int i, int b) noexcept {
@@ -36,7 +43,7 @@ inline constexpr int parity32(u32 a) noexcept {
 }
 // All callers remove zero before scanning. Keep BMI1 out of the
 // baseline translation unit, including compiler encodings of rep bsf.
-inline constexpr int ctz64(u64 x) noexcept {
+BOBCAT_OSD_INLINE inline constexpr int ctz64(u64 x) noexcept {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     if (!__builtin_is_constant_evaluated()) {
         u64 i;
@@ -46,7 +53,7 @@ inline constexpr int ctz64(u64 x) noexcept {
 #endif
     return __builtin_ctzll(x);
 }
-inline constexpr int ctz32(u32 x) noexcept {
+BOBCAT_OSD_INLINE inline constexpr int ctz32(u32 x) noexcept {
     return ctz64(x);
 }
 inline constexpr int msb64(u64 x) noexcept {
@@ -72,11 +79,11 @@ inline int stride_n(int n) noexcept {
 // Only n <= 96 may need more than 40 check bits. Avoid wide variable
 // shifts so freestanding wasm never needs compiler runtime imports.
 using Checks = __uint128_t;
-inline Checks unit(int i) noexcept {
+BOBCAT_OSD_INLINE inline Checks unit(int i) noexcept {
     u64 b = u64(1) << (i & 63);
     return i < 64 ? Checks(b) : Checks(b) << 64;
 }
-inline int first(Checks x) noexcept {
+BOBCAT_OSD_INLINE inline int first(Checks x) noexcept {
     return u64(x) ? ctz64(u64(x)) : 64 + ctz64(u64(x >> 64));
 }
 struct FwhtPlan {
@@ -87,7 +94,7 @@ struct AlgPlan {
     int n, k, p;
     u64 lo[kMaxN];
     u16 hi[96];
-    Checks column(int i) const noexcept {
+    BOBCAT_OSD_INLINE Checks column(int i) const noexcept {
         return Checks(lo[i]) | (i < 96 ? Checks(hi[i]) << 64 : 0);
     }
     void set(int i, Checks c) noexcept {
@@ -96,6 +103,7 @@ struct AlgPlan {
     }
     u16 sys_perm[kMaxN];
 };
+#undef BOBCAT_OSD_INLINE
 struct TrellisPlan {
     int n, k, t, v, s, mask, r, m, g[8], period;
     bool terminated;
