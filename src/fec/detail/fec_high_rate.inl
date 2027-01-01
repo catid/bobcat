@@ -3257,15 +3257,10 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g)
         memset(col_hits, 0, g.k);
         Reencode<2>::data_columns(g, [&](int i, int, int r) { col_hits[i] = Byte(col_hits[i] + residual(r)); });
     }
-    for (int i = 0; i < g.k; ++i) {
-        int hits = 0;
-        if (fast_hits)
-            hits = col_hits[i];
-        else
-            g.column(i, [&](int r) { hits += residual(r); });
+    auto visit = [&](int i, int hits) {
         int w = weight + g.degree(i) - 2 * hits;
         if (!hits || w > 8 || f.pinned(i))
-            continue;
+            return;
         if (w && w <= 3) {
             toggle(i);
             if (parity(w))
@@ -3274,7 +3269,7 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g)
         }
         int score = w * 128 + std::abs(f.y[i]);
         if (count == limit && score >= rank[limit - 1])
-            continue;
+            return;
         int a = std::min(count, limit - 1);
         while (a && score < rank[a - 1]) {
             rank[a] = rank[a - 1];
@@ -3285,6 +3280,50 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g)
         id[a] = i;
         if (count < limit)
             ++count;
+    };
+    if (!fast_hits && g.z <= 31) {
+        // Rotate the residual once per block edge. The lanes of each
+        // block occupy consecutive checks within a layer. Only positions
+        // touching a failed check can enter the existing ranking.
+        uint32_t layer[16];
+        for (int r = 0; r < 16; ++r) {
+            int at = g.start(r), shift = at % 64, w = g.width(r);
+            Word v = s[at / 64] >> shift;
+            if (shift + w > 64)
+                v |= s[at / 64 + 1] << (64 - shift);
+            layer[r] = uint32_t(v & (bit(w) - 1));
+        }
+        for (int c = 0; c < g.blocks; ++c) {
+            int first = c * g.z, length = std::min(g.z, g.k - first);
+            uint32_t one = 0, two = 0, four = 0, eight = 0;
+            g.block(c, [&](int r, int turn) {
+                if (!layer[r])
+                    return;
+                Word repeated = layer[r] | (Word(layer[r]) << g.width(r));
+                uint32_t v = uint32_t(repeated >> turn);
+                uint32_t a = one & v, b = two & a;
+                eight ^= four & b;
+                four ^= b;
+                two ^= a;
+                one ^= v;
+            });
+            uint32_t active = (one | two | four | eight) & ((1u << length) - 1);
+            for (; active; active &= active - 1) {
+                int j = first_set32(active);
+                int hits = ((one >> j) & 1) + 2 * ((two >> j) & 1) +
+                           4 * ((four >> j) & 1) + 8 * ((eight >> j) & 1);
+                visit(first + j, hits);
+            }
+        }
+    } else {
+        for (int i = 0; i < g.k; ++i) {
+            int hits = 0;
+            if (fast_hits)
+                hits = col_hits[i];
+            else
+                g.column(i, [&](int r) { hits += residual(r); });
+            visit(i, hits);
+        }
     }
     // Every immediate neighbor can be pinned while a displaced
     // triple remains eligible on the next row.

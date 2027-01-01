@@ -691,7 +691,16 @@ template <class T, bool rotating = false> struct Decoder {
                 !in.opts.known_mask && !in.y.repeat && (gain == 16 || gain == 32))
                 return shortened(gain / 16);
         }
-        memset(x, 0, count);
+        int start_col = 0;
+        if constexpr (small) {
+            if (in.n >= 32768 && 10 * in.k >= 7 * in.n && !in.first && in.n == in.length &&
+                in.y.soft && !in.opts.known_mask && !in.y.repeat)
+                start_col = in.k / z;
+        }
+        if (start_col)
+            contiguous(scale, start_col);
+        else
+            memset(x, 0, count);
         auto value = [&](int i) {
             if constexpr (!small)
                 if (in.pinned(i))
@@ -699,7 +708,7 @@ template <class T, bool rotating = false> struct Decoder {
             int a = in.value(i);
             return T((a * (small ? scale : gain) + 8 + (a >> 31)) >> 4);
         };
-        for (int c = 0; c < b.K; c++) {
+        for (int c = start_col; c < b.K; c++) {
             auto dst = x + c * pitch;
             int start = (c - in.first) * z;
             int len = start < 0 ? 0 : smaller(z, bounded_max(0, in.k - start));
@@ -710,9 +719,26 @@ template <class T, bool rotating = false> struct Decoder {
                 dst[l - shift + (l < shift ? z : 0)] = value(start + l);
         }
         const int parity = in.length - in.k;
-        for (int i = 0; i < parity; i++)
-            x[position(in.m.parity(i, parity))] = value(in.k + i);
-        for (int c = 0; c < b.cols(); c++)
+        if (start_col) {
+            // Visit each residue class in order, keeping the quotient
+            // and remainder for floor(i * span / kept) separately.
+            int parts = in.m.parts, span = b.P * z / parts;
+            for (int r = 0; r < parts && r < parity; ++r) {
+                int kept = (parity + parts - 1 - r) / parts;
+                int step = span / kept, rem = span % kept, j = 0, acc = 0;
+                for (int i = r; i < parity; i += parts) {
+                    x[position(b.K * z + j * parts + r)] = value(in.k + i);
+                    acc += rem;
+                    j += step + (acc >= kept);
+                    if (acc >= kept)
+                        acc -= kept;
+                }
+            }
+        } else {
+            for (int i = 0; i < parity; i++)
+                x[position(in.m.parity(i, parity))] = value(in.k + i);
+        }
+        for (int c = start_col; c < b.cols(); c++)
             memcpy(x + c * pitch + z, x + c * pitch, (doubled ? z : lanes) * sizeof(T));
     }
 
@@ -934,8 +960,14 @@ template <class T, bool rotating = false> struct Decoder {
             for (int left = b.rows(); left; --left, r += reverse ? -1 : 1) {
                 int first = b.start[r], d = b.start[r + 1] - first;
                 assert(d <= max_degree);
-                if constexpr (small)
-                    Kernel::template row<0, 0>(x, msg + first * z, buf, map.link + first, d, z, t);
+                if constexpr (small) {
+#ifdef WIDE
+                    if (in.n >= 32768 && 10 * in.k >= 7 * in.n)
+                        byte_row(first, d, t);
+                    else
+#endif
+                        Kernel::template row<0, 0>(x, msg + first * z, buf, map.link + first, d, z, t);
+                }
 #ifdef WIDE
                 else if (expanded) {
                     if (d == 3)
@@ -1676,11 +1708,16 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
         prepare(m, p);
     Input input{m, p, y, n, k, m.period(n, k), m.first(k), gate.opts};
     if (input.length < n) {
-        int peak = 0, probe = smaller(input.length, 128);
-        for (int i = 0; i < probe; ++i)
-            peak = bounded_max(peak, std::abs(input.raw_sum(i)));
-        while ((peak >> input.scale_shift) > 127)
-            ++input.scale_shift;
+        // At high rate at most one partial copy is present. Saturate
+        // just the repeated positions in value(). Scaling the entire
+        // word by the loudest pair also attenuates every single sample.
+        if (10 * k < 7 * n) {
+            int peak = 0, probe = smaller(input.length, 128);
+            for (int i = 0; i < probe; ++i)
+                peak = bounded_max(peak, std::abs(input.raw_sum(i)));
+            while ((peak >> input.scale_shift) > 127)
+                ++input.scale_shift;
+        }
         memset(mem, 0, bytes(k));
         for (int i = 0; i < k; ++i)
             if (input.raw_sum(i) < 0)

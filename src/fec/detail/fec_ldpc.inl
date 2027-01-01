@@ -332,7 +332,7 @@ template <class T> struct BP {
                 V w = mag(v), previous = input(q);
                 V h = split ? load(x + links[j].dst + l) : (w == a ? second : (w == b ? third : m));
                 V neg = (sign ^ v) < val(0) ? val(-1) : val(0);
-                h -= ((previous ^ neg) < neg) ? shr(h, Full ? 2 : t.damp) : val(0);
+                h -= ((previous ^ neg) < neg) ? shr(h, Full && !rolling ? 2 : t.damp) : val(0);
                 h = (h ^ neg) - neg;
                 V y = plus(v, h);
                 if constexpr (small && !Full) {

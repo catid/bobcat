@@ -72,17 +72,20 @@ void beamrun(const Code<W> &a, const I *q, const S *prior, int group, int it, in
 #endif
     for (int lane = 0; lane < 32; lane += chunk) {
         using Block = S __attribute__((vector_size(2 * chunk)));
+        using UBlock = uint16_t __attribute__((vector_size(2 * chunk)));
         using ByteBlock = I __attribute__((vector_size(chunk)));
+        auto u16 = [](Block v) { return __builtin_convertvector(v, UBlock); };
         auto load = [&](int i) {
             Block z;
             memcpy(&z, reinterpret_cast<const S *>(x + i) + lane, sizeof z);
             return z;
         };
-        Block value{}, best = Block{} + 3000, chosen{};
+        UBlock value{};
+        Block best = Block{} + 3000, chosen{};
         for (int i = 0; i < n; i++) {
             int d = a.column(id[i]).count();
             Block u = load(i);
-            value += (vabs(u) * 8 + logpart(u)) * S(d - 1) + S(8 * mag(q[id[i]]));
+            value += (u16(vabs(u)) * 8 + u16(logpart(u))) * uint16_t(d - 1) + uint16_t(8 * mag(q[id[i]]));
             Block score = d > 5 ? vabs(u) - 28 : vabs(u);
             auto improve = score < best;
             chosen = improve ? Block{} + S(i) : chosen;
@@ -94,14 +97,14 @@ void beamrun(const Code<W> &a, const I *q, const S *prior, int group, int it, in
                 ByteBlock previous;
                 memcpy(&previous, reinterpret_cast<const I *>(m + j) + lane, sizeof previous);
                 Block u = load(to[j]) - __builtin_convertvector(previous, Block);
-                value -= vabs(u) * 8 + logpart(u);
+                value -= u16(vabs(u)) * 8 + u16(logpart(u));
                 sum = vmin(Block{} + 16384, sum + phi(u));
                 sg ^= u;
             }
             Block h = invphi(sum);
-            value += logpart(h) + ((sg >> 15) & (16 * h));
+            value += u16(logpart(h)) + (u16(sg >> 15) & (16 * u16(h)));
         }
-        *reinterpret_cast<Block *>(energy + lane) = value;
+        memcpy(energy + lane, &value, sizeof value);
         *reinterpret_cast<Block *>(pick + lane) = chosen;
     }
     for (int l = 0; l < 32; l++) {

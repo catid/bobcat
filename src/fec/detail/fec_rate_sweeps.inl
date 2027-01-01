@@ -4,9 +4,9 @@
     // Member functions of rates::Decoder. State and limits are ISA independent.
 
     bool full() const { return in.k == b.K * z && in.n == (b.K + b.P) * z; }
-    __attribute__((noinline)) void contiguous(int scale) const {
+    __attribute__((noinline)) void contiguous(int scale, int columns = 0) const {
         using K = Kernel;
-        const int visible = b.K + b.P;
+        const int visible = columns ? columns : b.K + b.P;
         memset(x + visible * pitch, 0, count - visible * pitch * sizeof(T));
         for (int c = 0; c < visible; ++c) {
             auto *dst = x + c * pitch;
@@ -606,6 +606,19 @@
 #endif
 
     __attribute__((noinline)) void byte_row(int pos, int degree, const Params &t) const {
+#ifdef WIDE
+        // A puncture starts at zero. Only shortened lanes need the
+        // negative sentinel, and here those can only occur in column K-1.
+        if (in.n >= 32768 && 10 * in.k >= 7 * in.n && !in.first && !b.E && t.gap) {
+            int j = 0;
+            while (j < degree && b.edge[pos + j].col != b.K - 1)
+                ++j;
+            if (j == degree) {
+                Kernel::template row<0, 0, Address, true>(x, msg + pos * z, buf, map.link + pos, degree, z, t);
+                return;
+            }
+        }
+#endif
         Kernel::template row<0, 0>(x, msg + pos * z, buf, map.link + pos, degree, z, t);
     }
 

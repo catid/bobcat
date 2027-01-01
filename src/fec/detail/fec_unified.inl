@@ -212,7 +212,8 @@ static __attribute__((noinline)) bool spc_planes(unsigned n, unsigned step, cons
         for (int t = 0; t < 8; ++t) {
             V v;
             memcpy(&v, q + i + ((step * t) & 7) * plane, width);
-            packed |= U(v < 0) & uint8_t(1 << t);
+            uint8_t bit = uint8_t(1u << t);
+            packed |= U(v < 0) & bit;
         }
         __builtin_memcpy(signs + i, &packed, width);
     }
