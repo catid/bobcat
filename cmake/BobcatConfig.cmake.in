@@ -10,3 +10,18 @@ endif()
 if(TARGET bobcat::bobcat AND NOT TARGET bobcat::bobcat_fec)
     add_library(bobcat::bobcat_fec ALIAS bobcat::bobcat)
 endif()
+
+# Only consumers explicitly requesting GPU support need the toolkit.
+foreach(_part IN LISTS ${CMAKE_FIND_PACKAGE_NAME}_FIND_COMPONENTS)
+    if(_part MATCHES "^(cuda|kvrs_cuda|kvrs|batch|ir_harq)$" AND
+       EXISTS "${CMAKE_CURRENT_LIST_DIR}/bobcat_${_part}Targets.cmake")
+        if(_part MATCHES "cuda$")
+            include(CMakeFindDependencyMacro)
+            find_dependency(CUDAToolkit 12)
+        endif()
+        include("${CMAKE_CURRENT_LIST_DIR}/bobcat_${_part}Targets.cmake")
+        set(${CMAKE_FIND_PACKAGE_NAME}_${_part}_FOUND TRUE)
+    endif()
+endforeach()
+unset(_part)
+check_required_components("${CMAKE_FIND_PACKAGE_NAME}")

@@ -1,0 +1,81 @@
+# CUDA and optional decoders
+
+All switches default to off. The core CPU targets and their wire formats
+stay unchanged. Each library below has a C99 header named
+`bobcat/<library>.h`. Use separate plans for concurrent calls.
+
+| Option | Library | Function |
+| --- | --- | --- |
+| `BOBCAT_ENABLE_BATCH` | `bobcat_batch` | Decode 64 LDPC frames together |
+| `BOBCAT_ENABLE_IR_HARQ` | `bobcat_ir_harq` | Send up to three additional parity rounds |
+| `BOBCAT_ENABLE_KVRS` | `bobcat_kvrs` | Decode an outer Reed–Solomon word from symbol probabilities |
+| `BOBCAT_ENABLE_CUDA` | `bobcat_cuda` | Batch encoding and verified decoding on a GPU |
+| CUDA and KVRS | `bobcat_kvrs_cuda` | GPU soft decoding of 64/32 outer words |
+
+## Building and linking
+
+Enable individual CPU modules or use `BOBCAT_ENABLE_COMPANION_MODULES` to
+build all three. That switch leaves CUDA off. For a native build including
+the GPU use NVIDIA CUDA 12 or newer and select architectures your compiler
+supports. For example, with CUDA 13.5 run
+
+```sh
+cmake -S . -B build-gpu -DCMAKE_BUILD_TYPE=Release \
+  -DBOBCAT_ENABLE_COMPANION_MODULES=ON -DBOBCAT_ENABLE_CUDA=ON \
+  -DCMAKE_CUDA_ARCHITECTURES="89;90;103;120" \
+  -DBOBCAT_CUDA_SANITIZER_TESTS=ON
+cmake --build build-gpu
+ctest --test-dir build-gpu -R 'bobcat_(batch|ir_harq|cuda|kvrs)' --output-on-failure
+cmake --install build-gpu --prefix ./stage
+```
+
+The sanitizer option registers memcheck and racecheck tests. GPU tests
+need a device. Request only the installed components you use. For example,
+a CPU application can link these targets without CUDA discovery even from
+an installation that includes GPU libraries.
+
+```cmake
+find_package(Bobcat REQUIRED COMPONENTS batch ir_harq kvrs)
+target_link_libraries(client PRIVATE bobcat::bobcat_batch
+    bobcat::bobcat_ir_harq bobcat::bobcat_kvrs)
+```
+
+For GPU use request `cuda` or `kvrs_cuda` and link `bobcat::bobcat_cuda`
+or `bobcat::bobcat_kvrs_cuda`, respectively.
+
+## Choosing a decoder
+
+- **CPU batches.** Pack each signed Q4 frame with `bobcat_batch_pack` using
+  the same design signal-to-noise ratio as the decoder. Negative values use
+  the reflected nibble. The CUDA packing is different. The workspace query
+  counts the compact belief propagation arrays. Graph metadata, candidate
+  staging and the optional DEEP retry workspace are separate. The plan
+  selects 16, 32 or 64 lanes according to the CPU and memory budget. For
+  repeated coordinates the compact pass uses the last sample. A retry
+  uses all observations. Every delivered message must pass the callback.
+- **Incremental redundancy.** Use byte-aligned block shapes with more than
+  256 information bits and a systematic mother of length `k + 3*n` up to
+  65,536 bits. RV0 is the normal Bobcat codeword. RV1 through RV3 take
+  every third parity bit from the wider code. Supply consecutive frames
+  beginning with RV0. After RV0, the decoder uses its systematic observations
+  and the new parity. Missing columns get zero reliability. The callback
+  checks the original message for every round.
+- **CUDA.** Keep the creation device current. Calls are synchronous.
+  Use PHI for byte Q4 or PHI4 for packed input. FAST4 requires mapped
+  pinned output. The header specifies the eight magnitude levels. Very long
+  frames may require SM 90 or newer for thread block clusters. Creation
+  fails if the device lacks the required shared memory or cluster support.
+  A rejected frame leaves its message unchanged. Check each status byte.
+- **Outer code.** Koetter–Vardy decoding uses a sparse probability matrix
+  with the most likely symbol first. The CPU version allocates temporary
+  memory and requires a verifier. The CUDA version handles 64 symbols
+  carrying 28 data bytes and a little-endian IEEE CRC-32, at cost 64.
+  It assigns multiplicities on the host and checks the CRC on the GPU.
+  Both versions take host buffers. CRC detects accidental errors and does
+  not authenticate a sender.
+
+For binary audits that inspect printable strings, add
+`-DCMAKE_CUDA_FLAGS=--no-compress` with NVIDIA nvcc. This keeps device
+images inspectable at the cost of larger CUDA archives. It has no effect
+on CPU libraries. The 16-bit soft decoder selects GFNI with AVX-512 at
+runtime on supported x86 CPUs and uses NEON on little-endian AArch64.

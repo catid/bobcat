@@ -502,3 +502,18 @@ if(BOBCAT_SVE2 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR
         target_sources(bobcat_shared PRIVATE $<TARGET_OBJECTS:bobcat_sve2>)
     endif()
 endif()
+
+option(BOBCAT_ENABLE_COMPANION_MODULES "Build all optional CPU companions" OFF)
+option(BOBCAT_ENABLE_BATCH "Build the 64-frame LDPC decoder" OFF)
+option(BOBCAT_ENABLE_IR_HARQ "Build incremental redundancy support" OFF)
+
+option(BOBCAT_ENABLE_CUDA "Build CUDA acceleration" OFF)
+option(BOBCAT_ENABLE_KVRS "Build soft Reed-Solomon decoding" OFF)
+if(BOBCAT_ENABLE_COMPANION_MODULES)
+    set(BOBCAT_ENABLE_BATCH ON)
+    set(BOBCAT_ENABLE_IR_HARQ ON)
+    set(BOBCAT_ENABLE_KVRS ON)
+endif()
+if(BOBCAT_ENABLE_CUDA OR BOBCAT_ENABLE_KVRS OR BOBCAT_ENABLE_BATCH OR BOBCAT_ENABLE_IR_HARQ)
+    add_subdirectory(companions)
+endif()
