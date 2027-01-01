@@ -11,6 +11,7 @@ struct Input {
     int n, k, length, first;
     const bobcat_decode_opts_t &opts;
     int scale_shift = 0;
+    bool weak_erasures = false;
 
     bool mid_lift() const {
         return m.z == 64 && n <= 8192 && 5 * k >= n && !m.base->E &&
@@ -353,6 +354,12 @@ template <class T, bool rotating = false> struct Decoder {
     __attribute__((noinline)) void reset(int scale, int gain = 0) const {
         if (!gain)
             gain = scale <= 2 ? 16 * scale : 32;
+        if (in.weak_erasures) {
+            if constexpr (small)
+                scale *= 4;
+            else
+                gain *= 4;
+        }
         if ((small || gain == 16 || gain == 32) && !in.opts.known_mask && in.y.llr_frac_bits == 4 && in.y.soft && !in.y.repeat && z >= 64 && full())
             return contiguous(small ? scale : gain / 16);
 #ifdef WIDE
@@ -1402,7 +1409,7 @@ template <class T, bool rotating = false> struct Decoder {
     }
 
     bool short_retry() const {
-        return in.n > 2048 && in.n <= 5120 && 10 * in.k >= in.n && 100 * in.k <= 19 * in.n && b.K < b.P &&
+        return long_frames && in.n > 2048 && in.n <= 5120 && 10 * in.k >= in.n && 100 * in.k <= 19 * in.n && b.K < b.P &&
                (!b.E || (long_frames && &b == &eighth) || (long_frames && &b == &eighth_80)) && !in.opts.known_mask &&
                !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
     }
@@ -1985,7 +1992,17 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
     } else {
         y.pack(0, k, mem);
     }
-    if (greedy || !gate.opts.verify_cb || gate.cap == 1 || (n <= 2048 && m.base->K < m.base->P)) {
+    // With many erasures the weak nonzero samples can round to zero
+    // during the first check update. Use the two free bits of headroom
+    // and verify the initial slice only if it satisfies the checks.
+    if (!greedy && n <= 2048 && y.soft && y.llr_frac_bits == 4) {
+        int erased = 0, i = 0;
+        for (; i < n && std::abs(int(y.soft[i])) < 16; ++i)
+            erased += !y.soft[i];
+        input.weak_erasures = i == n && erased > n / 8;
+    }
+    if (greedy || !gate.opts.verify_cb || gate.cap == 1 || input.weak_erasures ||
+        (n <= 2048 && m.base->K < m.base->P)) {
         if (input.consistent(mem, greedy) && gate.offer(mem))
             return true;
         if (greedy)
