@@ -21,10 +21,10 @@ import (
 
 // ABI and protocol constants matching include/bobcat/bobcat.h.
 const (
-	VersionMajor         uint32 = C.BOBCAT_VERSION_MAJOR
-	VersionMinor         uint32 = C.BOBCAT_VERSION_MINOR
-	VersionPatch         uint32 = C.BOBCAT_VERSION_PATCH
-	ABIVersionConst      uint32 = C.BOBCAT_ABI_VERSION
+	VersionMajor         uint32 = C.BOBCAT_SD_VERSION_MAJOR
+	VersionMinor         uint32 = C.BOBCAT_SD_VERSION_MINOR
+	VersionPatch         uint32 = C.BOBCAT_SD_VERSION_PATCH
+	ABIVersionConst      uint32 = C.BOBCAT_SD_ABI_VERSION
 	WorkspaceAlignConst  int    = C.BOBCAT_WORKSPACE_ALIGN
 	MaxWords             int    = C.BOBCAT_MAX_WORDS
 	MaxCandidates        int    = C.BOBCAT_MAX_CANDIDATES
@@ -275,7 +275,7 @@ func VersionString() string {
 	return C.GoString(C.bobcat_sd_version_string())
 }
 
-// ABIVersion returns the compiled BOBCAT_ABI_VERSION constant (0x00010000).
+// ABIVersion returns the compiled BOBCAT_SD_ABI_VERSION constant (0x00010000).
 func ABIVersion() uint32 {
 	return uint32(C.bobcat_sd_abi_version())
 }

@@ -24,14 +24,14 @@ func cwToLLR(cw []byte, nBits uint32, mag int8) []int8 {
 }
 
 func TestMetadataExportsAndBounds(t *testing.T) {
-	if got := bobcat.VersionString(); got != "1.0.0" {
-		t.Fatalf("VersionString = %q, want 1.0.0", got)
+	if got := bobcat.VersionString(); got != "2.0.0" {
+		t.Fatalf("VersionString = %q, want 2.0.0", got)
 	}
-	if got := bobcat.ABIVersion(); got != 0x00010000 {
-		t.Fatalf("ABIVersion = %#x, want 0x00010000", got)
+	if got := bobcat.ABIVersion(); got != 0x00020000 {
+		t.Fatalf("ABIVersion = %#x, want 0x00020000", got)
 	}
-	if bobcat.ABIVersionConst != 0x00010000 {
-		t.Fatalf("ABIVersionConst = %#x, want 0x00010000", bobcat.ABIVersionConst)
+	if bobcat.ABIVersionConst != 0x00020000 {
+		t.Fatalf("ABIVersionConst = %#x, want 0x00020000", bobcat.ABIVersionConst)
 	}
 	if got := bobcat.WorkspaceAlignment(); got != 64 {
 		t.Fatalf("WorkspaceAlignment = %d, want 64", got)
@@ -58,8 +58,8 @@ func TestMetadataExportsAndBounds(t *testing.T) {
 			exports = append(exports, line)
 		}
 	}
-	if len(exports) != 23 {
-		t.Fatalf("expected 23 BOBCAT_1.0 exports, got %d", len(exports))
+	if len(exports) != 26 {
+		t.Fatalf("expected 26 BOBCAT_2.0 exports, got %d", len(exports))
 	}
 
 	if bobcat.ParamsValid(0, 0) || bobcat.ParamsValid(128, 0) || bobcat.ParamsValid(128, 129) || bobcat.ParamsValid(bobcat.MaxNBits+1, 64) {
@@ -285,7 +285,7 @@ func TestLayer2BoxplusTruthDigestAndZeroAllocHotPath(t *testing.T) {
 		}
 	})
 	if allocs != 0 {
-		t.Fatalf("expected 0 Go allocs/run on BOBCAT_1.0 hot path, got %v", allocs)
+		t.Fatalf("expected 0 Go allocs/run on BOBCAT_2.0 hot path, got %v", allocs)
 	}
 	if !bytes.Equal(payOut, payload) {
 		t.Fatalf("payload mismatch")
@@ -319,5 +319,67 @@ func TestReusablePlan(t *testing.T) {
 		if !bytes.Equal(msg, out) {
 			t.Fatal("plan round trip failed")
 		}
+	}
+}
+
+func TestPlanInfoAndQ8(t *testing.T) {
+	const n, k = 65536, 32769
+	p, err := bobcat.NewPlan(n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := p.Info()
+	if err != nil || m.NBits != n || m.KBits != k || m.WireID != bobcat.WireRates || m.EngineID != 4 ||
+		m.WireFingerprint != bobcat.WireFingerprint(n, k) || m.PlanBytes == 0 ||
+		m.ScratchBytes != 524288 || m.ScratchBytesLowRAM != 32768 || m.ScratchBytesGreedy != 8192 {
+		t.Fatalf("plan info %+v, err %v", m, err)
+	}
+	s, err := bobcat.NewScratchL1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	msg := bytes.Repeat([]byte{0x59}, (k+7)/8)
+	msg[len(msg)-1] = 1
+	out := make([]byte, len(msg))
+	cw := make([]byte, n/8)
+	if err := p.Encode(msg, cw); err != nil {
+		t.Fatal(err)
+	}
+	samples := make([]int16, n)
+	for i := range samples {
+		if cw[i/8]&(1<<(i%8)) != 0 {
+			samples[i] = -32768
+		} else {
+			samples[i] = 32767
+		}
+	}
+	opts := bobcat.NewDecodeOpts()
+	opts.Flags = bobcat.FlagLowRAM32K
+	opts.Verify = func(candidate []byte, bits uint32) bool { return bits == k && bytes.Equal(candidate, msg) }
+	for _, planned := range []bool{false, true} {
+		clear(out)
+		var d bobcat.FecDiag
+		if planned {
+			d, err = p.DecodeSoftQ8(samples, &opts, s, out)
+		} else {
+			d, err = bobcat.DecodeSoftQ8(n, k, samples, &opts, s, out)
+		}
+		if err != nil || !d.Verified() || d.VerifyCalls != 1 || !d.LowRAM32K() || !bytes.Equal(out, msg) {
+			t.Fatalf("Q8 planned=%v diag=%+v err=%v", planned, d, err)
+		}
+	}
+	if _, err = p.DecodeSoftQ8(samples[:n-1], &opts, s, out); !errors.Is(err, bobcat.ErrBufferTooSmall) || !bytes.Equal(out, msg) {
+		t.Fatalf("short Q8 input err=%v", err)
+	}
+	opts.Verify = nil
+	opts.Flags |= bobcat.FlagAllowUnverified
+	allocs := testing.AllocsPerRun(50, func() {
+		if _, err := p.DecodeSoftQ8(samples, &opts, s, out); err != nil {
+			panic(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Q8 allocations per frame = %v", allocs)
 	}
 }

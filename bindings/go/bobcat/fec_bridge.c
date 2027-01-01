@@ -112,7 +112,8 @@ bobcat_go_fec_res_t bobcat_go_fec_decode_soft(
     const void *plan,
     uint32_t n_bits,
     uint32_t k_bits,
-    const int8_t *llr_q4,
+    const void *samples,
+    size_t sample_bytes,
     uint32_t effort,
     uint32_t flags,
     uint32_t max_verify_calls,
@@ -156,9 +157,17 @@ bobcat_go_fec_res_t bobcat_go_fec_decode_soft(
         opts.known_bits = known_bits;
     }
 
-    res.status = plan
-        ? bobcat_decode_soft_with_plan(plan, llr_q4, &opts, scratch, scratch_bytes, msg_out, &res.diag)
-        : bobcat_decode_soft(n_bits, k_bits, llr_q4, &opts, scratch, scratch_bytes, msg_out, &res.diag);
+    if (sample_bytes == sizeof(int16_t)) {
+        const int16_t *q8 = (const int16_t *)samples;
+        res.status = plan
+            ? bobcat_decode_soft_q8_with_plan(plan, q8, &opts, scratch, scratch_bytes, msg_out, &res.diag)
+            : bobcat_decode_soft_q8(n_bits, k_bits, q8, &opts, scratch, scratch_bytes, msg_out, &res.diag);
+    } else {
+        const int8_t *q4 = (const int8_t *)samples;
+        res.status = plan
+            ? bobcat_decode_soft_with_plan(plan, q4, &opts, scratch, scratch_bytes, msg_out, &res.diag)
+            : bobcat_decode_soft(n_bits, k_bits, q4, &opts, scratch, scratch_bytes, msg_out, &res.diag);
+    }
     return res;
 }
 

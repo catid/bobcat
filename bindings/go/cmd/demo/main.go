@@ -14,7 +14,7 @@ func main() {
 		bobcat.VersionString(), bobcat.ABIVersion(),
 		bobcat.ISAName(bobcat.DetectedISA()), bobcat.WorkspaceAlignment())
 
-	// 1. Primary BOBCAT_1.0 (512, 256) Bit-FEC + Sip40 authentication
+	// 1. Primary BOBCAT_2.0 (512, 256) Bit-FEC + Sip40 authentication
 	{
 		const nBits, kBits uint32 = 512, 256
 		var macKey, whtKey [16]byte
@@ -67,7 +67,7 @@ func main() {
 		if !bytes.Equal(decPayload, payload) {
 			log.Fatalf("payload mismatch")
 		}
-		fmt.Printf("  [1/3 BOBCAT_1.0 (512,256)+Sip40] verified=%v effort=%d isa=%s calls=%d text=%q\n",
+		fmt.Printf("  [1/3 BOBCAT_2.0 (512,256)+Sip40] verified=%v effort=%d isa=%s calls=%d text=%q\n",
 			diag.Verified(), diag.EffortUsed, bobcat.ISAName(diag.ISAUsed), diag.VerifyCalls, string(decPayload))
 	}
 
@@ -113,7 +113,7 @@ func main() {
 		if err != nil || !bytes.Equal(out, msg) {
 			log.Fatalf("QC-LDPC decode failed: %v", err)
 		}
-		fmt.Printf("  [2/3 BOBCAT_1.0 (2048,1024) 32K] subblocks=%d/%d low_ram_32k=%v calls=%d\n",
+		fmt.Printf("  [2/3 BOBCAT_2.0 (2048,1024) 32K] subblocks=%d/%d low_ram_32k=%v calls=%d\n",
 			diag.SubblocksVerified, diag.Subblocks, diag.LowRAM32K(), diag.VerifyCalls)
 	}
 

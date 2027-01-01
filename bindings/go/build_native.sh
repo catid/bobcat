@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build static libbobcat.a (BOBCAT_1.0) and libbobcat_soft_decision.a (BOBCAT_SOFT_DECISION_1.0)
+# Build static libbobcat.a (BOBCAT_2.0) and libbobcat_soft_decision.a (BOBCAT_SOFT_DECISION_1.0)
 # via CMake with full per-TU ISA isolation strictly inside bindings/go/native/.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

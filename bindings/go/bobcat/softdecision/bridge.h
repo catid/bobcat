@@ -135,7 +135,7 @@ static inline bobcat_status_t bobcat_go_context_init(
     bobcat_isa_t requested,
     uint32_t flags
 ) {
-    return bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION);
+    return bobcat_context_init_abi(out, requested, flags, BOBCAT_SD_ABI_VERSION);
 }
 
 static inline bobcat_go_soft_res_t bobcat_go_workspace_soft_diag(

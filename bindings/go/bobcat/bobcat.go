@@ -1,6 +1,6 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat (BOBCAT_1.0 arbitrary-(n, k) Bit-FEC and Layer-2 channel helpers,
-// all 23 C99 exports). For classical standards codecs (RS1B, Golay/M17, WAVA,
+// catid/bobcat (BOBCAT_2.0 arbitrary-(n, k) Bit-FEC and Layer-2 channel helpers,
+// all 26 C99 exports). For classical standards codecs (RS1B, Golay/M17, WAVA,
 // MLSE, OSD, HF LDPC, VARA HF, BLE, RFID, TPC, QR Model 2), import subpackage
 // github.com/catid/bobcat/bindings/go/bobcat/softdecision.
 package bobcat
@@ -22,7 +22,7 @@ import (
 	"unsafe"
 )
 
-// ABI and BOBCAT_1.0 protocol constants matching include/bobcat/bobcat.h.
+// ABI and BOBCAT_2.0 protocol constants matching include/bobcat/bobcat.h.
 const (
 	VersionMajor        uint32 = C.BOBCAT_VERSION_MAJOR
 	VersionMinor        uint32 = C.BOBCAT_VERSION_MINOR
@@ -129,18 +129,18 @@ func checkStatus(st C.bobcat_status_t) error {
 type ISA uint32
 
 const (
-	ISAAuto       ISA = C.BOBCAT_ISA_AUTO
-	ISAScalar     ISA = C.BOBCAT_ISA_SCALAR
-	ISASSSE3      ISA = C.BOBCAT_ISA_SSSE3
-	ISAAVX2       ISA = C.BOBCAT_ISA_AVX2
-	ISAAVX2GFNI   ISA = C.BOBCAT_ISA_AVX2_GFNI
-	ISAAVX512     ISA = C.BOBCAT_ISA_AVX512
-	ISAAVX512GFNI ISA = C.BOBCAT_ISA_AVX512_GFNI
-	ISANEON       ISA = C.BOBCAT_ISA_NEON
+	ISAAuto        ISA = C.BOBCAT_ISA_AUTO
+	ISAScalar      ISA = C.BOBCAT_ISA_SCALAR
+	ISASSSE3       ISA = C.BOBCAT_ISA_SSSE3
+	ISAAVX2        ISA = C.BOBCAT_ISA_AVX2
+	ISAAVX2GFNI    ISA = C.BOBCAT_ISA_AVX2_GFNI
+	ISAAVX512      ISA = C.BOBCAT_ISA_AVX512
+	ISAAVX512GFNI  ISA = C.BOBCAT_ISA_AVX512_GFNI
+	ISANEON        ISA = C.BOBCAT_ISA_NEON
 	ISAWASMSIMD128 ISA = C.BOBCAT_ISA_WASM_SIMD128
 )
 
-// Effort selects a BOBCAT_1.0 soft/hard search effort tier.
+// Effort selects a BOBCAT_2.0 soft/hard search effort tier.
 type Effort uint32
 
 const (
@@ -185,12 +185,12 @@ func int16SliceForCgo(b []int16) []int16 {
 	return b
 }
 
-// VersionString returns the compiled BOBCAT_1.0 semantic version string ("1.0.0").
+// VersionString returns the compiled BOBCAT_2.0 semantic version string ("2.0.0").
 func VersionString() string {
 	return C.GoString(C.bobcat_version_string())
 }
 
-// ABIVersion returns the compiled BOBCAT_ABI_VERSION constant (0x00010000).
+// ABIVersion returns the compiled BOBCAT_ABI_VERSION constant (0x00020000).
 func ABIVersion() uint32 {
 	return uint32(C.bobcat_abi_version())
 }
@@ -220,7 +220,7 @@ func PackedBytes(bits uint32) int {
 	return int((uint64(bits) + 7) >> 3)
 }
 
-// ParamsValid reports whether (nBits, kBits) is a legal BOBCAT_1.0 code shape.
+// ParamsValid reports whether (nBits, kBits) is a legal BOBCAT_2.0 code shape.
 func ParamsValid(nBits, kBits uint32) bool {
 	return bool(C.bobcat_params_valid(C.uint32_t(nBits), C.uint32_t(kBits)))
 }
@@ -388,7 +388,7 @@ func bobcatGoFecVerifyTrampoline(handle C.uintptr_t, candPtr *C.uint8_t, candByt
 	return 0
 }
 
-// DecodeOpts configures DecodeSoft and DecodeHard. Pass nil or NewDecodeOpts() for defaults.
+// DecodeOpts configures DecodeSoft, DecodeSoftQ8 and DecodeHard. Pass nil or NewDecodeOpts() for defaults.
 type DecodeOpts struct {
 	Effort         Effort
 	Flags          uint32
@@ -448,6 +448,48 @@ func WireFingerprint(nBits, kBits uint32) uint64 {
 	return uint64(C.bobcat_wire_fingerprint(C.uint32_t(nBits), C.uint32_t(kBits)))
 }
 
+// Wire identifies the code family selected by the frame dimensions.
+type Wire uint32
+
+const (
+	WireInvalid    Wire = C.BOBCAT_WIRE_INVALID
+	WireIdentity   Wire = C.BOBCAT_WIRE_IDENTITY
+	WireRepetition Wire = C.BOBCAT_WIRE_REPETITION
+	WireSPC        Wire = C.BOBCAT_WIRE_SPC
+	WireFWHT       Wire = C.BOBCAT_WIRE_FWHT
+	WireAlgebraic  Wire = C.BOBCAT_WIRE_ALGEBRAIC
+	WireTrellis    Wire = C.BOBCAT_WIRE_TRELLIS
+	WireRates      Wire = C.BOBCAT_WIRE_RATES
+	WireHigh       Wire = C.BOBCAT_WIRE_HIGH
+)
+
+// PlanInfo reports the portable wire fingerprint and local storage sizes in bytes.
+type PlanInfo struct {
+	WireFingerprint                                                 uint64
+	NBits, KBits                                                    uint32
+	WireID                                                          Wire
+	EngineID                                                        uint32
+	PlanBytes, ScratchBytes, ScratchBytesLowRAM, ScratchBytesGreedy uint32
+}
+
+// Info returns metadata for an initialized plan.
+func (p *Plan) Info() (PlanInfo, error) {
+	if p == nil || len(p.storage) == 0 {
+		return PlanInfo{}, ErrBadState
+	}
+	var info C.bobcat_plan_info_t
+	if err := checkStatus(C.bobcat_plan_info(unsafe.Pointer(&p.storage[0]), &info)); err != nil {
+		return PlanInfo{}, err
+	}
+	return PlanInfo{
+		WireFingerprint: uint64(info.wire_fingerprint_u64),
+		NBits:           uint32(info.n_bits), KBits: uint32(info.k_bits),
+		WireID: Wire(info.wire_id), EngineID: uint32(info.engine_id),
+		PlanBytes: uint32(info.plan_bytes), ScratchBytes: uint32(info.scratch_bytes),
+		ScratchBytesLowRAM: uint32(info.scratch_bytes_low_ram), ScratchBytesGreedy: uint32(info.scratch_bytes_greedy),
+	}, nil
+}
+
 // Plan holds immutable, aligned Bit-FEC state. Use independent scratch per call.
 type Plan struct {
 	n, k    uint32
@@ -480,6 +522,14 @@ func (p *Plan) Encode(msg, codeword []byte) error {
 }
 
 func (p *Plan) DecodeSoft(llr []int8, opts *DecodeOpts, scratch *Scratch, out []byte) (FecDiag, error) {
+	if p == nil || len(p.storage) == 0 {
+		return FecDiag{}, ErrBadState
+	}
+	return decodeSoft(unsafe.Pointer(&p.storage[0]), p.n, p.k, llr, opts, scratch, out)
+}
+
+// DecodeSoftQ8 decodes one signed Q8 sample per wire bit using the cached plan.
+func (p *Plan) DecodeSoftQ8(llr []int16, opts *DecodeOpts, scratch *Scratch, out []byte) (FecDiag, error) {
 	if p == nil || len(p.storage) == 0 {
 		return FecDiag{}, ErrBadState
 	}
@@ -565,14 +615,19 @@ func DecodeSoft(nBits, kBits uint32, llrQ4 []int8, opts *DecodeOpts, scratch *Sc
 	return decodeSoft(nil, nBits, kBits, llrQ4, opts, scratch, msgOut)
 }
 
-func decodeSoft(plan unsafe.Pointer, nBits, kBits uint32, llrQ4 []int8, opts *DecodeOpts, scratch *Scratch, msgOut []byte) (FecDiag, error) {
+// DecodeSoftQ8 decodes signed int16 samples scaled by 16 relative to DecodeSoft.
+func DecodeSoftQ8(nBits, kBits uint32, llrQ8 []int16, opts *DecodeOpts, scratch *Scratch, msgOut []byte) (FecDiag, error) {
+	return decodeSoft(nil, nBits, kBits, llrQ8, opts, scratch, msgOut)
+}
+
+func decodeSoft[T int8 | int16](plan unsafe.Pointer, nBits, kBits uint32, samples []T, opts *DecodeOpts, scratch *Scratch, msgOut []byte) (FecDiag, error) {
 	if scratch == nil || scratch.state == nil {
 		return FecDiag{}, ErrBadState
 	}
 	if !ParamsValid(nBits, kBits) {
 		return FecDiag{}, ErrInvalidArg
 	}
-	if len(llrQ4) < int(nBits) || len(msgOut) < PackedBytes(kBits) {
+	if len(samples) < int(nBits) || len(msgOut) < PackedBytes(kBits) {
 		return FecDiag{}, ErrBufferTooSmall
 	}
 	eff, flags, maxCalls, isa, verifyMode, sipN, sipFID, macKey, whtKey, hasKnown, kmBuf, kbBuf, err := resolveOpts(nBits, kBits, opts)
@@ -593,13 +648,12 @@ func decodeSoft(plan unsafe.Pointer, nBits, kBits uint32, llrQ4 []int8, opts *De
 		return FecDiag{}, ErrBadState
 	}
 
-	llrBuf := int8SliceForCgo(llrQ4)
 	outBuf := byteSliceForCgo(msgOut)
 	res := C.bobcat_go_fec_decode_soft(
 		plan,
 		C.uint32_t(nBits),
 		C.uint32_t(kBits),
-		(*C.int8_t)(unsafe.Pointer(&llrBuf[0])),
+		unsafe.Pointer(&samples[0]), C.size_t(unsafe.Sizeof(samples[0])),
 		C.uint32_t(eff),
 		C.uint32_t(flags),
 		C.uint32_t(maxCalls),
@@ -617,7 +671,7 @@ func decodeSoft(plan unsafe.Pointer, nBits, kBits uint32, llrQ4 []int8, opts *De
 		st.bytes,
 		(*C.uint8_t)(unsafe.Pointer(&outBuf[0])),
 	)
-	runtime.KeepAlive(llrQ4)
+	runtime.KeepAlive(samples)
 	runtime.KeepAlive(msgOut)
 	runtime.KeepAlive(opts)
 	runtime.KeepAlive(st)
