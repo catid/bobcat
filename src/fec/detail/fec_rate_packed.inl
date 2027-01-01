@@ -627,6 +627,17 @@ struct Boundary4 {
     }
 };
 
+// A single verification must see the same completed proposal as a
+// verifier-free decode. With a list, each effort consumes a prefix of
+// the full schedule. Later passes are reserved for DEEP.
+inline int first_pass_limit(int maximum, const Gate &gate) {
+    return (maximum * (int(gate.opts.effort) + 1) + 3) / 4;
+}
+
+inline bobcat_effort_t iteration_effort(int iteration, int maximum) {
+    return static_cast<bobcat_effort_t>(4 * (iteration - 1) / maximum);
+}
+
 // Four-bit edge messages. Two sockets share each byte at the same lane.
 struct Nibbles {
     static constexpr i16 kLevels[16] = {
@@ -862,10 +873,12 @@ struct Nibbles {
             }
         };
 
-        const int max_passes = (gate.opts.verify_cb) ? 3 : 1;
+        const bool list = gate.opts.verify_cb && gate.cap > 1;
+        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 : 1;
         static constexpr int kScales[3] = {4, 2, 3};
 
         for (int pass = 0; pass < max_passes; ++pass) {
+            gate.stage = gate.opts.effort;
             if (bnd_bytes) std::memset(bnd.base, 0, size_t(bnd_bytes));
             int ch_scale = kScales[pass];
             bool rev = (pass == 2);
@@ -873,6 +886,12 @@ struct Nibbles {
             if (pass > 0 && groups > 1) rounds = std::max(6, groups + 2);
 
             for (int q = 1; q <= rounds; ++q) {
+                if (list && groups > 1) {
+                    const int tier = pass || q > 4 ? 3 : q > 2 ? 2 : q - 1;
+                    if (tier > int(gate.opts.effort))
+                        return false;
+                    gate.stage = static_cast<bobcat_effort_t>(tier);
+                }
                 for (int group = 0; group < groups; ++group) {
                     std::memset(edge_data, 0, size_t(edge_bytes));
                     if (use_hub_cache) std::memset(hubs, 0, size_t(hub_bytes));
@@ -881,24 +900,32 @@ struct Nibbles {
                     else it_cap = (q == rounds) ? 64 : (q <= 2 ? 16 : 24);
 
                     bool packed_last = false;
-                    for (int it = 1; it <= gate.low_limit(it_cap); ++it) {
+                    const int limit = list && groups > 1 ? it_cap : first_pass_limit(it_cap, gate);
+                    int it = 1;
+                    for (; it <= limit; ++it) {
                         bool likely_closed = sweep_group(group, ch_scale, rev);
                         // Fast zero-overhead syndrome gate: only run pack_group when likely closed or on final iter!
                         if (likely_closed) {
                             pack_group(group, ch_scale, false);
                             packed_last = true;
-                            if (g.check_closed(hard, tail, group, groups)) break;
+                            if (g.check_closed(hard, tail, group, groups)) {
+                                if (list && groups == 1 && !pass)
+                                    gate.stage = iteration_effort(it, it_cap);
+                                break;
+                            }
                         } else {
                             packed_last = false;
                         }
                     }
+                    if (list && it > limit && limit < it_cap)
+                        return false;
                     if (!packed_last) pack_group(group, ch_scale, false);
                     if (groups > 1) pack_group(group, ch_scale, true);
                 }
                 bool done = g.check_closed(hard, tail, 0, 1);
                 u8 *out = hard + g.first * (g.z >> 3);
                 if (g.k & 7) out[g.k >> 3] &= u8((1u << (g.k & 7)) - 1);
-                if ((gate.opts.verify_cb || done || (q == rounds && pass == max_passes - 1)) && gate.offer(out))
+                if ((list || done || q == rounds) && gate.offer(out))
                     return true;
                 if (done) break;
 
@@ -1267,9 +1294,11 @@ struct CheckPackets {
 
         const int base_scale = (pl.mode == P2_16B) ? 4 : 2;
         const int base_clip  = (pl.mode == P2_16B) ? 160 : 60;
-        const int max_passes = gate.opts.verify_cb ? 3 : 1;
+        const bool list = gate.opts.verify_cb && gate.cap > 1;
+        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 : 1;
 
         for (int pass = 0; pass < max_passes; ++pass) {
+            gate.stage = gate.opts.effort;
             int ch_scale = (pass == 0) ? base_scale : (pass == 1 ? std::max(1, base_scale / 2) : (base_scale * 3) / 2);
             bool rev = (pass == 2);
 
@@ -1279,24 +1308,30 @@ struct CheckPackets {
                 if (use_hub_i16) std::memset(hubs16, 0, size_t(hub_bytes));
                 int it_cap = (pass == 0) ? 156 : 96;
                 int finish_it = (pass == 0) ? 124 : 64;
-                for (int it = 1; it <= gate.low_limit(it_cap); ++it) {
+                const int limit = first_pass_limit(it_cap, gate);
+                int it = 1;
+                for (; it <= limit; ++it) {
                     int sc = (it > finish_it) ? std::max(1, ch_scale / 2) : ch_scale;
                     if (sweep_unsplit(sc, base_clip, rev)) {
                         pack_unsplit(sc, base_clip);
                         if (g.check_closed(hard, tail, 0, 1)) {
                             u8 *out = hard + g.first * (g.z >> 3);
                             if (g.k & 7) out[g.k >> 3] &= u8((1u << (g.k & 7)) - 1);
+                            if (list && !pass)
+                                gate.stage = iteration_effort(it, it_cap);
                             if (gate.offer(out)) return true;
                             break;
                         }
                     }
                 }
-                if (gate.opts.verify_cb || pass == max_passes - 1) {
-                    pack_unsplit(std::max(1, ch_scale / 2), base_clip);
-                    u8 *out = hard + g.first * (g.z >> 3);
-                    if (g.k & 7) out[g.k >> 3] &= u8((1u << (g.k & 7)) - 1);
-                    if (gate.offer(out)) return true;
-                }
+                // An open partial pass is not a proposal in the full list.
+                // A rejected closure retains its half-scale alternative.
+                if (list && it > limit && limit < it_cap)
+                    return false;
+                pack_unsplit(std::max(1, ch_scale / 2), base_clip);
+                u8 *out = hard + g.first * (g.z >> 3);
+                if (g.k & 7) out[g.k >> 3] &= u8((1u << (g.k & 7)) - 1);
+                if (gate.offer(out)) return true;
 
             }
         }
