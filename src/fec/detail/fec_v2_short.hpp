@@ -20,7 +20,7 @@ inline constexpr int kWords = kMaxN / 64;
 inline constexpr int kBytes = kMaxN / 8;
 inline constexpr int kMaxT = kMaxN;
 
-inline constexpr int bit_bytes(const u8 *buf, int i) noexcept {
+static constexpr int bit_bytes(const u8 *buf, int i) noexcept {
     return (buf[i >> 3] >> (i & 7)) & 1;
 }
 inline constexpr void set_bit_bytes(u8 *buf, int i, int b) noexcept {
