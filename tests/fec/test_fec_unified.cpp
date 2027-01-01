@@ -147,26 +147,29 @@ void sparse_list(unsigned n, unsigned k) {
         }
     }
 }
-void progression(int n, int k, int stride, bool payload_only = false) {
+void progression(int n, int k, bool pinned = false) {
     unsigned seed = 7;
     for (int i = 0; i < (k + 7) / 8; ++i)
         msg[i] = uint8_t(i * 157 + 13);
     if (k % 8)
         msg[k / 8] &= (1u << (k % 8)) - 1;
+    if (bobcat_encode(n, k, msg, word) != BOBCAT_OK)
+        std::abort();
+    // Weak systematic bits, strong parity and a sparse set of contradictory
+    // checks. The two pinned payload positions also have strong wrong signs.
     for (int i = 0; i < n; ++i) {
-        int span = payload_only ? k : n;
-        int j = i < span ? i / 8 * stride % (span / 8) * 8 + i % 8 : i;
         seed = seed * 1664525u + 1013904223u;
-        q[i] = j < k ? ((msg[j / 8] >> (j % 8) & 1) ? -1 : 1) : (seed >> 31 ? -95 : 95);
-        if (payload_only && (j == 26 || j == 29))
-            q[i] = int8_t(-60 * q[i]);
+        int sign = (word[i / 8] >> (i % 8) & 1) ? -1 : 1;
+        q[i] = int8_t(sign * (i < k ? 1 : seed >> 26 ? 95 : -95));
+        if (pinned && (i == 26 || i == 29))
+            q[i] = int8_t(-60 * sign);
     }
     for (unsigned flags : {0u, BOBCAT_FLAG_LOW_RAM_32K})
         for (unsigned cap : {1u, 2u, 5u, 64u}) {
             auto opts = bobcat_decode_opts_default();
             opts.flags = flags;
             uint8_t mask[128]{};
-            if (payload_only) {
+            if (pinned) {
                 mask[3] = 0x24;
                 opts.known_mask = mask;
                 opts.known_bits = msg;
@@ -185,8 +188,19 @@ void progression(int n, int k, int stride, bool payload_only = false) {
                 auto bytes = bobcat_scratch_bytes(n, k, opts.effort, flags);
                 bobcat_diag_t diag{};
                 bool ok = bobcat_decode_soft(n, k, q, &opts, storage, bytes, out, &diag) == BOBCAT_OK;
-                if (diag.verify_calls > cap || (accepted && !ok) || (ok && !exact(out, k, nullptr)))
+                if (diag.verify_calls > cap || (cap > 1 && accepted && !ok) ||
+                    (ok && !exact(out, k, nullptr)))
                     std::abort();
+                if (cap == 1) {
+                    if (bobcat_fec_plan_init(n, k, plan, sizeof plan) != BOBCAT_OK)
+                        std::abort();
+                    bobcat_diag_t cached{};
+                    const bool planned = bobcat_decode_soft_with_plan(
+                        plan, q, &opts, storage, bytes, out, &cached) == BOBCAT_OK;
+                    if (planned != ok || (ok && !exact(out, k, nullptr)) ||
+                        std::memcmp(&cached, &diag, sizeof diag))
+                        std::abort();
+                }
                 accepted = ok;
             }
             if (cap >= 5 && !accepted)
@@ -208,7 +222,7 @@ void primary_budget() {
             bobcat_diag_t diag{};
             std::memset(out, 165, k / 8);
             if (bobcat_decode_soft(1024, k, q, &opts, storage, sizeof storage, out, &diag) == BOBCAT_OK ||
-                diag.verify_calls != (cap == 1 ? 0u : cap == 2 ? 1u : 2u))
+                diag.verify_calls != (k == 768 ? std::min(2u, cap) : 1u))
                 std::abort();
             opts.effort = BOBCAT_EFFORT_DEEP;
             if (bobcat_decode_soft(1024, k, q, &opts, storage, sizeof storage, out, &diag) == BOBCAT_OK ||
@@ -392,11 +406,11 @@ int main(int argc, char **argv) {
         single_call();
         trellis_prefix();
         primary_budget();
-        progression(2048, 257, 5);
-        progression(2048, 512, 5);
-        progression(1024, 820, 1);
-        progression(1024, 768, 5, true);
-        progression(1024, 896, 3, true);
+        progression(2048, 257);
+        progression(2048, 512);
+        progression(1024, 820);
+        progression(1024, 768, true);
+        progression(1024, 896, true);
         for (int n : {641, 680, 700, 736, 767})
             for (int k = n / 3 + 1; k <= 256; ++k)
                 check(n, k, false, false, true);

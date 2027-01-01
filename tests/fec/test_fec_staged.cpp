@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <algorithm>
 #include <bobcat/bobcat.h>
@@ -51,7 +51,7 @@ void high_rate(int n, int k, unsigned flags) {
     for (unsigned cap : {64u, 32u, 14u, 2u, 1u}) {
         opts.max_verify_calls = cap;
         Trace previous;
-        auto run = [&](int e, Trace &t) {
+        auto run = [&](int e, Trace &t, bool cached = true) {
             opts.effort = bobcat_effort_t(e);
             opts.verify_ctx = &t;
             uint8_t out[128];
@@ -59,7 +59,8 @@ void high_rate(int n, int k, unsigned flags) {
             auto size = bobcat_scratch_bytes(n, k, opts.effort, flags);
             CHECK(size && size <= (flags ? 32768u : 524288u));
             bobcat_diag_t d{};
-            auto rc = bobcat_decode_soft_with_plan(plan, q, &opts, scratch, size, out, &d);
+            auto rc = cached ? bobcat_decode_soft_with_plan(plan, q, &opts, scratch, size, out, &d)
+                             : bobcat_decode_soft(n, k, q, &opts, scratch, size, out, &d);
             CHECK(d.verify_calls == t.count && t.count <= cap);
             if (t.accept) {
                 CHECK(rc == BOBCAT_OK && t.count == t.accept && int(d.effort_used) == e);
@@ -73,7 +74,13 @@ void high_rate(int n, int k, unsigned flags) {
         for (int e = 0; e <= 3; ++e) {
             Trace t;
             run(e, t);
-            previous.matches(t, (k + 7) / 8);
+            if (cap == 1) {
+                Trace raw;
+                run(e, raw, false);
+                CHECK(t.count == 1 && raw.count == 1);
+                raw.matches(t, (k + 7) / 8);
+            } else
+                previous.matches(t, (k + 7) / 8);
             if (cap == 64)
                 full[e] = t;
             else if (cap > 2) {
@@ -94,23 +101,33 @@ void high_rate(int n, int k, unsigned flags) {
     }
 }
 
-// A strong, noisy frame that stalls through the last compact BP retry.
-// The final restricted projection recovers the original nonzero word.
-void punctured(bool distinct) {
+// Replay two noisy channels as well as two systematic bursts on the
+// same punctured code. The bursts first recover in the DEEP Gray list.
+void punctured(bool distinct, bool burst) {
     constexpr int n = 1024, k = 552;
     uint8_t input[k / 8], wire[n / 8], out[k / 8];
     for (unsigned i = 0; i < sizeof input; ++i)
         input[i] = uint8_t(i * 73 + 5);
     CHECK(bobcat_encode(n, k, input, wire) == BOBCAT_OK);
     int8_t q[n];
-    uint32_t seed = distinct ? 93165033 : 93165624;
+    uint32_t seed = burst ? 93165001 : distinct ? 93165033 : 93165624;
     for (int i = 0; i < n; ++i) {
-        int v = (distinct ? 27 : 29) - 124;
+        int v = (burst ? 25 : distinct ? 27 : 29) - 124;
         for (int j = 0; j < 8; ++j) {
             seed = 1664525u * seed + 1013904223u;
             v += int(seed >> 27);
         }
         q[i] = int8_t(std::clamp((wire[i / 8] >> (i % 8) & 1) ? -v : v, -127, 127));
+    }
+    if (burst) {
+        int errors = distinct ? 43 : 1;
+        for (int i = 0; i < k; ++i) {
+            int sign = input[i / 8] >> (i % 8) & 1 ? -1 : 1;
+            int magnitude = i < 6 ? i + 1 : 16;
+            if (i < 6 && ((errors >> i) & 1))
+                sign = -sign;
+            q[i] = int8_t(sign * magnitude);
+        }
     }
     auto opts = bobcat_decode_opts_default();
     opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
@@ -130,8 +147,7 @@ void punctured(bool distinct) {
             CHECK(rc == BOBCAT_OK && d.effort_used == BOBCAT_EFFORT_DEEP);
             CHECK(trace.count == trace.accept);
             CHECK(!std::memcmp(out, trace.candidates[trace.count - 1], sizeof out));
-            if (!distinct)
-                CHECK(!std::memcmp(out, input, sizeof out));
+            CHECK(!std::memcmp(out, input, sizeof out));
         } else {
             CHECK(rc != BOBCAT_OK);
             for (auto b : out)
@@ -142,24 +158,29 @@ void punctured(bool distinct) {
     run(prefix, 64, BOBCAT_EFFORT_BALANCED);
     run(all, 64, BOBCAT_EFFORT_DEEP);
     prefix.matches(all, sizeof out);
-    CHECK(all.count > prefix.count);
-    if (distinct) {
-        // Only the hard decision precedes the two distinct projections.
-        // Reject the lower-cost projection and accept the other one.
-        CHECK(prefix.count == 1 && all.count == 3);
-        CHECK(all.candidates[1][0] == 0x25 && all.candidates[2][0] == 0x05);
-        last.accept = 3;
-        run(last, 3, BOBCAT_EFFORT_DEEP);
-        last.matches(all, sizeof out);
+    CHECK(prefix.count == 2 && all.count == 64);
+    run(one, 1, BOBCAT_EFFORT_DEEP);
+    CHECK(one.count == 1);
+    if (!burst) {
+        CHECK(all.candidates[0][0] == (distinct ? 0x05 : 0x04));
+        CHECK(all.candidates[1][0] == (distinct ? 0x07 : 0xa4));
+        Trace replay;
+        run(replay, 64, BOBCAT_EFFORT_DEEP);
+        replay.matches(all, sizeof out);
+        CHECK(replay.count == all.count);
         return;
     }
-    for (unsigned i = prefix.count; i < all.count; ++i)
+    for (unsigned i = 0; i < all.count; ++i)
         if (!std::memcmp(all.candidates[i], input, sizeof input))
             last.accept = i + 1;
-    CHECK(last.accept > prefix.count);
-    run(last, 64, BOBCAT_EFFORT_DEEP);
-    one.accept = 1;
-    run(one, 1, BOBCAT_EFFORT_DEEP);
+    CHECK(last.accept == (distinct ? 52u : 3u));
+    CHECK(all.candidates[last.accept - 2][0] == (distinct ? 0x07 : 0x09));
+    Trace short_list;
+    run(short_list, last.accept - 1, BOBCAT_EFFORT_DEEP);
+    CHECK(short_list.count == last.accept - 1);
+    short_list.matches(all, sizeof out);
+    run(last, last.accept, BOBCAT_EFFORT_DEEP);
+    last.matches(all, sizeof out);
 }
 
 void exercise(int n, int pattern) {
@@ -253,7 +274,8 @@ void exercise(int n, int pattern) {
                 run(planned, e, 1, true);
                 CHECK(planned.count == limited.count);
                 planned.matches(limited, k / 8);
-                limited.matches(single, k / 8);
+                if (e == 3)
+                    limited.matches(single, k / 8);
                 CHECK(limited.count >= previous_single);
                 previous_single = limited.count;
                 if (e == 3)
@@ -264,8 +286,7 @@ void exercise(int n, int pattern) {
                     run(first, e, 1, false);
                     first.matches(limited, k / 8);
                 }
-                if (n == 1024)
-                    continue;
+                continue;
             }
             CHECK(limited.count == std::min(cap, prefix.count));
             limited.matches(prefix, k / 8);
@@ -281,12 +302,14 @@ void exercise(int n, int pattern) {
 } // namespace
 
 int main() {
-    punctured(false);
-    punctured(true);
+    for (bool burst : {false, true}) {
+        punctured(false, burst);
+        punctured(true, burst);
+    }
     for (unsigned flags : {0u, BOBCAT_FLAG_LOW_RAM_32K}) {
-        high_rate(768, 576, flags);
-        high_rate(769, 513, flags);
-        high_rate(1024, 768, flags);
+        high_rate(768, 614, flags);
+        high_rate(769, 615, flags);
+        high_rate(1024, 820, flags);
     }
     for (int n : {1024, 2048})
         for (int pattern = 0; pattern < 12; ++pattern)

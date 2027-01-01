@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 
@@ -73,7 +73,8 @@ bool decode(int n, int k, int e, bool low, bool cached, bool verify, bool clean 
             CHECK(d.verify_calls == 1 && d.effort_used == BOBCAT_EFFORT_ULTRA_FAST);
     } else {
         CHECK(d.verify_calls == 0 && !d.subblocks_verified);
-        CHECK(d.effort_used == o.effort || (converged && d.effort_used < o.effort && accept(result, k, nullptr)));
+        CHECK(d.effort_used == o.effort ||
+              ((low || converged) && d.effort_used < o.effort && accept(result, k, nullptr)));
         CHECK((d.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST) && !(d.flags_out & BOBCAT_DIAG_FLAG_VERIFIED));
     }
     for (int i = 0; i < 64; ++i)
@@ -88,36 +89,73 @@ void effort() {
         int n, k, id, level, scale, tier;
         bool low;
     };
+    // The shared single-pass High policy at 4096/3840 and 4096/3968
+    // has the same BALANCED and DEEP unverified search in full memory.
     constexpr Replay frames[] = {
-        {1024, 512, 12, 295, 17, 1, false},   {1024, 512, 3, 295, 17, 2, false},
-        {1024, 512, 8, 295, 17, 3, false},   {2048, 1024, 30, 321, 18, 1, false},
-        {2048, 1024, 8, 321, 18, 2, false},  {2048, 1024, 205, 321, 18, 3, false},
-        {4096, 2048, 7, 292, 17, 1, false},   {4096, 2048, 15, 292, 17, 2, false},
-        {4096, 2048, 52, 292, 17, 3, false},  {8192, 4096, 2, 288, 17, 1, false},
-        {8192, 4096, 3, 288, 17, 2, false},   {8192, 4096, 7, 288, 17, 3, false},
-        {1024, 512, 12, 295, 17, 1, true},   {1024, 512, 3, 295, 17, 2, true},
-        {1024, 512, 17, 295, 17, 3, true},   {2048, 1024, 6, 295, 17, 1, true},
-        {2048, 1024, 35, 295, 17, 2, true},   {2048, 1024, 11, 295, 17, 3, true},
-        {4096, 2048, 15, 295, 17, 1, true},   {4096, 2048, 45, 295, 17, 2, true},
-        {4096, 2048, 7, 295, 17, 3, true},    {8192, 4096, 9, 295, 17, 1, true},
-        {4096, 512, 122, 59, 8, 1, false},    {4096, 512, 23, 59, 8, 2, false},
-        {4096, 512, 2, 59, 8, 3, false},      {4096, 1024, 4, 138, 12, 1, true},
-        {4096, 1024, 78, 138, 12, 2, true},  {4096, 1024, 292, 138, 12, 3, true},
-        {4096, 3072, 17, 623, 25, 1, false}, {4096, 3072, 61, 623, 25, 2, false},
+        {1024, 512, 32, 295, 17, 3, false},
+        {1024, 512, 46, 295, 17, 2, false},
+        {1024, 512, 79, 295, 17, 1, false},
+        {2048, 1024, 22, 321, 18, 2, false},
+        {2048, 1024, 11, 311, 18, 1, false},
+        {2048, 1024, 128, 311, 18, 3, false},
+        {4096, 2048, 4, 292, 17, 3, false},
+        {4096, 2048, 13, 292, 17, 2, false},
+        {4096, 2048, 41, 292, 17, 1, false},
+        {8192, 4096, 2, 288, 17, 2, false},
+        {8192, 4096, 17, 288, 17, 3, false},
+        {8192, 4096, 30, 288, 17, 1, false},
+        {1024, 512, 4, 295, 17, 1, true},
+        {1024, 512, 62, 295, 17, 2, true},
+        {1024, 512, 6, 286, 17, 3, true},
+        {2048, 1024, 1, 295, 17, 1, true},
+        {2048, 1024, 70, 295, 17, 2, true},
+        {2048, 1024, 125, 286, 17, 3, true},
+        {4096, 2048, 2, 295, 17, 1, true},
+        {4096, 2048, 15, 295, 17, 2, true},
+        {4096, 2048, 55, 286, 17, 3, true},
+        {8192, 4096, 3, 295, 17, 1, true},
+        {8192, 4096, 13, 295, 17, 2, true},
+        {8192, 4096, 60, 286, 17, 3, true},
+        {4096, 512, 2, 59, 8, 3, false},
+        {4096, 512, 23, 59, 8, 2, false},
+        {4096, 512, 122, 59, 8, 1, false},
+        {4096, 1024, 4, 138, 12, 1, true},
+        {4096, 1024, 78, 138, 12, 2, true},
+        {4096, 1024, 13, 133, 12, 3, true},
         {4096, 3072, 3, 623, 25, 3, false},
-        {8192, 7168, 46, 908, 30, 3, false}, {16384, 14336, 5311, 919, 30, 3, false},
-        {4096, 3413, 9, 793, 28, 1, false},   {4096, 3413, 23, 793, 28, 2, false},
+        {4096, 3072, 17, 623, 25, 1, false},
+        {4096, 3072, 61, 623, 25, 2, false},
+        {8192, 7168, 46, 908, 30, 3, false},
+        {8192, 7168, 61, 908, 30, 2, false},
+        {8192, 7168, 151, 908, 30, 1, false},
+        {16384, 14336, 2, 891, 30, 2, false},
+        {16384, 14336, 26, 891, 30, 1, false},
+        {16384, 14336, 28, 891, 30, 3, false},
+        {4096, 3413, 9, 793, 28, 1, false},
         {4096, 3413, 17, 793, 28, 3, false},
-        {4096, 2560, 16, 416, 20, 1, false},  {4096, 2560, 50, 416, 20, 2, false},
-        {4096, 2560, 21, 416, 20, 3, false},  {4096, 3724, 5, 1080, 34, 3, false},
-        {4096, 3840, 4, 1286, 36, 1, false},  {4096, 3840, 40, 1286, 36, 2, false},
-        {4096, 3840, 169, 1286, 36, 3, false},  {4096, 3968, 85, 1619, 40, 1, false},
-        {4096, 3968, 295, 1619, 40, 2, false}, {4096, 3968, 401, 1619, 40, 3, false},
-        {4096, 3968, 181, 1620, 40, 1, true},  {4096, 3968, 146, 1620, 40, 2, true},
-        {4096, 3968, 2080, 1620, 40, 3, true},
-        {4096, 4032, 17, 1992, 45, 1, false},  {8192, 7680, 1, 1286, 36, 1, false},
-        {8192, 7680, 26, 1286, 36, 2, false}, {8192, 7680, 13, 1286, 36, 3, false},
+        {4096, 3413, 23, 793, 28, 2, false},
+        {4096, 2560, 8, 416, 20, 1, false},
+        {4096, 2560, 21, 416, 20, 3, false},
+        {4096, 2560, 50, 416, 20, 2, false},
+        {4096, 3724, 5, 1080, 34, 3, false},
+        {4096, 3724, 11, 1080, 34, 1, false},
+        {4096, 3724, 69, 1080, 34, 2, false},
+        {4096, 3840, 1, 1286, 36, 1, false},
+        {4096, 3840, 3, 1286, 36, 2, false},
+        {4096, 3968, 3, 1619, 40, 2, false},
+        {4096, 3968, 13, 1619, 40, 1, false},
+        {4096, 3968, 3, 1620, 40, 3, true},
+        {4096, 3968, 13, 1620, 40, 1, true},
+        {4096, 3968, 55, 1620, 40, 2, true},
+        {4096, 4032, 4, 1992, 45, 1, false},
+        {4096, 4032, 17, 1992, 45, 2, false},
+        {4096, 4032, 141, 1932, 45, 3, false},
+        {8192, 7680, 1, 1286, 36, 1, false},
+        {8192, 7680, 26, 1286, 36, 2, false},
+        {8192, 7680, 66, 1286, 36, 3, false},
+        {8192, 7680, 1, 1258, 35, 1, true},
         {8192, 7680, 13, 1258, 35, 3, true},
+        {8192, 7680, 128, 1258, 35, 2, true},
     };
     for (auto [n, k, id, level, scale, tier, low] : frames) {
         samples(n, k, id, level, scale);
@@ -398,11 +436,21 @@ void compact_prefix(int n, int k) {
             CHECK(current.count >= prior.count);
             for (int i = 0; i < current.count; ++i) {
                 CHECK(valid_pins(current.word[i], k, nullptr));
-                if (i < prior.count)
+                if (cap > 1 && i < prior.count)
                     CHECK(!std::memcmp(current.word[i], prior.word[i], nb));
                 std::memcpy(prior.word[i], current.word[i], nb);
             }
             prior.count = current.count;
+            if (cap == 1) {
+                // A single proposal can change as the search deepens.
+                // The plan and direct paths must make the same choice.
+                current.count = 0;
+                bobcat_diag_t direct{};
+                CHECK(bobcat_decode_soft(n, k, q, &o, state, 32768, result, &direct) == rc);
+                CHECK(current.count == prior.count && !std::memcmp(&d, &direct, sizeof(d)));
+                for (int j = 0; j < current.count; ++j)
+                    CHECK(!std::memcmp(current.word[j], prior.word[j], nb));
+            }
             for (size_t i = 0; i < nb; ++i)
                 CHECK(result[i] == 0x5c);
             for (int i = 0; i < 64; ++i)

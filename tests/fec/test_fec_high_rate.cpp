@@ -1,7 +1,8 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 #include "../../src/fec/detail/fec_platform.hpp"
+#include "../../src/fec/detail/fec_wire_v2.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -323,10 +324,8 @@ void conditioned(int n, int p, int soft_count) {
         memset(output, 0xe3, sizeof output);
         // Vary only discarded observations by 2048 in total.
         // A fixed position cannot affect the ordering of free bits.
-        for(int i=0;i<n;++i) {
-            int pos = n == 4096 ? (((i & -8) * 5 + 8*(i&7)) & 4095) + (i&7) : i;
-            if(pos>=2000 && pos<2032)q[i]=pass?-64:64;
-        }
+        for (int i = 2000; i < 2032; ++i)
+            q[i] = pass ? -64 : 64;
         Byte fill = pass ? 0x37 : 0xd5;
         memset(workspace, fill, sizeof workspace);
         opts.isa = pass ? BOBCAT_ISA_AUTO : BOBCAT_ISA_SCALAR;
@@ -363,22 +362,14 @@ void exercise(int n, int p, bool reject) {
     CHECK(bobcat_encode(n, k, message, wire) == BOBCAT_OK);
     memset(copy, 0, bytes(n));
     memcpy(copy, message, bytes(k));
-    bool spread = n == 4096 && (p == 64 || p == 128 || p == 256);
-    if (!spread) {
-        high::encode(n, k, copy, copy);
-        CHECK(!std::memcmp(copy, wire, bytes(n)));
-    }
+    high::encode(n, k, copy, copy);
+    CHECK(!std::memcmp(copy, wire, bytes(n)));
     CHECK(bobcat_encode_with_plan(plan, message, copy) == BOBCAT_OK);
     CHECK(!std::memcmp(copy, wire, bytes(n)));
-    for (int i = 0; i < n; ++i) {
-        int stride = p == 256 ? 3 : p == 128 ? 5 : 15;
-        int pos = spread ? (((i & -8) * stride + 8 * (i & 7)) & 4095) + (i & 7) : i;
-        if (pos < k)
-            CHECK(get(message, pos) == get(wire, i));
-    }
+    for (int i = 0; i < k; ++i)
+        CHECK(get(message, i) == get(wire, i));
     CHECK(!(n % 8) || !(wire[n / 8] >> (n % 8)));
-    if (!spread)
-        matrix(n, k);
+    matrix(n, k);
     auto opts = bobcat_decode_opts_default();
     opts.known_mask = mask;
     opts.known_bits = message;
@@ -470,7 +461,7 @@ void saturated(int n, int p, bool repeated = false) {
             auto rc = bobcat_decode_soft(n, k, q, &opts, flags ? small : full,
                                          flags ? sizeof small : sizeof full, output, &d);
             CHECK(rc == BOBCAT_OK && !std::memcmp(output, message, bytes(k)));
-            CHECK(audit.calls == (cap == 1 || n == 4096 ? 1 : 2) && int(d.verify_calls) == audit.calls);
+            CHECK(audit.calls == (cap == 1 ? 1 : 2) && int(d.verify_calls) == audit.calls);
         }
     opts.flags = BOBCAT_FLAG_GREEDY_ONLY;
     audit.calls = 0;
