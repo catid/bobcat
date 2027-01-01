@@ -10,9 +10,9 @@
 
 ## Why Bobcat?
 
-- **Closer to capacity and faster than fixed-table codecs:** Matches or beats the 1% block-loss threshold across all 26 tested shapes (`n = 48` to `64,800` bits) against open-source `Liquid-DSP`, `srsRAN`, `AFF3CT`, `turbofec`, `ft8_lib`, Wi-Fi `802.11n/ac` LDPC, and `DVB-S2` LDPC — while decoding single frames **2.1×–43.1× faster than `AFF3CT` 5G `CA-SCL-32`** (`n ≥ 128`), **3.6×–11.9× faster than LTE / `AFF3CT` Turbo** (`n ≥ 1,024`), **45.5×–124.4× faster than Wi-Fi LDPC**, and **7.6×–12.7× faster than `DVB-S2` `AVX2`**.
+- **Closer to capacity and faster than fixed-table codecs:** Matches or beats the 1% block-loss threshold across all 26 tested shapes (`n = 48` to `64,800` bits) against open-source `Liquid-DSP`, `srsRAN`, `AFF3CT`, `turbofec`, `ft8_lib`, Wi-Fi `802.11n/ac` LDPC, and `DVB-S2` LDPC — while decoding single frames **2.2×–44.2× faster than `AFF3CT` 5G `CA-SCL-32`** (`n ≥ 128`), **3.8×–12.2× faster than LTE / `AFF3CT` Turbo** (`n ≥ 1,024`), **47.6×–123.5× faster than Wi-Fi LDPC**, and **12.9×–16.7× faster than `DVB-S2` `AVX2`**.
 - **Free to use and patent-clean:** Permissive [BSD-3-Clause](LICENSE) license with an explicit [royalty-free patent grant and non-assertion pledge](PATENTS.md), built strictly from pre-2006 prior art and public defensive disclosures — zero royalties, zero GPL copyleft, and zero 3GPP SEP traps.
-- **Zero dependencies and small footprint:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) fitting inside `8 KiB` greedy, `32 KiB` low-RAM, or `≤ 512 KiB` default scratch, with immutable reusable plans (`0.20–0.52 µs` clean short-frame fastpath).
+- **Zero dependencies and small footprint:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) fitting inside `8 KiB` greedy, `32 KiB` low-RAM, or `≤ 512 KiB` default scratch, with immutable reusable plans (`0.20–0.50 µs` clean short-frame fastpath).
 - **Bit-exact SIMD across CPUs, browsers, and GPUs:** Automatic runtime dispatch across Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON (plus opt-in ARMv9 SVE2), and zero-import WebAssembly SIMD128 (plus opt-in Relaxed SIMD; **38,746 bytes** at `-O3` or **32,495 bytes** at `-Oz` with Brotli quality 11 in the compact `AirGap` profile), with C99, C++20, [Python](bindings/python/README.md), [Rust](bindings/rust/README.md), [Go](bindings/go/README.md), and WebAssembly bindings plus opt-in [CUDA & batch modules](docs/CUDA_AND_COMPANIONS.md).
 - **Uniquely flexible and formally verified:** Any `(n, k)` down to the single bit from two integers alone, backed by [95 machine-checked Lean 4 theorems](proofs/bobcat_bounds/README.md) (`0` `sorry`) covering mathematical bounds, candidate deduplication, and verifier admission rules.
 
@@ -24,16 +24,16 @@ Each row below gives **Bobcat `DEEP` / comparison decoder** on single frames (`B
 
 | Shape `n/k` | Check bits | 1% loss `Es/N₀`, dB | Zen 5 `p50` decode, µs | Comparison decoder & shape flexibility |
 | ---: | ---: | ---: | ---: | :--- |
-| `48/24` | `11 / 0` | `−2.024 / +2.443` | `2.37 / 0.06` (`0.22` clean) | `Liquid-DSP` `Golay(24,12)×2` — **Any `(n, k)`** vs. fixed `(24, 12)` (`−0.230 dB` Bobcat at `0` check) |
-| `72/64` | `16 / 0` | `+2.703 / +6.180` | `2.20 / 0.05` (`0.28` clean) | `Liquid-DSP` `SECDED(72,64)` — **Any `(n, k)`** vs. fixed `(72, 64)` (`+4.351 dB` Bobcat at `0` check) |
-| `128/64` | `16 / 16` | `−1.786 / −1.483` | `5.17 / 35.24` (**6.8× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`+3.488 dB`, `3.52 µs` for 1-line ranked-syndrome `100k`) — **Any `(n, k)`** vs. `2ᵐ` / short tables |
-| `174/91` | `14 / 14` | `−1.496 / +0.491` | `8.75 / 11.19` (`0.40` clean) | `ft8_lib` `(174, 91)` BP-25 (`+0.22 dB` vs. `+1.80 dB` list-matched PPV gap) — **Any `(n, k)`** vs. single `(174, 91)` graph |
-| `1,024/512` | `16 / 16` | `−1.670 / −1.615` | `7.42 / 211.18` (**28.5× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`−1.028 dB`, `54.87 µs` for `AFF3CT` Turbo) — **Any `(n, k)`** vs. 3GPP tables |
-| `1,944/972` | `16 / 0` | `−1.914 / −0.919` | `22.45 / 2,170.81` (**96.7× faster**) | IEEE `802.11n/ac` Wi-Fi LDPC — **Any `(n, k)`** vs. 3 Wi-Fi block lengths |
-| `8,192/4,096` | `16 / 0` | `−2.275 / −1.521` | `39.62 / 1,779.64` (**44.9× faster**) | `AFF3CT` CCSDS `AR4JA` LDPC — **Any `(n, k)`** vs. fixed CCSDS lifts |
-| `64,800/54,000` | `16 / 0` | `+1.774 / +2.130` | `801.09 / 8,171.52` (**10.2× faster**) | ETSI `DVB-S2` LDPC (`AVX2`) — **Any `(n, k)`** vs. `16,200` / `64,800` only |
+| `48/24` | `11 / 0` | `−2.024 / +2.443` | `2.19 / 0.06` (`0.21` clean) | `Liquid-DSP` `Golay(24,12)×2` — **Any `(n, k)`** vs. fixed `(24, 12)` (`−0.230 dB` Bobcat at `0` check) |
+| `72/64` | `16 / 0` | `+2.703 / +6.180` | `2.23 / 0.05` (`0.27` clean) | `Liquid-DSP` `SECDED(72,64)` — **Any `(n, k)`** vs. fixed `(72, 64)` (`+4.351 dB` Bobcat at `0` check) |
+| `128/64` | `16 / 16` | `−1.786 / −1.483` | `4.68 / 35.24` (**7.5× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`+3.488 dB`, `3.52 µs` for 1-line ranked-syndrome `100k`) — **Any `(n, k)`** vs. `2ᵐ` / short tables |
+| `174/91` | `14 / 14` | `−1.496 / +0.491` | `8.58 / 11.19` (`0.41` clean) | `ft8_lib` `(174, 91)` BP-25 (`+0.22 dB` vs. `+1.80 dB` list-matched PPV gap) — **Any `(n, k)`** vs. single `(174, 91)` graph |
+| `1,024/512` | `16 / 16` | `−1.670 / −1.615` | `6.82 / 211.18` (**31.0× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`−1.028 dB`, `54.87 µs` for `AFF3CT` Turbo) — **Any `(n, k)`** vs. 3GPP tables |
+| `1,944/972` | `16 / 0` | `−1.914 / −0.919` | `18.54 / 2,170.81` (**117.1× faster**) | IEEE `802.11n/ac` Wi-Fi LDPC — **Any `(n, k)`** vs. 3 Wi-Fi block lengths |
+| `8,192/4,096` | `16 / 0` | `−2.275 / −1.521` | `39.71 / 1,779.64` (**44.8× faster**) | `AFF3CT` CCSDS `AR4JA` LDPC — **Any `(n, k)`** vs. fixed CCSDS lifts |
+| `64,800/54,000` | `16 / 0` | `+1.774 / +2.130` | `538.57 / 8,171.52` (**15.2× faster**) | ETSI `DVB-S2` LDPC (`AVX2`) — **Any `(n, k)`** vs. `16,200` / `64,800` only |
 
-The [benchmark report](BENCHMARKS.md#open-source-comparisons) covers all 52 head-to-head measurements across the 25 plotted shapes plus `174/91`, explains how list size affects the Polyanskiy–Poor–Verdú (PPV) reference, and notes `64/32` (`28.34 µs` DEEP vs. `20.56 µs` `CA-SCL-32` / `1.46 µs` `srsRAN` `SSC`). Across the wider **3,295-shape** 2D `(n, k)` grid below (`n = 2` to `65,536` bits), verified list-64 `DEEP` achieves a **0.35 dB median gap** (`0.89 dB` 90th percentile, `0` points `≥ 3.2 dB` across 2,914 cells with `k ≥ 12`) and a **22.1 µs median `p50`** decode latency:
+The [benchmark report](BENCHMARKS.md#open-source-comparisons) covers all 52 head-to-head measurements across the 25 plotted shapes plus `174/91`, explains how list size affects the Polyanskiy–Poor–Verdú (PPV) reference, and notes `64/32` (`24.91 µs` DEEP vs. `20.56 µs` `CA-SCL-32` / `1.46 µs` `srsRAN` `SSC`). Across the wider **3,295-shape** 2D `(n, k)` grid below (`n = 2` to `65,536` bits), verified list-64 `DEEP` achieves a **0.35 dB median gap** (`0.89 dB` 90th percentile, `0` points `≥ 3.2 dB` across 2,914 cells with `k ≥ 12`) and a **17.6 µs median `p50`** decode latency:
 
 ![Single-candidate and verified decoding across message sizes and code rates](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
 

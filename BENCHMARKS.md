@@ -8,7 +8,7 @@ A receiver needs to know how quickly clean frames finish, how long difficult fra
 
 ### Open-source comparisons
 
-At **128/64**, Bobcat DEEP reached 1% block loss at **−1.786 dB** with a **5.167 µs** median decode. AFF3CT SCL-32 reached it at −1.483 dB with a 35.243 µs median. Both reserve 16 of the 64 message bits for a check. At **64/32**, srsRAN SSC finishes faster and needs a stronger signal. The choice depends on the time and signal budgets.
+At **128/64**, Bobcat DEEP reached 1% block loss at **−1.786 dB** with a **4.677 µs** median decode. AFF3CT SCL-32 reached it at −1.483 dB with a 35.243 µs median. Both reserve 16 of the 64 message bits for a check. At **64/32**, srsRAN SSC finishes faster and needs a stronger signal. The choice depends on the time and signal budgets.
 
 ![Required signal relative to a list-size reference and latency for 25 frame shapes](docs/charts/bobcat_competitor_comparison.png)
 
@@ -16,7 +16,7 @@ At **128/64**, Bobcat DEEP reached 1% block loss at **−1.786 dB** with a **5.1
 
 Across the **25** plotted shapes, DEEP’s median gap is **0.39 dB**. Each shape has equal weight. At 1,024/896 the SCL-32 gap is about 0.01 dB smaller even though DEEP needs less signal. Different list sizes shift the reference.
 
-The speed ratios highlighted in the chart apply to selected examples. At 64/32, SCL-32 takes 20.561 µs versus 28.342 µs for DEEP. At 512/448 it takes 95.542 µs versus 45.027 µs. The ability to choose arbitrary dimensions comes from combining algebraic construction with a bank of reusable graphs.
+The speed ratios highlighted in the chart cover `n ≥ 128` for AFF3CT SCL-32 and `n ≥ 1,024` for Turbo. At 64/32, SCL-32 takes 20.561 µs versus 24.907 µs for DEEP. At 512/448 it takes 95.542 µs versus 43.895 µs. The ability to choose arbitrary dimensions comes from combining algebraic construction with a bank of reusable graphs.
 
 **Reading the table.** Each pair in the head-to-head table gives **Bobcat DEEP / comparison decoder**. Signal is coded-symbol Es/N₀ in dB for BPSK with additive white Gaussian noise. Lower is better. The table gives the actual fitted thresholds, before subtracting any reference. A lost block means a rejection or incorrect message. The single-frame, single-thread timings on a Threadripper 9980X use each decoder’s own 1% crossing. They measure different signal levels.
 
@@ -29,62 +29,62 @@ The speed ratios highlighted in the chart apply to selected examples. At 64/32, 
 
 | n/k | Comparison decoder | Check bits | 1% loss, dB | Median decode, µs |
 | ---: | --- | ---: | ---: | ---: |
-| 48/24 | Liquid-DSP Golay | 11 / 0 | −2.024 / +2.443 | 2.373 / 0.060 |
-| 64/32 | AFF3CT SCL-32 | 11 / 11 | −1.928 / −1.658 | 28.342 / 20.561 |
-| 64/32 | AFF3CT SCL-8 | 11 / 11 | −1.928 / −1.084 | 28.342 / 5.438 |
-| 64/32 | srsRAN 5G NR SSC | 11 / 11 | −1.928 / +0.798 | 28.342 / 1.463 |
-| 64/32 | Bounded search, 100k | 11 / 0 | −1.928 / +1.999 | 28.342 / 1.772 |
-| 72/64 | Liquid-DSP SECDED | 16 / 0 | +2.703 / +6.180 | 2.203 / 0.050 |
-| 96/48 | srsRAN 5G NR SSC | 16 / 16 | −1.894 / +0.874 | 39.299 / 2.854 |
-| 96/48 | LTE Turbo | 16 / 16 | −1.894 / +0.699 | 39.299 / 4.917 |
-| 96/48 | Bounded search, 1M | 16 / 16 | −1.894 / +2.467 | 39.299 / 3.205 |
-| 128/64 | AFF3CT SCL-32 | 16 / 16 | −1.786 / −1.483 | 5.167 / 35.243 |
-| 128/64 | AFF3CT SCL-8 | 16 / 16 | −1.786 / −1.100 | 5.167 / 8.943 |
-| 128/64 | srsRAN 5G NR SSC | 16 / 16 | −1.786 / +0.344 | 5.167 / 3.015 |
-| 128/64 | LTE Turbo | 16 / 16 | −1.786 / +0.391 | 5.167 / 6.870 |
-| 128/64 | AFF3CT LDPC | 16 / 0 | −1.786 / +0.599 | 5.167 / 5.849 |
-| 128/64 | Bounded search, 100k | 16 / 0 | −1.786 / +3.488 | 5.167 / 3.515 |
-| 128/104 | AFF3CT SCL-32 | 16 / 16 | +1.973 / +2.131 | 5.728 / 28.693 |
-| 128/104 | AFF3CT SCL-8 | 16 / 16 | +1.973 / +2.465 | 5.728 / 7.511 |
-| 128/104 | srsRAN 5G NR SSC | 16 / 16 | +1.973 / +3.808 | 5.728 / 2.944 |
-| 128/104 | Bounded search, 1M | 16 / 16 | +1.973 / +3.036 | 5.728 / 4.006 |
-| 256/128 | AFF3CT SCL-32 | 16 / 16 | −1.782 / −1.511 | 10.726 / 67.161 |
-| 512/256 | AFF3CT SCL-32 | 16 / 16 | −1.826 / −1.541 | 22.965 / 116.965 |
-| 512/256 | AFF3CT SCL-8 | 16 / 16 | −1.826 / −1.260 | 22.965 / 29.214 |
-| 512/256 | srsRAN 5G NR SSC | 16 / 16 | −1.826 / −0.125 | 22.965 / 14.872 |
-| 512/256 | LTE Turbo | 16 / 16 | −1.826 / −0.610 | 22.965 / 25.417 |
-| 512/448 | AFF3CT SCL-32 | 16 / 16 | +2.909 / +3.189 | 45.027 / 95.542 |
-| 512/448 | AFF3CT SCL-8 | 16 / 16 | +2.909 / +3.434 | 45.027 / 25.718 |
-| 512/448 | LTE Turbo | 16 / 16 | +2.909 / +5.038 | 45.027 / 44.306 |
-| 648/324 | Wi-Fi LDPC | 16 / 0 | −1.440 / −0.552 | 7.431 / 517.322 |
-| 648/540 | Wi-Fi LDPC | 16 / 0 | +2.705 / +3.395 | 13.911 / 632.654 |
-| 648/540 | AFF3CT LDPC | 16 / 0 | +2.705 / +3.122 | 13.911 / 24.737 |
-| 1,024/128 | AFF3CT SCL-32 | 16 / 16 | −8.964 / −8.548 | 19.680 / 134.942 |
-| 1,024/128 | srsRAN 5G NR SSC | 16 / 16 | −8.964 / −6.832 | 19.680 / 13.510 |
-| 1,024/512 | AFF3CT SCL-32 | 16 / 16 | −1.670 / −1.615 | 7.421 / 211.176 |
-| 1,024/512 | AFF3CT SCL-8 | 16 / 16 | −1.670 / −1.403 | 7.421 / 56.434 |
-| 1,024/512 | srsRAN 5G NR SSC | 16 / 16 | −1.670 / −0.439 | 7.421 / 26.299 |
-| 1,024/512 | AFF3CT Turbo | 16 / 16 | −1.670 / −1.028 | 7.421 / 54.872 |
-| 1,024/512 | LTE Turbo | 16 / 16 | −1.670 / −0.950 | 7.421 / 52.258 |
-| 1,024/896 | AFF3CT SCL-32 | 16 / 16 | +3.150 / +3.158 | 25.819 / 162.323 |
-| 1,024/896 | LTE Turbo | 16 / 16 | +3.150 / +4.498 | 25.819 / 92.077 |
-| 1,296/648 | Wi-Fi LDPC | 16 / 0 | −1.718 / −0.788 | 14.081 / 1,215.004 |
-| 1,944/972 | Wi-Fi LDPC | 16 / 0 | −1.914 / −0.919 | 22.453 / 2,170.809 |
-| 1,944/1,620 | Wi-Fi LDPC | 16 / 0 | +2.592 / +2.979 | 22.233 / 2,766.188 |
-| 2,048/1,024 | AFF3CT SCL-32 | 16 / 16 | −1.916 / −1.768 | 9.083 / 391.444 |
-| 2,048/1,024 | AFF3CT Turbo | 16 / 16 | −1.916 / −1.237 | 9.083 / 108.262 |
-| 2,048/1,024 | LTE Turbo | 16 / 16 | −1.916 / −1.154 | 9.083 / 105.407 |
-| 2,048/1,723 | AFF3CT LDPC | 16 / 0 | +2.685 / +3.067 | 25.218 / 119.448 |
-| 4,096/2,048 | LTE Turbo | 16 / 16 | −2.127 / −1.321 | 22.424 / 201.110 |
-| 8,192/4,096 | AFF3CT LDPC | 16 / 0 | −2.275 / −1.521 | 39.620 / 1,779.636 |
-| 16,200/7,200 | DVB-S2 AVX2 | 16 / 0 | −2.883 / −2.308 | 193.351 / 2,458.278 |
-| 16,200/14,400 | DVB-S2 AVX2 | 16 / 0 | +2.931 / +3.261 | 125.428 / 953.614 |
-| 64,800/32,400 | DVB-S2 AVX2 | 16 / 0 | −2.517 / −1.941 | 1,201.495 / 11,782.052 |
-| 64,800/54,000 | DVB-S2 AVX2 | 16 / 0 | +1.774 / +2.130 | 801.093 / 8,171.515 |
+| 48/24 | Liquid-DSP Golay | 11 / 0 | −2.024 / +2.443 | 2.194 / 0.060 |
+| 64/32 | AFF3CT SCL-32 | 11 / 11 | −1.928 / −1.658 | 24.907 / 20.561 |
+| 64/32 | AFF3CT SCL-8 | 11 / 11 | −1.928 / −1.084 | 24.907 / 5.438 |
+| 64/32 | srsRAN 5G NR SSC | 11 / 11 | −1.928 / +0.798 | 24.907 / 1.463 |
+| 64/32 | Bounded search, 100k | 11 / 0 | −1.928 / +1.999 | 24.907 / 1.772 |
+| 72/64 | Liquid-DSP SECDED | 16 / 0 | +2.703 / +6.180 | 2.233 / 0.050 |
+| 96/48 | srsRAN 5G NR SSC | 16 / 16 | −1.894 / +0.874 | 34.311 / 2.854 |
+| 96/48 | LTE Turbo | 16 / 16 | −1.894 / +0.699 | 34.311 / 4.917 |
+| 96/48 | Bounded search, 1M | 16 / 16 | −1.894 / +2.467 | 34.311 / 3.205 |
+| 128/64 | AFF3CT SCL-32 | 16 / 16 | −1.786 / −1.483 | 4.677 / 35.243 |
+| 128/64 | AFF3CT SCL-8 | 16 / 16 | −1.786 / −1.100 | 4.677 / 8.943 |
+| 128/64 | srsRAN 5G NR SSC | 16 / 16 | −1.786 / +0.344 | 4.677 / 3.015 |
+| 128/64 | LTE Turbo | 16 / 16 | −1.786 / +0.391 | 4.677 / 6.870 |
+| 128/64 | AFF3CT LDPC | 16 / 0 | −1.786 / +0.599 | 4.677 / 5.849 |
+| 128/64 | Bounded search, 100k | 16 / 0 | −1.786 / +3.488 | 4.677 / 3.515 |
+| 128/104 | AFF3CT SCL-32 | 16 / 16 | +1.973 / +2.131 | 5.639 / 28.693 |
+| 128/104 | AFF3CT SCL-8 | 16 / 16 | +1.973 / +2.465 | 5.639 / 7.511 |
+| 128/104 | srsRAN 5G NR SSC | 16 / 16 | +1.973 / +3.808 | 5.639 / 2.944 |
+| 128/104 | Bounded search, 1M | 16 / 16 | +1.973 / +3.036 | 5.639 / 4.006 |
+| 256/128 | AFF3CT SCL-32 | 16 / 16 | −1.782 / −1.511 | 9.795 / 67.161 |
+| 512/256 | AFF3CT SCL-32 | 16 / 16 | −1.826 / −1.541 | 22.324 / 116.965 |
+| 512/256 | AFF3CT SCL-8 | 16 / 16 | −1.826 / −1.260 | 22.324 / 29.214 |
+| 512/256 | srsRAN 5G NR SSC | 16 / 16 | −1.826 / −0.125 | 22.324 / 14.872 |
+| 512/256 | LTE Turbo | 16 / 16 | −1.826 / −0.610 | 22.324 / 25.417 |
+| 512/448 | AFF3CT SCL-32 | 16 / 16 | +2.909 / +3.189 | 43.895 / 95.542 |
+| 512/448 | AFF3CT SCL-8 | 16 / 16 | +2.909 / +3.434 | 43.895 / 25.718 |
+| 512/448 | LTE Turbo | 16 / 16 | +2.909 / +5.038 | 43.895 / 44.306 |
+| 648/324 | Wi-Fi LDPC | 16 / 0 | −1.440 / −0.552 | 6.820 / 517.322 |
+| 648/540 | Wi-Fi LDPC | 16 / 0 | +2.705 / +3.395 | 13.300 / 632.654 |
+| 648/540 | AFF3CT LDPC | 16 / 0 | +2.705 / +3.122 | 13.300 / 24.737 |
+| 1,024/128 | AFF3CT SCL-32 | 16 / 16 | −8.964 / −8.548 | 14.271 / 134.942 |
+| 1,024/128 | srsRAN 5G NR SSC | 16 / 16 | −8.964 / −6.832 | 14.271 / 13.510 |
+| 1,024/512 | AFF3CT SCL-32 | 16 / 16 | −1.670 / −1.615 | 6.820 / 211.176 |
+| 1,024/512 | AFF3CT SCL-8 | 16 / 16 | −1.670 / −1.403 | 6.820 / 56.434 |
+| 1,024/512 | srsRAN 5G NR SSC | 16 / 16 | −1.670 / −0.439 | 6.820 / 26.299 |
+| 1,024/512 | AFF3CT Turbo | 16 / 16 | −1.670 / −1.028 | 6.820 / 54.872 |
+| 1,024/512 | LTE Turbo | 16 / 16 | −1.670 / −0.950 | 6.820 / 52.258 |
+| 1,024/896 | AFF3CT SCL-32 | 16 / 16 | +3.150 / +3.158 | 23.955 / 162.323 |
+| 1,024/896 | LTE Turbo | 16 / 16 | +3.150 / +4.498 | 23.955 / 92.077 |
+| 1,296/648 | Wi-Fi LDPC | 16 / 0 | −1.718 / −0.788 | 13.821 / 1,215.004 |
+| 1,944/972 | Wi-Fi LDPC | 16 / 0 | −1.914 / −0.919 | 18.537 / 2,170.809 |
+| 1,944/1,620 | Wi-Fi LDPC | 16 / 0 | +2.592 / +2.979 | 22.393 / 2,766.188 |
+| 2,048/1,024 | AFF3CT SCL-32 | 16 / 16 | −1.916 / −1.768 | 8.863 / 391.444 |
+| 2,048/1,024 | AFF3CT Turbo | 16 / 16 | −1.916 / −1.237 | 8.863 / 108.262 |
+| 2,048/1,024 | LTE Turbo | 16 / 16 | −1.916 / −1.154 | 8.863 / 105.407 |
+| 2,048/1,723 | AFF3CT LDPC | 16 / 0 | +2.685 / +3.067 | 23.345 / 119.448 |
+| 4,096/2,048 | LTE Turbo | 16 / 16 | −2.127 / −1.321 | 22.223 / 201.110 |
+| 8,192/4,096 | AFF3CT LDPC | 16 / 0 | −2.275 / −1.521 | 39.709 / 1,779.636 |
+| 16,200/7,200 | DVB-S2 AVX2 | 16 / 0 | −2.883 / −2.308 | 147.119 / 2,458.278 |
+| 16,200/14,400 | DVB-S2 AVX2 | 16 / 0 | +2.931 / +3.261 | 74.010 / 953.614 |
+| 64,800/32,400 | DVB-S2 AVX2 | 16 / 0 | −2.517 / −1.941 | 824.348 / 11,782.052 |
+| 64,800/54,000 | DVB-S2 AVX2 | 16 / 0 | +1.774 / +2.130 | 538.572 / 8,171.515 |
 
 </details>
 
-The **26th shape**, 174/91, is outside the horizontal axis. This run uses 14 check bits on both sides. Bobcat DEEP measured **−1.496 dB** and **8.753 µs** versus **+0.491 dB** and **11.187 µs** for FT8 belief propagation. Using the chart’s list-size convention, the references are −1.718 dB for Bobcat and −1.307 dB for FT8. That gives **0.22 dB** and **1.80 dB**, respectively. The 2.19 dB FT8 callout in the image does not match the list-size calculation. Even using a common 64-candidate reference would give 2.21 dB for FT8.
+The **26th shape**, 174/91, is outside the horizontal axis. This run uses 14 check bits on both sides. Bobcat DEEP measured **−1.496 dB** and **8.583 µs** versus **+0.491 dB** and **11.187 µs** for FT8 belief propagation. Using the chart’s list-size convention, the references are −1.718 dB for Bobcat and −1.307 dB for FT8. That gives **0.22 dB** and **1.80 dB**, respectively.
 
 For equal payloads without verification, the 48/24 and 72/64 Bobcat thresholds are −0.230 and +4.351 dB at cap one. The corresponding Liquid-DSP thresholds are +2.443 and +6.180 dB. Liquid-DSP has the lower median latency at both shapes. See the [batch guide](docs/CUDA_AND_COMPANIONS.md) for a different workload with 64 queued frames.
 
@@ -95,31 +95,31 @@ Each pair gives **DEEP / BALANCED**. The clean run uses the larger of +6 dB and 
 
 | n/k | Check bits | 1% loss, dB | Gap, dB | Clean p50, µs | p50, µs | p99, µs |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 48/24 | 11 | −2.024 / −1.854 | 0.566 / 0.736 | 0.220 / 0.220 | 2.373 / 2.203 | 184.056 / 79.550 |
-| 64/32 | 11 | −1.928 / −1.824 | 0.386 / 0.490 | 0.200 / 0.210 | 28.342 / 28.092 | 298.959 / 120.321 |
-| 72/64 | 16 | 2.703 / 2.828 | 0.428 / 0.553 | 0.281 / 0.261 | 2.203 / 2.163 | 261.643 / 89.815 |
-| 96/48 | 16 | −1.894 / −1.740 | 0.202 / 0.356 | 0.251 / 0.250 | 39.299 / 39.409 | 485.680 / 172.068 |
-| 128/64 | 16 | −1.786 / −1.731 | 0.239 / 0.294 | 0.281 / 0.290 | 5.167 / 4.687 | 98.788 / 70.396 |
-| 128/104 | 16 | 1.973 / 2.064 | 0.329 / 0.420 | 0.331 / 0.351 | 5.728 / 5.809 | 108.103 / 61.963 |
-| 256/128 | 16 | −1.782 / −1.742 | 0.232 / 0.272 | 0.521 / 0.531 | 10.726 / 10.706 | 127.061 / 122.324 |
-| 512/256 | 16 | −1.826 / −1.795 | 0.291 / 0.322 | 28.703 / 28.693 | 22.965 / 22.604 | 423.105 / 347.502 |
-| 512/448 | 16 | 2.909 / 2.927 | 0.177 / 0.195 | 49.745 / 49.745 | 45.027 / 44.017 | 953.231 / 731.639 |
-| 648/324 | 16 | −1.440 / −1.372 | 0.722 / 0.790 | 7.972 / 8.502 | 7.431 / 7.281 | 315.294 / 180.441 |
-| 648/540 | 16 | 2.705 / 2.948 | 0.645 / 0.888 | 12.799 / 13.481 | 13.911 / 13.140 | 526.631 / 201.223 |
-| 1,024/128 | 16 | −8.964 / −8.925 | 0.267 / 0.306 | 36.004 / 33.731 | 19.680 / 20.081 | 397.497 / 353.291 |
-| 1,024/512 | 16 | −1.670 / −1.624 | 0.581 / 0.627 | 6.310 / 6.449 | 7.421 / 7.311 | 232.460 / 165.689 |
-| 1,024/896 | 16 | 3.150 / 3.206 | 0.458 / 0.514 | 16.505 / 15.182 | 25.819 / 23.726 | 983.537 / 463.316 |
-| 1,296/648 | 16 | −1.718 / −1.655 | 0.579 / 0.642 | 14.021 / 14.031 | 14.081 / 13.630 | 259.490 / 127.932 |
-| 1,944/972 | 16 | −1.914 / −1.846 | 0.457 / 0.525 | 21.262 / 21.432 | 22.453 / 20.831 | 939.361 / 103.546 |
-| 1,944/1,620 | 16 | 2.592 / 2.725 | 0.654 / 0.787 | 34.101 / 32.499 | 22.233 / 21.282 | 516.065 / 116.215 |
-| 2,048/1,024 | 16 | −1.916 / −1.862 | 0.464 / 0.518 | 2.163 / 2.324 | 9.083 / 8.433 | 859.100 / 72.589 |
-| 2,048/1,723 | 16 | 2.685 / 2.822 | 0.629 / 0.766 | 32.989 / 35.744 | 25.218 / 22.674 | 1,192.892 / 161.492 |
-| 4,096/2,048 | 16 | −2.127 / −2.107 | 0.362 / 0.382 | 9.564 / 9.565 | 22.424 / 22.614 | 455.054 / 195.774 |
-| 8,192/4,096 | 16 | −2.275 / −2.196 | 0.301 / 0.380 | 11.377 / 11.317 | 39.620 / 35.964 | 512.690 / 99.539 |
-| 16,200/7,200 | 16 | −2.883 / −2.879 | 0.504 / 0.508 | 96.154 / 97.577 | 193.351 / 191.037 | 1,260.924 / 1,000.983 |
-| 16,200/14,400 | 16 | 2.931 / 2.933 | 0.249 / 0.251 | 74.151 / 74.442 | 125.428 / 125.458 | 1,893.575 / 1,515.958 |
-| 64,800/32,400 | 16 | −2.517 / −2.514 | 0.212 / 0.215 | 383.766 / 384.187 | 1,201.495 / 1,211.900 | 8,873.100 / 7,590.513 |
-| 64,800/54,000 | 16 | 1.774 / 1.796 | 0.121 / 0.143 | 303.526 / 305.118 | 801.093 / 724.027 | 6,592.544 / 3,985.857 |
+| 48/24 | 11 | −2.024 / −1.854 | 0.566 / 0.736 | 0.211 / 0.210 | 2.194 / 2.133 | 160.910 / 71.727 |
+| 64/32 | 11 | −1.928 / −1.824 | 0.386 / 0.490 | 0.200 / 0.200 | 24.907 / 24.557 | 262.200 / 106.459 |
+| 72/64 | 16 | 2.703 / 2.828 | 0.428 / 0.553 | 0.270 / 0.270 | 2.233 / 2.193 | 224.315 / 77.926 |
+| 96/48 | 16 | −1.894 / −1.740 | 0.202 / 0.356 | 0.251 / 0.251 | 34.311 / 34.081 | 409.470 / 151.386 |
+| 128/64 | 16 | −1.786 / −1.731 | 0.239 / 0.294 | 0.280 / 0.280 | 4.677 / 4.777 | 87.560 / 66.048 |
+| 128/104 | 16 | 1.973 / 2.064 | 0.329 / 0.420 | 0.340 / 0.340 | 5.639 / 5.638 | 108.462 / 62.944 |
+| 256/128 | 16 | −1.782 / −1.742 | 0.232 / 0.272 | 0.501 / 0.511 | 9.795 / 9.915 | 106.608 / 102.182 |
+| 512/256 | 16 | −1.826 / −1.795 | 0.291 / 0.322 | 28.572 / 28.062 | 22.324 / 22.153 | 364.073 / 297.443 |
+| 512/448 | 16 | 2.909 / 2.927 | 0.177 / 0.195 | 48.893 / 48.903 | 43.895 / 44.156 | 864.478 / 648.166 |
+| 648/324 | 16 | −1.440 / −1.372 | 0.722 / 0.790 | 7.902 / 7.922 | 6.820 / 6.760 | 290.042 / 168.031 |
+| 648/540 | 16 | 2.705 / 2.948 | 0.645 / 0.888 | 12.769 / 12.729 | 13.300 / 12.088 | 520.105 / 189.472 |
+| 1,024/128 | 16 | −8.964 / −8.925 | 0.267 / 0.306 | 28.413 / 27.872 | 14.271 / 14.111 | 259.978 / 225.496 |
+| 1,024/512 | 16 | −1.670 / −1.624 | 0.581 / 0.627 | 5.938 / 5.939 | 6.820 / 6.760 | 216.883 / 153.659 |
+| 1,024/896 | 16 | 3.150 / 3.206 | 0.458 / 0.514 | 15.563 / 15.533 | 23.955 / 23.966 | 902.295 / 462.389 |
+| 1,296/648 | 16 | −1.718 / −1.655 | 0.579 / 0.642 | 14.151 / 14.161 | 13.821 / 13.711 | 255.831 / 129.152 |
+| 1,944/972 | 16 | −1.914 / −1.846 | 0.457 / 0.525 | 20.390 / 20.370 | 18.537 / 17.936 | 835.615 / 96.734 |
+| 1,944/1,620 | 16 | 2.592 / 2.725 | 0.654 / 0.787 | 32.148 / 32.138 | 22.393 / 21.512 | 522.849 / 114.922 |
+| 2,048/1,024 | 16 | −1.916 / −1.862 | 0.464 / 0.518 | 2.003 / 2.013 | 8.863 / 8.293 | 812.391 / 75.463 |
+| 2,048/1,723 | 16 | 2.685 / 2.822 | 0.629 / 0.766 | 33.480 / 33.520 | 23.345 / 22.313 | 1,098.857 / 145.747 |
+| 4,096/2,048 | 16 | −2.127 / −2.107 | 0.362 / 0.382 | 9.635 / 9.704 | 22.223 / 22.163 | 456.891 / 193.859 |
+| 8,192/4,096 | 16 | −2.275 / −2.196 | 0.301 / 0.380 | 11.617 / 11.437 | 39.709 / 36.053 | 499.134 / 100.099 |
+| 16,200/7,200 | 16 | −2.883 / −2.879 | 0.504 / 0.508 | 78.607 / 78.667 | 147.119 / 140.850 | 953.861 / 792.331 |
+| 16,200/14,400 | 16 | 2.931 / 2.933 | 0.249 / 0.251 | 39.299 / 39.369 | 74.010 / 71.787 | 1,013.550 / 823.097 |
+| 64,800/32,400 | 16 | −2.517 / −2.514 | 0.212 / 0.215 | 160.419 / 162.042 | 824.348 / 822.236 | 6,857.519 / 5,570.942 |
+| 64,800/54,000 | 16 | 1.774 / 1.796 | 0.121 / 0.143 | 150.273 / 149.823 | 538.572 / 483.701 | 4,193.390 / 2,553.165 |
 
 </details>
 
@@ -134,7 +134,7 @@ The heatmaps sample **3,295** shapes with lengths from 2 to 65,536 bits. Dots ma
 
 ![Gap to the finite-blocklength reference by message length and code rate for single-candidate and verified decoding](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
 
-Across the Zen 5 latency grid, the median of the per-shape p50 values is **22.1 µs**. The median of the per-shape p99 values is **398.5 µs**. The largest p99 is **25,427 µs**. Size a deadline using the point nearest the actual frame and check it with the intended channel and verifier.
+Across the Zen 5 latency grid, the median of the per-shape p50 values is **17.6 µs**. The median of the per-shape p99 values is **341.5 µs**. The largest p99 is **14,641 µs**. Size a deadline using the point nearest the actual frame and check it with the intended channel and verifier.
 
 ![Per-shape median and 99th percentile decode latency on one Zen 5 core](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
 
@@ -148,7 +148,7 @@ The [signal sweep](results/unified_sensitivity.csv) covers 50 shapes. Each has f
 
 ![Measured block loss as signal quality changes at a fixed verifier budget](docs/charts/bobcat_fec_api_bler.png)
 
-The [paired checks](results/unified_floors.csv) use the same signal and random bank for both budgets at each of 19 shapes. Each of the 38 settings recorded zero losses and zero wrong payloads in 2,048 frames. The largest p99 was 151.5 µs.
+The [paired checks](results/unified_floors.csv) use the same signal and random bank for both budgets at each of 19 shapes. Each of the 38 settings recorded zero losses and zero wrong payloads in 2,048 frames. The largest p99 was 149.1 µs.
 
 ![99th percentile decode time for one and 64 allowed verifier calls at matched channel settings](docs/charts/bobcat_fec_verifier_budget.png)
 
@@ -156,7 +156,7 @@ The [50,000-frame checks](results/unified_verification.csv) cover 19 shapes at b
 
 The signal differs between budgets for 12 of those 19 shapes. Use the paired checks above for a comparison at equal signal quality.
 
-At 1,024/552 and −1.39 dB the sweep measured a 13.2 µs median and 461.5 µs p99 with 10 rejections in 256 frames. At 2,048/1,024 and −1.902 dB it measured 8.3 µs median and 168.2 µs p99 with 1 rejection. At 4,096/3,840 (+4.09 dB) and 4,096/3,968 (+5.05 dB) it measured 42.2 / 2,196.0 µs and 51.5 / 2,196.5 µs (both under 2.20 ms p99), and at 6,144/5,952 (+5.10 dB) it measured 185.5 µs median and 8.45 ms p99.
+At 1,024/552 and −1.39 dB the sweep measured a 13.3 µs median and 466.9 µs p99 with 10 rejections in 256 frames. At 2,048/1,024 and −1.902 dB it measured 8.1 µs median and 171.0 µs p99 with 1 rejection. At 4,096/3,840 (+4.09 dB) and 4,096/3,968 (+5.05 dB) it measured 42.2 / 2,132.0 µs and 51.8 / 2,200.1 µs (both at or under 2.20 ms p99), and at 6,144/5,952 (+5.10 dB) it measured 121.9 µs median and 7.07 ms p99.
 
 The [folded-trellis checks](results/folded_search.csv) use 50,000 frames per setting at lengths 4,096, 8,192 and 65,536. The 32 KiB and full-memory decoders match on loss digests across all eight settings. See the [manifest](CODE_MANIFEST.md#verification) for verification methods and limits.
 
