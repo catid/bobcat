@@ -424,7 +424,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
                 // column() only adds bits at and above degree. Once the
                 // saturated quota is full, a low remainder mismatch rules
                 // out both uses of the column. Still advance both words.
-                const Word mask = code.degree >= 64 ? ~Word(0) : bit(code.degree) - 1;
+                const Word mask = code.degree >= 64 ? ~Word(0) : (~Word(0) >> (64 - code.degree));
                 const Word target = s[0] & mask;
                 bch_remainders(code, f.k, [&](int i, Bits a) {
                     if (a.lo != target && c.saturated >= keep && std::abs(f.y[i]) == 127) {
@@ -2431,7 +2431,13 @@ template <int D> struct Reencode {
                 memset(f.word, 0, bytes(f.n));
                 for (int i = 0; i < f.n; ++i) {
                     int v = reliability(i);
+#ifdef BOBCAT_FEC_WIRE_V2_HPP
+                    // A sparse algebraic entry stores changes relative to
+                    // hard(). Preserve its sign on a rounded Q4 tie too.
+                    if (v < 0 || (!g && !v && f.y.source[i] < 0)) {
+#else
                     if (v < 0) {
+#endif
                         flip(f.word, i);
                         if (cache)
                             syndrome_bits ^= cache[i];
