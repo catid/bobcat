@@ -3,13 +3,14 @@
 // Verifies that every rejected proposal, budget cutoff, escalation, tie, erasure,
 // clipped observation, and pinned-bit decision matches bit-for-bit across all 6 ISAs
 // (`Scalar == SSSE3 == AVX2 == AVX512 == NEON == WASM_SIMD128`), including both
-// general multi-shape L1/L2 paths and specialized (1024, 512) L1/L2 solvers.
+// general trellis shapes and the rate-matched (1024, 512) case.
 #include "bobcat/bobcat.h"
 
 #include <stddef.h>
 #include <stdint.h>
 #if !defined(BOBCAT_WASM_REACTOR_TEST)
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 #endif
 
@@ -160,7 +161,59 @@ extern "C" __attribute__((visibility("default"))) uint64_t wasm_trellis_l2(uint3
     return l2_trace_all_efforts(static_cast<bobcat_isa_t>(isa_id), static_cast<uint8_t>(fill));
 }
 #else
+// The two-cut fallback can enter compact traceback with 75-byte payloads.
+// Seven free coordinates force the search path. Six enumerate the entire
+// tied list in Gray order, exercising all 64 slots with a partial last byte.
+static bool wide_candidates() {
+    alignas(64) uint8_t storage[32768 + 128];
+    uint8_t pins[75], out[75];
+    int8_t llr[640];
+    int16_t wide[640];
+    fill_bytes(pins, 255, sizeof(pins));
+    auto opts = bobcat_decode_opts_default();
+    opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+    opts.effort = BOBCAT_EFFORT_ULTRA_FAST;
+    opts.known_bits = opts.known_mask = pins;
+    opts.max_verify_calls = 64;
+    struct Audit { unsigned calls; bool valid; };
+    opts.verify_cb = [](const uint8_t *p, uint32_t k, void *ctx) {
+        auto &audit = *static_cast<Audit *>(ctx);
+        unsigned i = audit.calls++;
+        audit.valid &= k == 599 && i < 64;
+        for (int j = 0; j < 74; ++j) audit.valid &= p[j] == 255;
+        audit.valid &= p[74] == (1u | ((i ^ (i >> 1)) << 1));
+        return false;
+    };
+    for (unsigned free : {6u, 7u}) {
+        pins[74] = free == 6 ? 1 : 0;
+        for (int i = 0; i < 640; ++i) {
+            llr[i] = free == 6 ? 0 : 127;
+            wide[i] = free == 6 ? 0 : 32767;
+        }
+        for (int q8 = 0; q8 < 2; ++q8) {
+            fill_bytes(storage, 0x5d, sizeof(storage));
+            fill_bytes(out, 0xab, sizeof(out));
+            Audit audit{0, true};
+            opts.verify_ctx = &audit;
+            bobcat_diag_t diag{};
+            auto rc = q8 ? bobcat_decode_soft_q8(640, 599, wide, &opts, storage + 64, 32768, out, &diag)
+                         : bobcat_decode_soft(640, 599, llr, &opts, storage + 64, 32768, out, &diag);
+            if (!audit.valid || diag.verify_calls != audit.calls) return false;
+            if (free == 6 && (rc != BOBCAT_ERR_BUDGET_EXHAUSTED || audit.calls != 64)) return false;
+            if (free == 7 && (rc != BOBCAT_ERR_REJECTED_UNVERIFIED || audit.calls)) return false;
+            for (auto x : out) if (x != 0xab) return false;
+            for (unsigned i = 0; i < 64; ++i)
+                if (storage[i] != 0x5d || storage[i + 32832] != 0x5d) return false;
+        }
+    }
+    return true;
+}
+
 int main() {
+    if (!wide_candidates()) {
+        std::fprintf(stderr, "Wide compact candidate regression failed\n");
+        return 1;
+    }
     constexpr bobcat_isa_t tiers[] = {
         BOBCAT_ISA_SCALAR,
         BOBCAT_ISA_SSSE3,

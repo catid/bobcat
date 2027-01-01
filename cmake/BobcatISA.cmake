@@ -147,6 +147,8 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         -Wextra
         -Wpedantic
         -Wvla
+        -Wunused-function
+        -Wunused-const-variable
         -fno-exceptions
         -fno-rtti
         -fno-lto

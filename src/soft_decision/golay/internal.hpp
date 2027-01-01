@@ -13,7 +13,7 @@
 
 namespace bobcat::golay {
 
-static constexpr size_t kGolayShortWorkspaceBytes = 524288u;
+inline constexpr size_t kGolayShortWorkspaceBytes = 524288u;
 
 struct ProfileGeometry {
     uint32_t data_bits;

@@ -18,7 +18,9 @@
 #include <string.h>
 
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
-static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "Bobcat OSD nibble packer assumes little-endian");
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "Bobcat OSD requires little-endian byte order");
+#elif !defined(_WIN32)
+#error "Bobcat OSD requires a known little-endian target"
 #endif
 
 namespace bobcat::osd {

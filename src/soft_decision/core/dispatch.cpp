@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
 #include "core/dispatch.hpp"
 
 #if defined(_MSC_VER)
@@ -75,19 +83,15 @@ static inline uint64_t xgetbv_u64(uint32_t idx) noexcept {
 #endif
 
 #if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__APPLE__)
-static inline bool apple_sysctl_bool(const char *key) noexcept {
+static inline bool apple_sysctl_bool(const char *key, bool present_if_absent = false) noexcept {
     int val = 0;
     size_t len = sizeof(val);
-    return (sysctlbyname(key, &val, &len, nullptr, 0u) == 0) && (len == sizeof(val)) && (val == 1);
-}
-static inline bool apple_sysctl_v80_crypto(const char *key) noexcept {
-    int val = 1;
-    size_t len = sizeof(val);
+    const int saved = errno;
     errno = 0;
-    if (sysctlbyname(key, &val, &len, nullptr, 0u) == 0) {
-        return (len == sizeof(val)) && (val == 1);
-    }
-    return errno == ENOENT;
+    const int rc = sysctlbyname(key, &val, &len, nullptr, 0u);
+    const int error = errno;
+    errno = saved;
+    return rc == 0 ? len == sizeof(val) && val == 1 : present_if_absent && error == ENOENT;
 }
 #endif
 
@@ -97,9 +101,9 @@ static uint32_t compute_arm64_feature_bitmask() noexcept {
 #if defined(__aarch64__) || defined(_M_ARM64)
 #if defined(__APPLE__)
     feats |= kArm64FeatAsimd;
-    const bool has_pmull  = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_PMULL");
-    const bool has_aes    = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_AES");
-    const bool has_sha256 = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_SHA256");
+    const bool has_pmull  = apple_sysctl_bool("hw.optional.arm.FEAT_PMULL", true);
+    const bool has_aes    = apple_sysctl_bool("hw.optional.arm.FEAT_AES", true);
+    const bool has_sha256 = apple_sysctl_bool("hw.optional.arm.FEAT_SHA256", true);
     const bool has_sha3 =
         apple_sysctl_bool("hw.optional.arm.FEAT_SHA3") ||
         apple_sysctl_bool("hw.optional.armv8_2_sha3");

@@ -409,82 +409,6 @@ static __attribute__((noinline, aligned(64))) int pack_planes(
     return __builtin_parityll(sum);
 }
 
-// Equal costs keep the earliest wire index.
-static inline uint32_t weakest_soft(unsigned n, const int8_t *q) noexcept {
-    uint32_t best_cost = 128u;
-    uint32_t best_j = 0u;
-#if defined(__AVX512BW__)
-    const __m512i v127 = _mm512_set1_epi8(127);
-    __m512i v_best = _mm512_set1_epi8(int8_t(128));
-    for (unsigned j = 0; j < n; j += 64u) {
-        __m512i mag = _mm512_min_epu8(_mm512_abs_epi8(_mm512_loadu_si512(q + j)), v127);
-        uint64_t bits = _mm512_cmplt_epu8_mask(mag, v_best);
-        if (__builtin_expect(bits != 0ULL, 0)) {
-            do {
-                uint32_t lane = ctz64(bits);
-                bits &= bits - 1ULL;
-                uint32_t c = clamp_abs_i8(q[j + lane]);
-                if (c < best_cost) {
-                    best_cost = c;
-                    best_j = j + lane;
-                    if (best_cost == 0u) return best_j;
-                    v_best = _mm512_set1_epi8(int8_t(best_cost));
-                }
-            } while (bits != 0ULL);
-        }
-    }
-#elif defined(__ARM_NEON)
-    for (unsigned j = 0; j < n; j += 64u) {
-        uint8x16_t a0 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j)));
-        uint8x16_t a1 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 16)));
-        uint8x16_t a2 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 32)));
-        uint8x16_t a3 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 48)));
-        uint8x16_t mn = vminq_u8(vminq_u8(a0, a1), vminq_u8(a2, a3));
-        if (__builtin_expect(vminvq_u8(mn) < best_cost, 0)) {
-            for (unsigned k = 0; k < 64u; ++k) {
-                uint32_t c = clamp_abs_i8(q[j + k]);
-                if (c < best_cost) {
-                    best_cost = c;
-                    best_j = j + k;
-                    if (best_cost == 0u) return best_j;
-                }
-            }
-        }
-    }
-#elif defined(__wasm_simd128__)
-    const v128_t v127 = wasm_i8x16_splat(127);
-    v128_t v_best = wasm_i8x16_splat(int8_t(128));
-    for (unsigned j = 0; j < n; j += 64u) {
-        v128_t a0 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j)), v127);
-        v128_t a1 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 16)), v127);
-        v128_t a2 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 32)), v127);
-        v128_t a3 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 48)), v127);
-        v128_t mn = wasm_u8x16_min(wasm_u8x16_min(a0, a1), wasm_u8x16_min(a2, a3));
-        if (__builtin_expect(wasm_v128_any_true(wasm_u8x16_lt(mn, v_best)), 0)) {
-            for (unsigned k = 0; k < 64u; ++k) {
-                uint32_t c = clamp_abs_i8(q[j + k]);
-                if (c < best_cost) {
-                    best_cost = c;
-                    best_j = j + k;
-                    if (best_cost == 0u) return best_j;
-                    v_best = wasm_i8x16_splat(int8_t(best_cost));
-                }
-            }
-        }
-    }
-#else
-    for (unsigned j = 0; j < n; ++j) {
-        uint32_t c = clamp_abs_i8(q[j]);
-        if (c < best_cost) {
-            best_cost = c;
-            best_j = j;
-            if (best_cost == 0u) break;
-        }
-    }
-#endif
-    return best_j;
-}
-
 // For a rejected first proposal, restore the original decisions for offer_list.
 template <class OfferFn>
 static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
@@ -492,15 +416,15 @@ static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
     sum_out = pack_planes(n, step, y, m);
     int flip_pos = -1;
     if (sum_out) {
-        uint32_t best_j;
+        // The same cost and wire-order tie break applies to the list.
+        uint32_t key;
 #if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
-        if (y.q8) {
-            uint32_t key;
+        if (y.q8)
             select_top_weak_q8(y, int(n), 1, &key);
-            best_j = key & 65535u;
-        } else
+        else
 #endif
-            best_j = weakest_soft(n, y.soft);
+            select_top_weak_soft(y.soft, int(n), 1, &key);
+        const uint32_t best_j = key & 65535u;
         uint32_t inv = modinv_u32(step, n);
         flip_pos = int((inv * best_j) & (n - 1u));
         if (flip_pos < int(n - 1u))

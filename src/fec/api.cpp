@@ -36,11 +36,7 @@ extern "C" void *memset(void *dst, int c, size_t n);
 #endif
 #endif
 
-#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__APPLE__)
-#include <sys/sysctl.h>
-#elif (defined(__aarch64__) || defined(_M_ARM64)) && defined(_WIN32)
-#include <windows.h>
-#elif (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
 #include <sys/auxv.h>
 #endif
 

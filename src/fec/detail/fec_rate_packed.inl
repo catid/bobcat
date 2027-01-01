@@ -24,6 +24,7 @@ static inline __attribute__((always_inline)) V16 v16_zero() { return _mm512_setz
 static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { return _mm512_set1_epi16(x); }
 static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { return _mm512_loadu_si512(p); }
 static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { _mm512_storeu_si512(p, v); }
+static inline __attribute__((always_inline)) V16 v16_mul(V16 a, V16 b) { return _mm512_mullo_epi16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { return _mm512_add_epi16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { return _mm512_sub_epi16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { return _mm512_min_epi16(a, b); }
@@ -64,6 +65,7 @@ static inline __attribute__((always_inline)) V16 v16_zero() { return vdupq_n_s16
 static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { return vdupq_n_s16(x); }
 static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { return vld1q_s16(p); }
 static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { vst1q_s16(p, v); }
+static inline __attribute__((always_inline)) V16 v16_mul(V16 a, V16 b) { return vmulq_s16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { return vaddq_s16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { return vsubq_s16(a, b); }
 static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { return vminq_s16(a, b); }
@@ -137,6 +139,7 @@ static inline __attribute__((always_inline)) V16 v16_zero() { V16 r{}; return r;
 static inline __attribute__((always_inline)) V16 v16_set1(i16 x) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = x; return r; }
 static inline __attribute__((always_inline)) V16 v16_load(const i16 *p) { V16 r; std::memcpy(r.d, p, 16); return r; }
 static inline __attribute__((always_inline)) void v16_store(i16 *p, V16 v) { std::memcpy(p, v.d, 16); }
+static inline __attribute__((always_inline)) V16 v16_mul(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] * b.d[i]); return r; }
 static inline __attribute__((always_inline)) V16 v16_add(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] + b.d[i]); return r; }
 static inline __attribute__((always_inline)) V16 v16_sub(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = i16(a.d[i] - b.d[i]); return r; }
 static inline __attribute__((always_inline)) V16 v16_min(V16 a, V16 b) { V16 r; for (int i = 0; i < 8; ++i) r.d[i] = a.d[i] < b.d[i] ? a.d[i] : b.d[i]; return r; }
@@ -329,28 +332,51 @@ struct Graph {
         }
     }
 
-    // Stage a complete Q8 column only when it maps directly to the wire.
-    // Split columns select one cyclic residue after narrowing the tile.
+    // The packed check levels can round all corrections to zero when even
+    // the strongest Q8 observation is below half a unit. Only after all
+    // ordinary verified passes fail, try the direct frame at Q6 precision.
+    int retry_scale() const {
+        const int s = input.y.llr_frac_bits;
+        return input.y.q8 && length == n && s >= 8 ? (4 << (s - 6)) : 0;
+    }
+
+    // Only directly mapped wire columns can bypass folding and pinning.
+    // For a split column, gather just the requested residue into dst.
     __attribute__((noinline)) bool stream_column(int c, int groups, int rc, int wrap,
                                                 int scale, i16 limit, i16 *dst) const {
-        if (input.y.hard || input.y.soft || input.opts.known_mask || input.y.repeat ||
-            length != n || input.y.llr_frac_bits != 4)
+        if (!input.y.q8 || input.opts.known_mask || input.y.repeat || length != n)
             return false;
         const int offset = c < b->K ? (c - first) * z : k + (c - b->K) * z;
         if (c < b->K ? offset < 0 || offset + z > k : n - k != b->P * z)
             return false;
-        alignas(64) i8 tile[max_lift];
-        input.y.copy(offset, z, tile);
         const int span = z / groups;
+        assert(span <= MAX_SPAN && span % VL16 == 0);
+        const i16 *src = input.y.q8 + offset + rc;
         if (groups != 1 || wrap) {
-            const i8 head = tile[rc];
             for (int l = 0; l < span - wrap; ++l)
-                tile[l] = tile[(l + wrap) * groups + rc];
+                dst[l] = src[(l + wrap) * groups];
             if (wrap)
-                tile[span - 1] = head;
+                dst[span - 1] = src[0];
+            src = dst;
         }
-        for (int l = 0; l < span; l += VL16)
-            v16_store(dst + l, scale_clamp_vec(v16_load_i8_sext(tile + l), scale, limit));
+        alignas(64) i8 tile[MAX_SPAN];
+        const int fraction = input.y.llr_frac_bits;
+        bf::convert(src, span, input.y.llr_frac_bits, tile);
+        if (fraction == 4) {
+            for (int l = 0; l < span; l += VL16)
+                v16_store(dst + l, scale_clamp_vec(v16_load_i8_sext(tile + l), scale, limit));
+        } else {
+            // scale_observation uses gain = 8*scale. Round once, after
+            // multiplying. Even the retry fits in a lane (64*127 + 64).
+            const int shift = fraction - 3;
+            const V16 bias = v16_set1(i16(1 << (shift - 1)));
+            for (int l = 0; l < span; l += VL16) {
+                V16 v = v16_load_i8_sext(tile + l);
+                v = v16_mul(v, v16_set1(i16(scale)));
+                v = v16_srai(v16_add(v, v16_add(bias, v16_srai(v, 15))), shift);
+                v16_store(dst + l, v16_min(v16_set1(limit), v16_max(v16_set1(i16(-limit)), v)));
+            }
+        }
         return true;
     }
 
@@ -874,13 +900,14 @@ struct Nibbles {
         };
 
         const bool list = gate.opts.verify_cb && gate.cap > 1;
-        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 : 1;
+        const int retry = g.retry_scale();
+        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 + int(retry != 0) : 1;
         static constexpr int kScales[3] = {4, 2, 3};
 
         for (int pass = 0; pass < max_passes; ++pass) {
             gate.stage = gate.opts.effort;
             if (bnd_bytes) std::memset(bnd.base, 0, size_t(bnd_bytes));
-            int ch_scale = kScales[pass];
+            int ch_scale = pass == 3 ? retry : kScales[pass];
             bool rev = (pass == 2);
             int rounds = (groups == 1) ? 1 : (std::max(8, 2 * groups));
             if (pass > 0 && groups > 1) rounds = std::max(6, groups + 2);
@@ -1295,11 +1322,13 @@ struct CheckPackets {
         const int base_scale = (pl.mode == P2_16B) ? 4 : 2;
         const int base_clip  = (pl.mode == P2_16B) ? 160 : 60;
         const bool list = gate.opts.verify_cb && gate.cap > 1;
-        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 : 1;
+        const int retry = g.retry_scale();
+        const int max_passes = list && gate.opts.effort == BOBCAT_EFFORT_DEEP ? 3 + int(retry != 0) : 1;
 
         for (int pass = 0; pass < max_passes; ++pass) {
             gate.stage = gate.opts.effort;
-            int ch_scale = (pass == 0) ? base_scale : (pass == 1 ? std::max(1, base_scale / 2) : (base_scale * 3) / 2);
+            int ch_scale = pass == 0 ? base_scale : pass == 1 ? std::max(1, base_scale / 2) :
+                           pass == 2 ? (base_scale * 3) / 2 : retry;
             bool rev = (pass == 2);
 
             {

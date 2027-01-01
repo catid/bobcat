@@ -2,6 +2,7 @@
 // linear in Y. One warp assigns each word on device.
 #include <cuda_runtime.h>
 #include "kv.hpp"
+#include "mass.hpp"
 #include <cstring>
 #include <bobcat/bobcat_kvrs_cuda.h>
 
@@ -99,16 +100,17 @@ __global__ void assign64(const Tables *t,const F *symbols,const double *prob,int
     // Two complete rows per lane. The same owner handles every update.
     for(int i=lane;i<64;i+=32) {
         int begin=i*width;
-        double sum=0;
         for(int j=begin;j<begin+width;j++) {
             double p=prob[j];
             invalid|=symbols[j]>=256 || !(p>=0 && p<=1) || p>prob[begin];
             for(int a=begin;a<j;a++) invalid|=symbols[a]==symbols[j];
-            sum+=p;
-            values[j]=p;
+            if(width<=2) values[j]=p;
             multiplicity[j]=0;
         }
-        invalid|=sum<=0 || sum>1+1e-10;
+        // Reuse the owning lane's shared row for wider exact sums.
+        invalid|=!valid_mass(prob+begin,width,values+begin);
+        if(width>2)
+            for(int j=begin;j<begin+width;j++) values[j]=prob[j];
     }
     invalid=__any_sync(~0u,invalid);
     if(!lane) job.invalid=invalid;

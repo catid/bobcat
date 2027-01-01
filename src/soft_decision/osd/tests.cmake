@@ -16,3 +16,9 @@ foreach(_osd_test IN ITEMS
         add_test(NAME test_osd_${_osd_test} COMMAND test_osd_${_osd_test})
     endif()
 endforeach()
+
+find_package(Python3 3.7 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_osd_ebch_table
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/osd/test_ebch_table.py")
+endif()

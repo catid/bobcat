@@ -15,6 +15,7 @@
 #include "tpc/kernels.hpp"
 #include "wireless/kernels.hpp"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,6 +86,11 @@ static void check_simd_dispatch(uint32_t active) {
 }
 
 int main() {
+#if defined(__APPLE__) && defined(__aarch64__)
+    errno = ERANGE;
+    (void)bobcat_sd_detected_isa();
+    CHECK(errno == ERANGE);
+#endif
     const uint32_t arm = bobcat::arm64_feature_bitmask();
     CHECK(arm == bobcat::arm64_feature_bitmask());
 #if defined(__aarch64__) || defined(_M_ARM64)

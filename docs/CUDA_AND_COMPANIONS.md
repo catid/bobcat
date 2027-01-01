@@ -51,7 +51,7 @@ The [benchmark notes](../BENCHMARKS.md#batch-and-gpu-throughput) identify the ba
 
 ## Choosing a decoder
 
-- **CPU batches.** Plan creation requires `648 ≤ n ≤ 65536`,
+- **CPU batches.** Plan creation requires `648 ≤ n ≤ BOBCAT_MAX_BLOCK`,
   `256 < k < n − 1` and a design signal-to-noise ratio from −15 to +15 dB.
   Unsupported graph profiles return `BOBCAT_ERR_UNSUPPORTED_PROFILE`. Pack each signed Q4 frame with `bobcat_batch_pack` using
   the same design signal-to-noise ratio as the decoder. Negative values use
@@ -60,9 +60,12 @@ The [benchmark notes](../BENCHMARKS.md#batch-and-gpu-throughput) identify the ba
   staging and the optional DEEP retry workspace are separate. The plan
   selects 16, 32 or 64 lanes according to the CPU and memory budget. For
   repeated coordinates the compact pass uses the last sample. A retry
-  uses all observations. Every delivered message must pass the callback.
+  uses all observations. A fully observed tile with zero syndrome skips iterative updates.
+  The decoder checks the syndrome after each sweep, including the first.
+  Every delivered message must pass the callback, including on this path.
 - **Incremental redundancy.** Use byte-aligned `n` and `k` with `648 ≤ n ≤ 21840`,
-  `256 < k < n − 1` and `k + 3n ≤ 65536`. Plan creation checks that each
+  `256 < k < n − 1` and `k + 3n ≤ BOBCAT_MAX_BLOCK`. The minimum aligned
+  mother has 2,208 bits, so this API requires the full build. Plan creation checks that each
   information bit is transmitted in RV0 and the mother is systematic. RV0 is the normal Bobcat codeword. RV1 through RV3 take
   every third parity bit from the wider code. Supply consecutive frames
   beginning with RV0. For later rounds a short decode first checks the entire
@@ -72,7 +75,7 @@ The [benchmark notes](../BENCHMARKS.md#batch-and-gpu-throughput) identify the ba
   start at zero reliability. The verifier sees each distinct proposal once
   per call. Recovery can take longer on a weak channel.
 - **CUDA.** Keep the creation device current. Calls are synchronous.
-  Plans support `97 ≤ n ≤ 65536` and batches of up to 8,192 frames.
+  Plans support `97 ≤ n ≤ BOBCAT_MAX_BLOCK` and batches of up to 8,192 frames.
   For `k > 40`, `bobcat_cuda_decode_batch` checks Sip40 and returns sealed
   messages. For `1 ≤ k ≤ 40`, `bobcat_cuda_decode_short_batch` takes a
   callback. Packed modes require `cpu_retry = 0`.
@@ -85,7 +88,8 @@ The [benchmark notes](../BENCHMARKS.md#batch-and-gpu-throughput) identify the ba
   The shortest supported frame is 97 bits. Use the core CPU decoder for
   shorter algebraic codes.
 - **Outer code.** Koetter–Vardy decoding uses a sparse probability matrix
-  with the most likely symbol first. The CPU version allocates temporary
+  with the most likely symbol first. The exact sum of the binary64 values
+  in each row must be positive and at most one. The CPU version allocates temporary
   memory and requires a verifier. The CUDA version handles 64 symbols
   carrying 28 data bytes and a little-endian IEEE CRC-32, at cost 64.
   The GPU validates the input rows, assigns multiplicities in double

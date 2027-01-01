@@ -784,6 +784,21 @@ export class BobcatVaraSession {
   }
 }
 
+function requireAbi(exports, name) {
+  if (typeof exports[name] !== "function") {
+    throw new BobcatError(BobcatStatus.ERR_ABI_MISMATCH, "Missing module export", name);
+  }
+  const abi = exports[name]() >>> 0;
+  if (abi !== BOBCAT_ABI_VERSION) {
+    throw new BobcatError(
+      BobcatStatus.ERR_ABI_MISMATCH,
+      `ABI mismatch: expected 0x${BOBCAT_ABI_VERSION.toString(16)}, got 0x${abi.toString(16)}`,
+      name
+    );
+  }
+  return abi;
+}
+
 export class BobcatSoftDecisionWasm {
   constructor(mod, instance) {
     this.module = mod;
@@ -795,6 +810,7 @@ export class BobcatSoftDecisionWasm {
       this.exports._initialize();
     }
 
+    this.abiVersion = requireAbi(this.exports, "bobcat_sd_abi_version");
     this._cachedBuf = null;
     this._cachedDv = null;
     this._cachedU8 = null;
@@ -819,18 +835,12 @@ export class BobcatSoftDecisionWasm {
     this._spanBase = base + 1024;        // 16 x 8 B = 128 B
     this._candBase = base + 1280;        // 64 x 32 B = 2048 B
 
-    const fnAbi = this.exports.bobcat_sd_abi_version;
     const fnVer = this.exports.bobcat_sd_version_string;
     const fnDet = this.exports.bobcat_sd_detected_isa;
     const fnAlign = this.exports.bobcat_sd_workspace_alignment;
     this._fnStatusStr = this.exports.bobcat_sd_status_string;
     this._fnIsaName = this.exports.bobcat_sd_isa_name;
 
-    this.abiVersion = fnAbi() >>> 0;
-    if (this.abiVersion !== BOBCAT_ABI_VERSION) {
-      this.dispose();
-      throw new BobcatError(BobcatStatus.ERR_ABI_MISMATCH, "Standards ABI mismatch", "bobcat_sd_abi_version");
-    }
     this.version = readCString(this.memory.buffer, fnVer());
     this.detectedIsa = fnDet() >>> 0;
     this.workspaceAlignment = fnAlign() >>> 0;
@@ -1756,6 +1766,7 @@ export class BobcatFecWasm {
       this.exports._initialize();
     }
 
+    this.abiVersion = requireAbi(this.exports, "bobcat_abi_version");
     this._cachedBuf = null;
     this._cachedDv = null;
     this._cachedU8 = null;
@@ -1778,19 +1789,9 @@ export class BobcatFecWasm {
     this._knownBitsPtr = base + 8384;
     this._planInfoPtr = base + 16576;
 
-    this.abiVersion = this.exports.bobcat_abi_version() >>> 0;
     this.version = readCString(this.memory.buffer, this.exports.bobcat_version_string());
     this.detectedIsa = this.exports.bobcat_detected_isa() >>> 0;
     this.workspaceAlignment = this.exports.bobcat_workspace_alignment() >>> 0;
-
-    if (this.abiVersion !== BOBCAT_ABI_VERSION) {
-      this.dispose();
-      throw new BobcatError(
-        BobcatStatus.ERR_ABI_MISMATCH,
-        `ABI mismatch: expected 0x${BOBCAT_ABI_VERSION.toString(16)}, got 0x${this.abiVersion.toString(16)}`,
-        "bobcat_abi_version"
-      );
-    }
 
     this._activeVerifyMode = 0; // 0 = none, 1 = sip40, 2 = jsVerifyFn
     this._activeVerifyFn = null;

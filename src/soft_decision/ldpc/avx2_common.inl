@@ -3,10 +3,6 @@
  * Included ONLY inside namespace k_<tier> { namespace { ... } }!
  */
 
-alignas(32) static constexpr uint16_t kLaneIdx16[16] = {
-    0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u
-};
-
 static inline void init_segment_avx2(
     const int16_t *llrs_q8,
     uint32_t w_start,

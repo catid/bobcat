@@ -349,7 +349,12 @@ endif()
 # ============================================================================
 # 3. Install, CMake Package Config & pkg-config
 # ============================================================================
-install(DIRECTORY include/bobcat DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+install(FILES include/bobcat/common.h include/bobcat/bobcat.h include/bobcat/bobcat.hpp
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/bobcat")
+if(BOBCAT_BUILD_SOFT_DECISION)
+    install(FILES include/bobcat/soft_decision.h include/bobcat/soft_decision.hpp
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/bobcat")
+endif()
 set(BOBCAT_INSTALL_TARGETS bobcat)
 if(TARGET bobcat_shared)
     list(APPEND BOBCAT_INSTALL_TARGETS bobcat_shared)
@@ -528,4 +533,20 @@ if(BOBCAT_ENABLE_COMPANION_MODULES)
 endif()
 if(BOBCAT_ENABLE_CUDA OR BOBCAT_ENABLE_KVRS OR BOBCAT_ENABLE_BATCH OR BOBCAT_ENABLE_IR_HARQ)
     add_subdirectory(companions)
+endif()
+
+if(BOBCAT_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING AND
+   NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}" AND
+   NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+    add_test(NAME test_package_metadata COMMAND "${CMAKE_COMMAND}"
+        -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging"
+        -B "${CMAKE_CURRENT_BINARY_DIR}/test_package_metadata"
+        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+        "-DCMAKE_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+        "-Dbuild_dir=${CMAKE_CURRENT_BINARY_DIR}" "-Dconfig=$<CONFIG>"
+        "-Dincdir=${CMAKE_INSTALL_INCLUDEDIR}" "-Dlibdir=${CMAKE_INSTALL_LIBDIR}"
+        "-Dwith_sd=${BOBCAT_BUILD_SOFT_DECISION}" "-Dwith_batch=${BOBCAT_ENABLE_BATCH}"
+        "-Dwith_ir_harq=${BOBCAT_ENABLE_IR_HARQ}" "-Dwith_kvrs=${BOBCAT_ENABLE_KVRS}"
+        "-Delf_shared=$<AND:$<PLATFORM_ID:Linux>,$<BOOL:${BOBCAT_BUILD_SHARED}>>")
 endif()

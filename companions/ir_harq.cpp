@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat_ir_harq.h>
 #include "wire.hpp"
+#include "ir_history.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -25,7 +26,7 @@ struct bobcat_ir_plan {
     bobcat_ir_plan(unsigned n, unsigned k) : n(n), k(k), base(n,k),
         channel(base.input.size()), correction(base.input.size()),
         prefix(base.edge.size()), hidden(base.edge.size()*base.z),
-        seen(3*BOBCAT_DEFAULT_VERIFY_CALLS*(k/8)) {
+        seen(bobcat::ir_detail::History::limit * (k / 8)) {
         for (int a=0; a<128; ++a)
             for (int b=0; b<128; ++b) box[a][b]=bobcat_boxplus_q4_i8(a,b);
     }
@@ -134,21 +135,9 @@ bobcat_status_t bobcat_ir_decode(bobcat_ir_plan *p, unsigned rounds,
     if (!p || !llr || !verify || !message || !rounds || rounds > 4)
         return BOBCAT_ERR_INVALID_ARG;
     auto opts = bobcat_decode_opts_default();
-    struct Gate {
-        bobcat_verify_fn fn;
-        void *ctx;
-        uint8_t *seen;
-        unsigned used;
-    } gate{verify,ctx,p->seen.data(),0};
-    opts.verify_ctx=&gate;
-    opts.verify_cb=[](const uint8_t *m, uint32_t k, void *opaque) {
-        auto &g=*static_cast<Gate*>(opaque);
-        unsigned bytes=k/8;
-        for (unsigned j=0; j<g.used; ++j)
-            if (!std::memcmp(g.seen+j*bytes,m,bytes)) return false;
-        std::memcpy(g.seen+g.used++*bytes,m,bytes);
-        return g.fn(m,k,g.ctx);
-    };
+    bobcat::ir_detail::History history{verify, ctx, p->seen.data(), p->k / 8};
+    opts.verify_ctx = &history;
+    opts.verify_cb = bobcat::ir_detail::History::offer;
     void *scratch = reinterpret_cast<void *>((uintptr_t(p->workspace.data())+63) & ~uintptr_t(63));
     auto decode=[&](unsigned n,const int8_t *input) {
         return bobcat_decode_soft(n,p->k,input,&opts,scratch,p->workspace.size()-63,message,nullptr);

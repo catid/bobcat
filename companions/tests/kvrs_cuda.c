@@ -57,6 +57,13 @@ int main(void) {
         CHECK(ok[0] && !ok[1]);
         memset(ok,0xa5,sizeof(ok));
         memset(messages,0x55,sizeof(messages));
+        if (w > 1) {
+            prob[128*w-1] = 0x1p-54;
+            CHECK(bobcat_kvrs_cuda_decode(gpu,2,syms,prob,w,messages,ok) == -1);
+            CHECK(ok[0]==0xa5 && ok[1]==0xa5);
+            for (int j=0; j<64; ++j) CHECK(messages[j]==0x55);
+            prob[128*w-1] = 0;
+        }
         syms[128*w-1] = w == 1 ? 256 : syms[127*w];
         CHECK(bobcat_kvrs_cuda_decode(gpu,2,syms,prob,w,messages,ok) == -1);
         CHECK(ok[0]==0xa5 && ok[1]==0xa5);

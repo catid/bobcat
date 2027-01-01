@@ -14,7 +14,7 @@
 
 namespace bobcat::ldpc {
 
-static constexpr size_t kLdpcWorkspaceBytes = 524288u;
+inline constexpr size_t kLdpcWorkspaceBytes = 524288u;
 
 enum LdpcOuterKind : uint8_t {
     kOuterNone        = 0u,

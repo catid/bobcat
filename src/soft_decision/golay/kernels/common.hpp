@@ -140,8 +140,6 @@ static constexpr uint32_t kTurynBlkCw24[768] = {
     0xe48000u, 0xe48400u, 0xe68000u, 0xe68400u, 0xf48000u, 0xf48400u, 0xf68000u, 0xf68400u,
 };
 
-static constexpr uint64_t kTurynGfniMat = 0x1e2f353b09122400ULL;
-
 static constexpr uint32_t kTurynBlkFullMask24[3] = {
     kTurynBlkCw24[0u * 256u + 0xFFu],
     kTurynBlkCw24[1u * 256u + 0xFFu],
@@ -158,10 +156,10 @@ static constexpr uint32_t kTurynBlkFullMask24[3] = {
     return m;
 }
 
-static constexpr int32_t kTurynTPrioBase[8] = {
+inline constexpr int32_t kTurynTPrioBase[8] = {
     511, 495, 479, 463, 447, 431, 415, 399,
 };
-static constexpr int32_t kTurynBPrioSub[8] = {
+inline constexpr int32_t kTurynBPrioSub[8] = {
     0, 128, 256, 384, 1, 129, 257, 385,
 };
 
@@ -684,11 +682,11 @@ static constexpr uint16_t kTurynBlockExpC[16] = {
     32768u, 31379u, 30049u, 28775u, 27555u, 26387u, 25268u, 24197u,
     23171u, 22189u, 21248u, 20347u, 19484u, 18658u, 17867u, 17110u
 };
-alignas(16) static constexpr uint8_t kTurynBlockExpCLo[16] = {
+alignas(16) inline constexpr uint8_t kTurynBlockExpCLo[16] = {
     0x00u, 0x93u, 0x61u, 0x67u, 0xA3u, 0x13u, 0xB4u, 0x85u,
     0x83u, 0xADu, 0x00u, 0x7Bu, 0x1Cu, 0xE2u, 0xCBu, 0xD6u
 };
-alignas(16) static constexpr uint8_t kTurynBlockExpCHi[16] = {
+alignas(16) inline constexpr uint8_t kTurynBlockExpCHi[16] = {
     0x80u, 0x7Au, 0x75u, 0x70u, 0x6Bu, 0x67u, 0x62u, 0x5Eu,
     0x5Au, 0x56u, 0x53u, 0x4Fu, 0x4Cu, 0x48u, 0x45u, 0x42u
 };

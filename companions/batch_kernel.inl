@@ -22,8 +22,6 @@ struct LeeThorpeInt4Lut {
     alignas(16) i8 lut_q4[16]{};  // 16-entry Q4 reconstruction LUT for vpshufb
     alignas(16) i8 lut_q3[16]{};  // 16-entry Q3 (half-step) reconstruction LUT for int8 SoA batch kernel!
     i8 cut[7]{};
-    double mi_bits = 0.0;
-    double raw_q4_mi_bits = 0.0;
 
     explicit LeeThorpeInt4Lut(double design_es_n0_db) {
         const double var = 0.5 * std::pow(10.0, -design_es_n0_db / 10.0);
@@ -32,7 +30,6 @@ struct LeeThorpeInt4Lut {
         auto tail = [&](double x) { return 0.5 * std::erfc(x / (sd * std::sqrt(2.0))); };
 
         double p0_pref[129]{}, p1_pref[129]{};
-        raw_q4_mi_bits = 0.0;
         for (int i = 0; i < 128; ++i) {
             const double lo = (i == 0) ? 0.0 : (double(i) - 0.5);
             const double hi = (i == 127) ? 1e9 : (double(i) + 0.5);
@@ -40,8 +37,6 @@ struct LeeThorpeInt4Lut {
             const double p1 = tail(lo + mu) - tail(hi + mu);
             p0_pref[i + 1] = p0_pref[i] + p0;
             p1_pref[i + 1] = p1_pref[i] + p1;
-            auto h_term = [](double a, double tot) { return (a > 1e-300) ? (a * std::log2(2.0 * a / tot)) : 0.0; };
-            if (p0 + p1 > 1e-300) raw_q4_mi_bits += h_term(p0, p0 + p1) + h_term(p1, p0 + p1);
         }
 
         double dp[9][129]{};
@@ -66,7 +61,6 @@ struct LeeThorpeInt4Lut {
                 }
             }
         }
-        mi_bits = dp[8][128];
         int cur_j = 128;
         for (int b = 8; b >= 1; --b) {
             const int prev_i = pred[b][cur_j];
@@ -226,10 +220,10 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
 
     size_t compute_scratch_for_w(int w) const noexcept {
         const size_t sign_elem = (w == 64) ? sizeof(u64) : ((w == 32) ? sizeof(u32) : sizeof(u16));
-        return ((size_t(g.input.size()) * size_t(w)
+        return ((std::max(size_t(n), g.input.size() * size_t(w))
                + size_t(n_rows) * size_t(w) * 3u
                + size_t(n_edges) * sign_elem
-               + size_t(n) + W_max_tile_bytes() + max_degree * size_t(w) + 256u + 63u) & ~size_t(63u));
+               + std::max(W_max_tile_bytes(), max_degree * size_t(w)) + 256u + 63u) & ~size_t(63u));
     }
 
 
@@ -268,6 +262,46 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
 
     template <int W>
     using SubMaskT = std::conditional_t<W == 64, u64, std::conditional_t<W == 32, u32, u16>>;
+
+    template <int W>
+    bool syndrome_clear(const i8 *post) const noexcept {
+        using V64S = i8 __attribute__((vector_size(64)));
+        using V32S = i8 __attribute__((vector_size(32)));
+        using V16S = i8 __attribute__((vector_size(16)));
+        using VecT  = std::conditional_t<W == 64, V64S, std::conditional_t<W == 32, V32S, V16S>>;
+        auto vload_s = [](const void *p) -> VecT { VecT v; __builtin_memcpy(&v, p, W); return v; };
+        for (int r = 0; r < n_rows; ++r) {
+            const int b0 = row_start[r], b1 = row_start[r + 1];
+            VecT acc{};
+            for (int e = b0; e < b1; ++e) {
+                acc = acc ^ vload_s(post + size_t(edge_node[e]) * W);
+            }
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+            SubMaskT<W> pm = 0;
+            if constexpr (W == 64)      pm = _mm512_movepi8_mask((__m512i)(acc));
+            else if constexpr (W == 32) pm = _mm256_movepi8_mask((__m256i)(acc));
+            else                        pm = _mm_movepi8_mask((__m128i)(acc));
+            if (pm != 0) return false;
+#elif defined(__AVX2__)
+            if constexpr (W == 32) {
+                if (_mm256_movemask_epi8((__m256i)acc)) return false;
+            } else if (_mm_movemask_epi8((__m128i)acc)) return false;
+#elif defined(__SSSE3__)
+            if (_mm_movemask_epi8((__m128i)acc)) return false;
+#elif defined(__ARM_NEON)
+            uint8x16_t msb_any = vdupq_n_u8(0);
+            for (int q = 0; q < W / 16; ++q) {
+                msb_any = vorrq_u8(msb_any, vshrq_n_u8(vld1q_u8(reinterpret_cast<const u8 *>(&acc) + q * 16), 7));
+            }
+            if (vmaxvq_u8(msb_any) != 0) return false;
+#else
+            bool row_bad = false;
+            for (int l = 0; l < W; ++l) if (acc[l] < 0) row_bad = true;
+            if (row_bad) return false;
+#endif
+        }
+        return true;
+    }
 
     template <int W>
     __attribute__((noinline)) void bp_kernel_only(
@@ -506,38 +540,7 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                     vstore_s(post + size_t(v) * W, np);
                 }
             }
-            if (it >= 1) {
-                bool syn_ok = true;
-                for (int r = 0; r < n_rows; ++r) {
-                    const int b0 = row_start[r], b1 = row_start[r + 1];
-                    VecT acc{};
-                    for (int e = b0; e < b1; ++e) {
-                        acc = acc ^ vload_s(post + size_t(edge_node[e]) * W);
-                    }
-#if defined(__AVX512BW__) && defined(__AVX512VL__)
-                    MaskT pm = 0;
-                    if constexpr (W == 64)      pm = _mm512_movepi8_mask((__m512i)(acc));
-                    else if constexpr (W == 32) pm = _mm256_movepi8_mask((__m256i)(acc));
-                    else                        pm = _mm_movepi8_mask((__m128i)(acc));
-                    if (pm != 0) { syn_ok = false; break; }
-#elif defined(__AVX2__)
-                    if (MaskT(_mm256_movemask_epi8(load(&acc)))) { syn_ok = false; break; }
-#elif defined(__SSSE3__)
-                    if (_mm_movemask_epi8((__m128i)acc)) { syn_ok = false; break; }
-#elif defined(__ARM_NEON)
-                    uint8x16_t msb_any = vdupq_n_u8(0);
-                    for (int q = 0; q < W / 16; ++q) {
-                        msb_any = vorrq_u8(msb_any, vshrq_n_u8(vld1q_u8(reinterpret_cast<const u8 *>(&acc) + q * 16), 7));
-                    }
-                    if (vmaxvq_u8(msb_any) != 0) { syn_ok = false; break; }
-#else
-                    bool row_bad = false;
-                    for (int l = 0; l < W; ++l) if (acc[l] < 0) row_bad = true;
-                    if (row_bad) { syn_ok = false; break; }
-#endif
-                }
-                if (syn_ok) break;
-            }
+            if (syndrome_clear<W>(post)) break;
         }
     }
 
@@ -557,14 +560,12 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
             (reinterpret_cast<uintptr_t>(cn_idx1 + size_t(n_rows) * W) + 63u) & ~uintptr_t(63u));
         i8 *tile_flat = reinterpret_cast<i8 *>(
             (reinterpret_cast<uintptr_t>(edge_sign + size_t(n_edges)) + 63u) & ~uintptr_t(63u));
-        i8 *fb_llr = tile_flat + W_max_tile_bytes();
-        i8 *v_extr_buf = reinterpret_cast<i8 *>((reinterpret_cast<uintptr_t>(fb_llr + n) + 63u) & ~uintptr_t(63u));
+        // The 64-byte aligned transpose tile is dead before BP starts.
+        i8 *v_extr_buf = tile_flat;
 
         // Initialize punctured variables too. In the compact input layout
         // repeated symbols use the last transmitted sample.
         std::memset(post, 0, g.input.size() * W);
-        std::memset(cn_min1, 0, size_t(n_rows) * W * 3u);
-        std::memset(edge_sign, 0, size_t(n_edges) * sizeof(MaskT));
 
         for (int base_i = 0; base_i < n; base_i += 64) {
             const int blk = std::min(64, n - base_i);
@@ -632,7 +633,14 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
             }
         }
 
-        bp_kernel_only<W>(post, cn_min1, cn_min2, cn_idx1, edge_sign, v_extr_buf);
+        // Rates graphs have punctured variables. Only test the initial
+        // syndrome when every variable is observed. Verification below
+        // still gates each staged message.
+        if (g.K || !syndrome_clear<W>(post)) {
+            std::memset(cn_min1, 0, size_t(n_rows) * W * 3u);
+            std::memset(edge_sign, 0, size_t(n_edges) * sizeof(MaskT));
+            bp_kernel_only<W>(post, cn_min1, cn_min2, cn_idx1, edge_sign, v_extr_buf);
+        }
 
         // Extract the candidate messages by transposing eight sign masks.
 

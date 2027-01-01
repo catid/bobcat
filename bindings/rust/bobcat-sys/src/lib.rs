@@ -650,9 +650,8 @@ pub struct bobcat_geometry_t {
 
 // Compile-time ABI layout checks mirroring `bobcat_abi_checks` and `abi/layout.json`
 // (`U64_PAD == 4` on LP64 / 8-byte-aligned u64 targets; `U64_PAD == 0` on i386 ILP32).
-const U64_PAD: usize = align_of::<u64>() - 4;
-
 const _: () = {
+    const U64_PAD: usize = align_of::<u64>() - 4;
     assert!(U64_PAD == 0 || U64_PAD == 4);
     assert!(size_of::<bobcat_status_t>() == 4);
     assert!(size_of::<bobcat_isa_t>() == 4);

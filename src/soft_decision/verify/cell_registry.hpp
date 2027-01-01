@@ -197,7 +197,7 @@ static constexpr uint32_t kFamilyAdsb         = 11u;
 static constexpr uint32_t kFamilyBle          = 12u;
 static constexpr uint32_t kFamilyRfid         = 13u;
 
-static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
+inline constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     kFamilyStandalone, 0u, { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL }, { 0ULL, 0ULL, 0ULL, 0ULL }
 };
 

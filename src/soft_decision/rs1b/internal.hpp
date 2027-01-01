@@ -19,7 +19,7 @@ struct PreScoredReference {
     bool has_nonzero_ref;
 };
 
-static constexpr uint32_t kProfileTagRs1bSoft = 0x52533142u; // 'RS1B'
+inline constexpr uint32_t kProfileTagRs1bSoft = 0x52533142u; // 'RS1B'
 
 bobcat_status_t rs1b_workspace_bytes_entry(
     const bobcat_rs1b_params_t *p,

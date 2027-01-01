@@ -21,21 +21,31 @@
 #include <wasm_simd128.h>
 #endif
 #undef assert
-#define assert(x)                                                                                            \
-    do {                                                                                                     \
-        if (!(x))                                                                                            \
-            __builtin_trap();                                                                                \
-    } while (0)
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define assert(x) do { if (!(x)) { __debugbreak(); __assume(0); } } while (0)
+#else
+#define assert(x) do { if (!(x)) __builtin_trap(); } while (0)
+#endif
 
 static constexpr int first_set64(uint64_t x) {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64)) && !defined(__x86_64__)
+    if (!std::is_constant_evaluated()) {
+        unsigned long index;
+        return _BitScanForward64(&index, x) ? int(index) : 64;
+    }
+    return std::countr_zero(x);
+#else
 #if defined(__x86_64__)
+    // Clang-cl also emits a BMI1 encoding for the scan intrinsic.
     if (!__builtin_is_constant_evaluated()) {
         uint64_t index;
-        __asm__("bsfq %1,%0" : "=r"(index) : "r"(x) : "cc");
+        __asm__("bsf{q %1, %0| %0, %1}" : "=r"(index) : "r"(x) : "cc");
         return int(index);
     }
 #endif
     return __builtin_ctzll(x);
+#endif
 }
 static constexpr int first_set32(uint32_t x) {
     return first_set64(x);

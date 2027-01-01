@@ -22,6 +22,15 @@ static int check_shape(int n, int k) {
         for (int j = 0; j < n; ++j)
             llr[n*f+j] = (wire[nb*f+j/8]>>(j%8))&1 ? -90 : 90;
     }
+    // Reuse the same plan for a singleton and an odd batch.
+    memset(actual,0xa5,sizeof(actual));
+    memset(decoded,0xa5,sizeof(decoded));
+    memset(accepted,0xa5,sizeof(accepted));
+    CHECK(!bobcat_cuda_encode_batch(plan,1,input,actual,NULL));
+    CHECK(!memcmp(wire,actual,nb) && actual[nb]==0xa5);
+    CHECK(!bobcat_cuda_decode_batch(plan,1,llr,decoded,accepted,&keys,&opts,NULL));
+    CHECK(accepted[0]==1 && accepted[1]==0xa5 && decoded[kb]==0xa5);
+    CHECK(!memcmp(input,decoded,kb));
     CHECK(!bobcat_cuda_encode_batch(plan,batch,input,actual,NULL));
     CHECK(!memcmp(wire,actual,batch*nb));
     CHECK(!bobcat_cuda_decode_batch(plan,batch,llr,decoded,accepted,&keys,&opts,NULL));
@@ -35,6 +44,7 @@ static int check_shape(int n, int k) {
     bobcat_cuda_destroy(plan);
     return 0;
 }
+#if BOBCAT_MAX_BLOCK > 2048
 static int check_split(void) {
     enum { n=8192, k=4096, batch=5, kb=k/8 };
     bobcat_cuda_plan *plan=NULL;
@@ -70,17 +80,23 @@ static int check_split(void) {
     bobcat_cuda_destroy(plan);
     return 0;
 }
+#endif
 int check_phi(void);
 int main(void) {
     CHECK(!check_phi());
+#if BOBCAT_MAX_BLOCK > 2048
     CHECK(!check_split());
+    CHECK(!check_shape(4096,64));
+    CHECK(!check_shape(4096,128));
+#endif
+#if BOBCAT_MAX_BLOCK >= 2048
     CHECK(!check_shape(1024,512));
     CHECK(!check_shape(2048,512));
     CHECK(!check_shape(1536,384));
-    CHECK(!check_shape(4096,64));
-    CHECK(!check_shape(4096,128));
     CHECK(!check_shape(1024,968));
     CHECK(!check_shape(2048,1024));
+    CHECK(!check_shape(648,540));
+#endif
     CHECK(!check_shape(128,64));
     return 0;
 }

@@ -44,6 +44,14 @@ static int run(unsigned n, unsigned k) {
     return 0;
 }
 int main(void) {
+    bobcat_ir_plan *p = NULL;
+    CHECK(bobcat_ir_create(&p,648,540) == BOBCAT_ERR_INVALID_ARG && !p);
+    CHECK(bobcat_ir_create(&p,65536,32769) == BOBCAT_ERR_INVALID_ARG && !p);
+    if (BOBCAT_MAX_BLOCK <= 2048) {
+        // Even the smallest aligned mother (264 + 3*648) exceeds the cap.
+        CHECK(bobcat_ir_create(&p,648,264) == BOBCAT_ERR_INVALID_ARG && !p);
+        return 0;
+    }
     CHECK(!run(1024,512));
     CHECK(!run(1024,768));
     CHECK(!run(2048,1792));

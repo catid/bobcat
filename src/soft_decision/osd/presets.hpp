@@ -12,9 +12,9 @@
 
 namespace bobcat::osd {
 
-static constexpr size_t kOsdNormativeWorkspaceBytes = 131072u;
-static constexpr uint32_t kOsdMaxN = 512u;
-static constexpr uint32_t kOsdMaxK = 128u;
+inline constexpr size_t kOsdNormativeWorkspaceBytes = 131072u;
+inline constexpr uint32_t kOsdMaxN = 512u;
+inline constexpr uint32_t kOsdMaxK = 128u;
 static constexpr uint32_t kOsdMaxLimbs = 8u; // 512 / 64
 
 struct alignas(64) OsdPresetTables {

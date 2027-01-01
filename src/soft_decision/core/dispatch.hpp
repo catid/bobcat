@@ -20,14 +20,14 @@ enum class Arm64Subtier : uint32_t {
     kNeonSha3    = 3u,
 };
 
-static constexpr uint32_t kArm64FeatAsimd   = (1u << 0u);
-static constexpr uint32_t kArm64FeatPmull   = (1u << 1u);
-static constexpr uint32_t kArm64FeatAes     = (1u << 2u);
-static constexpr uint32_t kArm64FeatSha256  = (1u << 3u);
-static constexpr uint32_t kArm64FeatDotprod = (1u << 4u);
-static constexpr uint32_t kArm64FeatSha3    = (1u << 5u);
-static constexpr uint32_t kArm64FeatI8mm    = (1u << 6u);
-static constexpr uint32_t kArm64FeatSve2    = (1u << 7u);
+inline constexpr uint32_t kArm64FeatAsimd   = (1u << 0u);
+inline constexpr uint32_t kArm64FeatPmull   = (1u << 1u);
+inline constexpr uint32_t kArm64FeatAes     = (1u << 2u);
+inline constexpr uint32_t kArm64FeatSha256  = (1u << 3u);
+inline constexpr uint32_t kArm64FeatDotprod = (1u << 4u);
+inline constexpr uint32_t kArm64FeatSha3    = (1u << 5u);
+inline constexpr uint32_t kArm64FeatI8mm    = (1u << 6u);
+inline constexpr uint32_t kArm64FeatSve2    = (1u << 7u);
 
 uint32_t supported_isa_bitmask() noexcept;
 bool is_isa_supported(bobcat_isa_t isa) noexcept;

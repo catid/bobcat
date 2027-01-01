@@ -12,7 +12,7 @@
 
 namespace bobcat {
 
-static constexpr int64_t kMaxFiniteLogQ16 = (int64_t{1} << 45); // +-2^29 bits in Q16
+inline constexpr int64_t kMaxFiniteLogQ16 = (int64_t{1} << 45); // +-2^29 bits in Q16
 
 [[maybe_unused]] static inline uint64_t rne_shr16_u64(uint64_t prod) noexcept {
     return (prod + 0x7FFFu + ((prod >> 16u) & 1u)) >> 16u;

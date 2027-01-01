@@ -13,10 +13,10 @@
 
 namespace bobcat::viterbi {
 
-static constexpr int32_t kInfMetric = 0x30000000;
-static constexpr uint32_t kNoAltDelta = 0xFFFFFFFFu;
-static constexpr uint32_t kWavaFlagHasTieBits = 1u;
-static constexpr uint32_t kWavaFlagConvergedP1 = 2u;
+inline constexpr int32_t kInfMetric = 0x30000000;
+inline constexpr uint32_t kNoAltDelta = 0xFFFFFFFFu;
+inline constexpr uint32_t kWavaFlagHasTieBits = 1u;
+inline constexpr uint32_t kWavaFlagConvergedP1 = 2u;
 
 struct alignas(64) ConvBytePlan {
     // 64-bit VGF2P8AFFINEQB matrices for 1-byte -> 2-byte interleaved convolutional encoding

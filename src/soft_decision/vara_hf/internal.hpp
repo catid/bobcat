@@ -49,8 +49,8 @@ static_assert(alignof(bobcat_vara_state_t) == 64u, "bobcat_vara_state_t header m
 
 namespace bobcat::vara_hf {
 
-static constexpr uint64_t kVaraStateMagic = 0x424F424356415241ULL; // "BOBCVARA"
-static constexpr size_t kVaraWorkspaceBytes = 2097152u;            // 2 MiB normative
+inline constexpr uint64_t kVaraStateMagic = 0x424F424356415241ULL; // "BOBCVARA"
+inline constexpr size_t kVaraWorkspaceBytes = 2097152u;            // 2 MiB normative
 
 static inline int32_t *state_llr_sums_mut(bobcat_vara_state_t *s) noexcept {
     return reinterpret_cast<int32_t *>(reinterpret_cast<uint8_t *>(s) + sizeof(bobcat_vara_state_t));

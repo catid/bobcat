@@ -968,21 +968,37 @@ struct Engine {
     }
 };
 
+// Store the exact packed width. A compact traceback can also be entered
+// from the two-cut search, where the payload can exceed 256 bits.
 struct CompactList {
-    struct Entry { int cost; u8 msg[80]; };
+    struct Entry { int cost, slot; };
     Entry items[64];
-    int count = 0, cap = 64, kbytes = 0;
+    int count, cap, kbytes;
+    u8 *data;
+
+    static CompactList *create(Arena &a, int bytes, int capacity) noexcept {
+        auto *list = a.take<CompactList>(1);
+        list->count = 0;
+        list->cap = capacity;
+        list->kbytes = bytes;
+        list->data = a.take<u8>(capacity * bytes);
+        return list;
+    }
+    const u8 *message(int rank) const noexcept {
+        return data + items[rank].slot * kbytes;
+    }
 
     __attribute__((noinline)) void add(int cost, const u8 *msg) noexcept {
         if (count == cap && items[cap - 1].cost <= cost) return;
         // Each message has a unique re-encoded score, independent
         // of which seam produced it.
         for (int i = 0; i < count; ++i)
-            if (!__builtin_memcmp(items[i].msg, msg, size_t(kbytes))) return;
-        int j = (count < cap) ? count++ : (cap - 1);
+            if (!__builtin_memcmp(message(i), msg, size_t(kbytes))) return;
+        const int slot = count < cap ? count : items[cap - 1].slot;
+        int j = count < cap ? count++ : cap - 1;
         while (j && items[j - 1].cost > cost) { items[j] = items[j - 1]; --j; }
-        items[j].cost = cost;
-        __builtin_memcpy(items[j].msg, msg, size_t(kbytes));
+        items[j] = {cost, slot};
+        __builtin_memcpy(data + slot * kbytes, msg, size_t(kbytes));
     }
 };
 
@@ -1006,12 +1022,8 @@ static __attribute__((noinline)) bool compact_run(
     const int norm_mask = (3);
 
     Arena a{arena_mem, int(::bobcat::fec_detail::kFecScratchL1Bytes)};
-    // The list, labels and metric rows use at most 16 KiB before traceback.
-    // This path also serves as a fallback after the long cut.
-    auto *clist = a.take<CompactList>(1);
-    clist->count = 0;
-    clist->cap = verified ? 64 : 1;
-    clist->kbytes = kbytes;
+    // Pin conflicts can eliminate proposals without spending a callback.
+    auto *clist = CompactList::create(a, kbytes, verified ? 64 : 1);
 
     auto *sym = a.take<u8>(h);
     for (int j = 0; j < h; ++j) sym[j] = u8(w.lut(j));
@@ -1087,6 +1099,26 @@ static __attribute__((noinline)) bool compact_run(
         auto *planes = sub.take<u8>(depth * (s / 8));
         const int detours_for_top = verified ? (w.r ? (effort == 3 ? 3 : 1) : 2 + 2*effort) : 0;
 
+        // Reuse branch costs across closing states and traceback windows.
+        // The smallest WebAssembly profile recomputes them to save space.
+#if !(defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK <= 256)
+        alignas(16) Branch cut_br[128];
+        const bool have_br = (t <= 128);
+        if (have_br) {
+            for (int i = 0; i < t; ++i) cut_br[i].set(fobs.at(idx(i)));
+        }
+        auto get_br = [&](int i, Branch &tmp) noexcept -> const Branch & {
+            if (have_br) return cut_br[i];
+            tmp.set(fobs.at(idx(i)));
+            return tmp;
+        };
+#else
+        auto get_br = [&](int i, Branch &tmp) noexcept -> const Branch & {
+            tmp.set(fobs.at(idx(i)));
+            return tmp;
+        };
+#endif
+
         for (int si = 0; si < n_top; ++si) {
             const int sh = top_states[si];
             // Trace the closed survivor first. Then measure branch
@@ -1094,20 +1126,47 @@ static __attribute__((noinline)) bool compact_run(
             // have already been evicted from the plane buffer.
             u16 path_st[kMaxT + 1];
             int ticks[8], gaps[8], count = 0;
+            [[maybe_unused]] int max_tick = t - 1;
             for (int pass = 0; pass < 2; ++pass) {
                 // All detours share one pinned forward recursion per
                 // window. Only their traceback states differ.
                 u8 msg[8][kBytes]{};
                 int st[8], syn[8]{};
                 const int paths = pass ? count : 1;
+#if !(defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK <= 256)
+                int top_init = t;
+                if (!pass) {
+                    st[0] = sh;
+                } else {
+                    // For all i > max_tick, every detour follows path_st identically.
+                    u8 msg_hi[kBytes]{};
+                    int syn_hi = 0;
+                    for (int i = t - 1; i > max_tick; --i) {
+                        const int b = path_st[i + 1] & 1;
+                        const int tick = idx(i);
+                        if (tick < w.k && b) flip_bit(msg_hi, tick);
+                        syn_hi ^= w.col[tick] & -b;
+                    }
+                    const int st_hi = (max_tick + 1 == t) ? sh : int(path_st[max_tick + 1]);
+                    for (int j = 0; j < paths; ++j) {
+                        st[j] = st_hi;
+                        __builtin_memcpy(msg[j], msg_hi, size_t(kbytes));
+                        syn[j] = syn_hi;
+                    }
+                    top_init = max_tick + 1;
+                }
+#else
+                const int top_init = t;
                 for (int j = 0; j < paths; ++j) st[j] = sh;
+#endif
                 bool ok = true;
-                for (int top = t; top && ok;) {
+                for (int top = top_init; top && ok;) {
                     const int start = bounded_max(top - depth, 0);
                     __builtin_memset(x, metric(255), size_t(s));
                     x[sh] = u8(signbit8);
                     for (int i = 0; i < top; ++i) {
-                        Branch b; b.set(fobs.at(idx(i)));
+                        Branch tmp_b;
+                        const Branch &b = get_br(i, tmp_b);
                         if (i < start) sweep<false, false>(row, b, x, y);
                         else {
                             row.plane = planes + (i - start) * (s / 8);
@@ -1145,7 +1204,8 @@ static __attribute__((noinline)) bool compact_run(
                 __builtin_memset(x, metric(255), size_t(s));
                 x[sh] = u8(signbit8);
                 for (int i = 0; i < t; ++i) {
-                    Branch b; b.set(fobs.at(idx(i)));
+                    Branch tmp_b;
+                    const Branch &b = get_br(i, tmp_b);
                     const int next = path_st[i + 1], prev = next >> 1;
                     int c = b.cost(sym[prev]);
                     if (next & 1) c = b.mag - c;
@@ -1172,6 +1232,11 @@ static __attribute__((noinline)) bool compact_run(
                     if (((i + 1) & norm_mask) == 0) normalize(x, s);
                 }
                 if (!count) break;
+#if !(defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK <= 256)
+                max_tick = ticks[0];
+                for (int j = 1; j < count; ++j)
+                    if (ticks[j] > max_tick) max_tick = ticks[j];
+#endif
             }
         }
         // Reserve the full offer budget for the final cut.
@@ -1179,13 +1244,13 @@ static __attribute__((noinline)) bool compact_run(
             gate.stage = static_cast<bobcat_effort_t>(effort);
             const int budget = ci + 1 < n_cuts ? 4 : effort == 3 ? 64 : 2 << effort;
             for (int j = 0; j < smaller(clist->count, budget); ++j) {
-                if (gate.offer(clist->items[j].msg)) return true;
+                if (gate.offer(clist->message(j))) return true;
             }
         }
     }
     if (!verified && clist->count > 0) {
         gate.stage = static_cast<bobcat_effort_t>(effort);
-        return gate.offer(clist->items[0].msg);
+        return gate.offer(clist->message(0));
     }
     return false;
 }
@@ -1222,16 +1287,13 @@ static __attribute__((noinline)) bool decode_trellis(
 #else
             auto *sums = a.take<int>(kPeriod);
 #endif
-            auto *list = a.take<CompactList>(1);
-            list->count = 0;
-            list->cap = 64;
-            list->kbytes = (k + 7) / 8;
+            auto *list = CompactList::create(a, (k + 7) / 8, 1 << count);
             for (int j = 0; j < (1 << count); ++j) {
                 if (j) flip_bit(msg, free[ctz32(j)]);
                 list->add(score_msg(w, sums, msg), msg);
             }
             for (int i = 0; i < list->count; ++i)
-                if (gate.offer(list->items[i].msg)) return true;
+                if (gate.offer(list->message(i))) return true;
             return false;
         }
     }

@@ -36,6 +36,14 @@ add_executable(test_fec_q8 tests/fec/test_fec_q8.cpp)
 target_compile_options(test_fec_q8 PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
 target_link_libraries(test_fec_q8 PRIVATE bobcat::bobcat_fec)
 add_test(NAME test_fec_q8 COMMAND test_fec_q8)
+# Some consumers compile all sources with SIMD enabled, including the scalar TU.
+if(BOBCAT_IS_X86_64 AND NOT CMAKE_CROSSCOMPILING AND NOT BOBCAT_IS_CLANG_CL
+   AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_test(NAME test_fec_scalar_compile COMMAND ${CMAKE_CXX_COMPILER}
+        -std=c++20 -mssse3 -fsyntax-only -DBOBCAT_STATIC -DBOBCAT_HAS_FEC_SCALAR
+        -DBOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK} -I${CMAKE_CURRENT_SOURCE_DIR}/include
+        -I${CMAKE_CURRENT_SOURCE_DIR}/src/fec ${CMAKE_CURRENT_SOURCE_DIR}/src/fec/bobcat_fec_scalar.cpp)
+endif()
 
 if(BOBCAT_MAX_BLOCK EQUAL 65536)
 add_executable(test_fec_plans tests/fec/test_fec_plans.cpp)

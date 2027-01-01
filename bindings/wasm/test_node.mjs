@@ -506,6 +506,11 @@ assert.deepEqual(wasmBobcatSyms, manifestSyms, "WASM bobcat_* exports must match
 const bobcatFnCount = wasmBobcatSyms.length;
 assert.ok(simdExports.includes("malloc") && simdExports.includes("free") && simdExports.includes("memory"));
 
+// A shared version number does not make module entry points interchangeable.
+const abiMismatch = err => err instanceof BobcatError && err.code === BobcatStatus.ERR_ABI_MISMATCH;
+await assert.rejects(loadBobcatWasm(simdMod), abiMismatch);
+await assert.rejects(loadBobcatSoftDecisionWasm(fs.readFileSync(fecScalarPath)), abiMismatch);
+
 const simd = await loadBobcatSoftDecisionWasm(simdMod);
 const scalar = await loadBobcatSoftDecisionWasm(scalarMod);
 

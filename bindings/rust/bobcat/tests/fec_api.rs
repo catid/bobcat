@@ -20,7 +20,8 @@ fn lsb_cw_to_llr(cw: &[u8], n_bits: u32, mag: i8) -> Vec<i8> {
 #[test]
 fn metadata_bounds_and_scratch_sizing() {
     assert_send::<FecScratch>();
-    assert_eq!(version_string(), "2.0.0");
+    assert_eq!(version_string(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(env!("CARGO_PKG_RUST_VERSION"), "1.77");
     assert_eq!(abi_version(), 0x0002_0000);
     assert_eq!(abi_version(), BOBCAT_ABI_VERSION);
     assert_eq!(workspace_alignment(), 64);

@@ -332,6 +332,52 @@ void streamed_spc(uint32_t length, int peak, unsigned budget, uint32_t policy) {
         }
     }
 }
+
+// A zero mask disables the directly mapped column shortcut while imposing
+// no constraints. Both paths must deliver the same two candidate payloads.
+void packed_columns() {
+    flags = BOBCAT_FLAG_LOW_RAM_32K;
+    auto opts = bobcat_decode_opts_default();
+    opts.flags = flags;
+    opts.max_verify_calls = 2;
+    opts.verify_cb = [](const uint8_t *p, uint32_t bits, void *ctx) {
+        if (!static_cast<Trace *>(ctx)->count) {
+            for (uint32_t i = 0; i < k / 8; ++i)
+                CHECK(p[i] == (msg[i] ^ (i == 1 ? 0x20 : 0)));
+        }
+        compare_offer(p, bits, ctx);
+        return exact(p, bits, nullptr);
+    };
+    std::memset(mask, 0, sizeof(mask));
+    const uint32_t frames[][2] = {{16384, 8192}, {32768, 16384}, {65536, 16384}, {65536, 32768}};
+    for (const auto &frame : frames) {
+        n = frame[0];
+        k = frame[1];
+        for (unsigned i = 0; i < k / 8; ++i)
+            msg[i] = uint8_t(i * 73 + 19);
+        CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+        for (int peak : {32767, 960, 480, 240, 120, 60, 30}) {
+            level = peak;
+            auto *src = samples + 1;
+            for (unsigned i = 0; i < n; ++i) {
+                int v = peak - int(i % unsigned(std::min(57, peak / 2)));
+                src[i] = int16_t(cw[i / 8] & (1 << (i % 8)) ? -v : v);
+            }
+            src[13] = src[13] < 0 ? 17 : -17;
+            for (bool slow : {true, false}) {
+                Trace trace{0, slow};
+                opts.verify_ctx = &trace;
+                opts.known_mask = slow ? mask : nullptr;
+                opts.known_bits = slow ? msg : nullptr;
+                bobcat_diag_t diag{};
+                std::memset(out, 0, sizeof(out));
+                CHECK(bobcat_decode_soft_q8(n, k, src, &opts, arena, 32768, out, &diag) == BOBCAT_OK);
+                CHECK(diag.verify_calls == 2 && trace.count == 2 && !std::memcmp(out, msg, k / 8));
+                if (peak <= 120) CHECK(diag.effort_used == BOBCAT_EFFORT_DEEP);
+            }
+        }
+    }
+}
 #endif
 
 } // namespace
@@ -348,6 +394,7 @@ int main() {
     n = k = 1;
     check_scales();
 #if BOBCAT_MAX_BLOCK > 2048
+    packed_columns();
     for (auto policy : {0u, bobcat::kFlagLowRam32K}) {
         for (int peak : {0, 30, 60, 120, 240, 480, 960, 961, 32768})
             streamed_spc(65536, peak, 64, policy);
