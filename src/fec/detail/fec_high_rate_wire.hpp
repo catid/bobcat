@@ -2,13 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace high {
 inline bool algebraic(int n, int k) {
-#ifdef BOBCAT_FEC_WIRE_V2_HPP
     return ::bobcat::fec_detail::v2::classify(n, k) == ::bobcat::fec_detail::v2::Engine::Algebraic;
-#else
-    // Standalone engine builds against the original dispatcher.
-    const int cutoff = n <= 3072 ? 65 : n <= 8192 ? 80 : n <= 32768 ? 96 : 112;
-    return n - k < cutoff;
-#endif
 }
 
 inline uint32_t mix(uint32_t x) {

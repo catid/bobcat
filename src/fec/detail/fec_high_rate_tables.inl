@@ -1642,18 +1642,16 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
 
 inline Peg select_peg(int n, int p) {
 #if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
-    if (n == 3584 && p == 112)
-        return {14, 69, 139, 13, bobcat_v2_high_arcs_3584};
-    if (n == 5120 && p == 192)
-        return {12, 55, 0, 12, bobcat_v2_high_arcs_5120};
-    if (n == 6144 && p == 192)
-        return {12, 67, 0, 12, bobcat_v2_high_arcs_6144};
-    if (n == 8192 && p == 192)
-        return {24, 130, 150, 17, bobcat_v2_high_arcs_8192};
-    if (n == 16384 && p == 128)
-        return {16, 173, 325, 13, bobcat_v2_high_arcs_16384};
-    if (n == 65535 && p == 192)
-        return {12, 143, 327, 12, bobcat_v2_high_arcs_65535};
+    using namespace ::bobcat::fec_detail::v2;
+    switch (mode(Engine::High, n, n - p)) {
+    case Mode::Peg3584: return {14, 69, 139, 13, bobcat_v2_high_arcs_3584};
+    case Mode::Peg5120: return {12, 55, 0, 12, bobcat_v2_high_arcs_5120};
+    case Mode::Peg6144: return {12, 67, 0, 12, bobcat_v2_high_arcs_6144};
+    case Mode::Peg8192: return {24, 130, 150, 17, bobcat_v2_high_arcs_8192};
+    case Mode::Peg16384: return {16, 173, 325, 13, bobcat_v2_high_arcs_16384};
+    case Mode::Peg65535: return {12, 143, 327, 12, bobcat_v2_high_arcs_65535};
+    default: break;
+    }
 #else
     (void)n;
     (void)p;

@@ -71,7 +71,7 @@ Wire::Wire(int n, int k) : n(n), k(k), next(n,-1), info(k) {
                     rows.at(r).push_back({info[j], 0});
             rows.at(r++).push_back({i, 0});
         }
-    } else if (engine == Engine::Algebraic && n <= 640) {
+    } else if (engine == Engine::Algebraic && v2::use_short(engine, n)) {
         v2short::AlgPlan plan{};
         v2short::build_alg_plan(n, k, plan);
         systematic();

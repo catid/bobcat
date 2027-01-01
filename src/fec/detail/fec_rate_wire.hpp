@@ -77,7 +77,7 @@ inline Match select(int n, int k) {
     using namespace ::bobcat::fec_detail::v2;
     if (classify(n, k) != Engine::Rates)
         return {};
-    if (n <= 2048) {
+    if (mode(Engine::Rates, n, k) == Mode::SmallLift) {
         const int p = n - k;
         if (8 * k <= 3 * n || (16 * k <= 9 * n && p > 1024)) {
             Match best{};

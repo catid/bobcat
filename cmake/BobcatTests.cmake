@@ -2,7 +2,7 @@ enable_testing()
 find_package(Threads REQUIRED)
 add_executable(test_v2_2billion_dispatch tests/fec/test_v2_2billion_dispatch.cpp)
 target_compile_features(test_v2_2billion_dispatch PRIVATE cxx_std_20)
-target_link_libraries(test_v2_2billion_dispatch PRIVATE Threads::Threads)
+target_link_libraries(test_v2_2billion_dispatch PRIVATE bobcat::bobcat_fec Threads::Threads)
 add_test(NAME test_v2_2billion_dispatch COMMAND test_v2_2billion_dispatch)
 set_tests_properties(test_v2_2billion_dispatch PROPERTIES RUN_SERIAL TRUE)
 
@@ -27,6 +27,8 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
     )
 endif()
+
+target_compile_options(test_v2_2billion_dispatch PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
 
 # The profile-independent tests check the active cap and the complete wire
 # domain. The historical long-frame fixtures below require the Full library.

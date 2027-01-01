@@ -37,17 +37,6 @@
 namespace bobcat::fec_detail {
 inline constexpr size_t kFecScratchL1Bytes = BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES;
 
-namespace v2 {
-constexpr bool use_short(Engine e, uint32_t n) noexcept {
-    return e == Engine::Spc || e == Engine::Fwht || e == Engine::Trellis ||
-           (e == Engine::Algebraic && n <= 640);
-}
-constexpr uint32_t engine_id(Engine e) noexcept {
-    return e <= Engine::Spc ? 0 : e == Engine::Fwht ? 1 : e == Engine::Algebraic ? 2 :
-           e == Engine::Trellis ? 3 : 4;
-}
-} // namespace v2
-
 // Exactly one source is present. Scaled signed bytes are a private input
 // contract so no exponent, extra pointer or per-ISA state enters the C ABI.
 struct FrameInput {

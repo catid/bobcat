@@ -1,8 +1,9 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 // Offline distance check for the long sparse codes. Link no library.
 #include <bobcat/bobcat.h>
 #include "../../src/fec/detail/fec_platform.hpp"
+#include "../../src/fec/detail/fec_wire_v2.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>

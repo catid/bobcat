@@ -239,14 +239,15 @@ __attribute__((noinline)) void build_fwht_plan(int n, int k, FwhtPlan &out) noex
     const int p = n - k;
 
     out.period = n;
-    if (n==4) {
+    const auto mode = v2::mode(v2::Engine::Fwht, n, k);
+    if (mode == v2::Mode::Block422) {
         // The two information bits and parity columns of [4,2,2].
         out.sys_pos[0]=0; out.sys_pos[1]=1;
         out.col[0]=1; out.col[1]=2; out.col[2]=3; out.col[3]=2;
         return;
     }
     // Retain optimal short parents (Golay 24/12, RM(2,5) 32/16, eBCH <= 48)
-    if (n <= 48 && p <= 32) {
+    if (mode == v2::Mode::Parent) {
         AlgPlan alg{};
         build_alg_plan(n, k, alg);
         for (int i = 0; i < k; ++i) {
@@ -265,10 +266,11 @@ __attribute__((noinline)) void build_fwht_plan(int n, int k, FwhtPlan &out) noex
 
     // Full simplex for small dimensions. Bound the mother at 1024
     // symbols for long frames to keep the folded sums in L1.
-    if ((BOBCAT_MAX_BLOCK > 2048 && n > 2048) || n >= (1 << k) - 1) {
-        int len = BOBCAT_MAX_BLOCK <= 256 || k <= 10 ? (1 << k) - 1 : (n > 2048 ? 1024 : n);
+    if (mode == v2::Mode::Simplex || mode == v2::Mode::Hashed) {
+        const bool simplex = mode == v2::Mode::Simplex;
+        const int len = simplex ? (1 << k) - 1 : (n > 2048 ? 1024 : n);
         out.period = len;
-        for (int i = 0; i < k; ++i) out.sys_pos[i] = u16(k <= 10 ? (1 << i) - 1 : i);
+        for (int i = 0; i < k; ++i) out.sys_pos[i] = u16(simplex ? (1 << i) - 1 : i);
         for (int i = 0; i < len; ++i) {
             if constexpr (BOBCAT_MAX_BLOCK <= 256) {
                 out.col[i] = u16(i + 1);
@@ -278,7 +280,7 @@ __attribute__((noinline)) void build_fwht_plan(int n, int k, FwhtPlan &out) noex
             x = (x ^ (x >> 16)) * 0x7feb352du;
             x = (x ^ (x >> 15)) * 0x846ca68bu;
             x ^= x >> 16;
-            out.col[i] = u16(k <= 10 ? i + 1 : i < k ? 1 << i : 1 + x % ((1u << k) - 1));
+            out.col[i] = u16(simplex ? i + 1 : i < k ? 1 << i : 1 + x % ((1u << k) - 1));
         }
         return;
     }
@@ -367,11 +369,12 @@ void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept {
     w.k = k;
     // At short lengths termination punctures too many of the
     // available legs. Close the short ring in both memory profiles.
-    w.terminated = n > 256 && k < 80;
-    w.v = k < 80 ? 10 : 12;
+    const auto mode = v2::mode(v2::Engine::Trellis, n, k);
+    w.terminated = mode == v2::Mode::Terminated10;
+    w.v = mode == v2::Mode::Circular12 ? 12 : 10;
     w.s = 1 << w.v;
     w.mask = w.s - 1;
-    w.r = kMaxN > 256 && n > 256 ? 4 : 3*k >= 2*n ? 2 : 0;
+    w.r = int(v2::trellis_checks(n, k));
     const int data = k + w.r;
     w.t = data + (w.terminated ? w.v : 0);
     const int rotation = (kMaxN >= 512 && n == 512 && k == 256) ? 170 : 0;
@@ -393,9 +396,7 @@ void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept {
             for (int j = 0; j < data; ++j) w.col[j] = inv[w.col[j]];
         }
     }
-    w.m = (n + w.t - 1) / w.t;
-    if (w.m < 2) w.m = 2;
-    if (w.m > 4) w.m = BOBCAT_MAX_BLOCK > 640 && n > 640 ? 8 : 4;
+    w.m = int(v2::trellis_legs(n, w.t));
     w.period = n < w.m*w.t ? n : w.m*w.t;
     constexpr u16 taps[2][4][8] = {
         {{02473,03217}, {02353,02671,03175}, {02327,02353,02671,03175},
