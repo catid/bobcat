@@ -26,8 +26,14 @@ struct Input {
         return v;
     }
     int value(int i) const {
-        int v = y.to_q4(raw_sum(i)) >> scale_shift;
+        int v = raw_sum(i) >> scale_shift;
         return smaller(127, bounded_max(-127, v));
+    }
+    int scaled(int i, int gain, int limit) const {
+        if (y.llr_frac_bits != 4)
+            return scale_observation(raw_sum(i), gain, y.llr_frac_bits, limit);
+        int a = value(i);
+        return (a * gain + 8 + (a >> 31)) >> 4;
     }
     // Only complete transmission periods are accelerated. The five-sixths
     // profile has a shortened data column and a punctured parity sequence.
@@ -248,7 +254,7 @@ template <class T, bool rotating = false> struct Decoder {
                 int start = (c - in.first) * z;
                 int len = start < 0 ? 0 : smaller(z, bounded_max(0, in.k - start));
                 for (int l = 0; l < len; ++l)
-                    dst[l] = T(2 * in.value(start + l));
+                    dst[l] = T(in.scaled(start + l, 32, 4095));
                 if (len < z)
                     std::fill_n(dst + len, z - len, T(12000));
             }
@@ -258,7 +264,7 @@ template <class T, bool rotating = false> struct Decoder {
                 int kept = (parity + parts - 1 - r) / parts;
                 int step = span / kept, rem = span % kept, j = 0, acc = 0;
                 for (int i = r; i < parity; i += parts) {
-                    x[position(b.K * z + j * parts + r)] = T(2 * in.value(in.k + i));
+                    x[position(b.K * z + j * parts + r)] = T(in.scaled(in.k + i, 32, 4095));
                     acc += rem;
                     j += step + (acc >= kept);
                     if (acc >= kept)
@@ -390,8 +396,7 @@ template <class T, bool rotating = false> struct Decoder {
             if constexpr (!small)
                 if (in.pinned(i))
                     return T(in.bias(i, 12000));
-            int a = in.value(i);
-            return T((a * (small ? scale : gain) + 8 + (a >> 31)) >> 4);
+            return T(in.scaled(i, small ? scale : gain, small ? 127 : 4095));
         };
         for (int c = start_col; c < b.K; c++) {
             auto dst = x + c * pitch;
@@ -1552,7 +1557,7 @@ template <class T, bool rotating = false> struct Decoder {
                     return true;
             }
             int pick[80]{};
-            rank(pick, bits * (t.branches / signs));
+            rank(pick, bits * ((t.branches + signs - 1) / signs));
             T *saved = size * 2 + margin <= available ? reinterpret_cast<T *>(extra) : nullptr;
             if (saved && !reuse && !save_mid && !restored)
                 memcpy(saved, x, size);
@@ -1723,12 +1728,12 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         }
     }
     if (!low && !pins && !b.E && (b.K == 66 || b.K == 36) && b.size() * m.z > 180000 &&
-        wide_bytes <= available && gate.opts.effort == BOBCAT_EFFORT_DEEP) {
+        wide_bytes <= available) {
         if (cache)
             memcpy(&a, cache + sizeof(Layout), sizeof a);
         else
             offsets(m, input.p, a);
-        // Stage 1: Fast 8-bit layered OMS byte sweeps (60 sweeps; residual checked every 4th sweep)
+        // All verified efforts share the same first two byte checkpoints.
         Decoder<Llr> bdec(input, mem + offset, a);
         Params bt{0, 60, 11, 1, 7, 0, 0, 64, 0, 0, 0, 44};
         bdec.reset(bt.scale);
@@ -1739,6 +1744,8 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             bdec.pack(mem);
             if (gate.offer(mem))
                 return true;
+            if (gate.opts.effort == BOBCAT_EFFORT_ULTRA_FAST)
+                return false;
             if (!b_closed) {
                 gate.stage = BOBCAT_EFFORT_FAST;
                 b_closed = bdec.advance(bt, 16);
@@ -1747,9 +1754,9 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
                     return true;
             }
         } else {
-            gate.stage = BOBCAT_EFFORT_DEEP;
-            b_closed = bdec.advance(bt, 60);
-            if (b_closed) {
+            gate.stage = gate.opts.effort;
+            b_closed = bdec.advance(bt, gate.opts.effort == BOBCAT_EFFORT_ULTRA_FAST ? 44 : 60);
+            if (b_closed || gate.opts.effort <= BOBCAT_EFFORT_FAST) {
                 bdec.pack(mem);
                 return gate.offer(mem);
             }
@@ -1760,8 +1767,10 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
 #else
         constexpr bool byte_shortened = false;
 #endif
-        // Stage 2: 2x soft warm-start 16-bit word solver (80 sweeps, D=6/7 specialized, residual/2)
-        gate.stage = BOBCAT_EFFORT_DEEP;
+        // Double extrinsics as the posterior changes from byte to word precision.
+        if (gate.opts.effort == BOBCAT_EFFORT_FAST)
+            return false;
+        gate.stage = BOBCAT_EFFORT_BALANCED;
         Decoder<int16_t> wdec(input, mem + offset, a);
         wdec.transfer_from_bytes(bdec.msg, byte_shortened);
         Params wt{3, 80, 42, 1, 7, 0, 0, 64, 0, 0, 0, 152};
@@ -1771,11 +1780,10 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             return true;
         if (!gate.opts.verify_cb)
             return gate.offer(mem);
-        if (w_closed || wdec.residual(65) <= 64) {
-            if (!w_closed && wdec.complete(available, mem, gate, false))
-                return true;
-        }
-        return false;
+        if (gate.opts.effort == BOBCAT_EFFORT_BALANCED)
+            return false;
+        gate.stage = BOBCAT_EFFORT_DEEP;
+        return !w_closed && wdec.residual(65) <= 64 && wdec.complete(available, mem, gate, false);
     }
 #endif
     int begin = 0;
@@ -1942,10 +1950,10 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
         // At high rate at most one partial copy is present. Saturate
         // just the repeated positions in value(). Scaling the entire
         // word by the loudest pair also attenuates every single sample.
-        if (2 * input.length <= n) {
+        if (y.llr_frac_bits == 4 && 2 * input.length <= n) {
             int peak = 0, probe = smaller(input.length, 128);
             for (int i = 0; i < probe; ++i)
-                peak = bounded_max(peak, std::abs(y.to_q4(input.raw_sum(i))));
+                peak = bounded_max(peak, std::abs(input.raw_sum(i)));
             while ((peak >> input.scale_shift) > 127)
                 ++input.scale_shift;
         }
@@ -1956,7 +1964,7 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
     } else {
         y.pack(0, k, mem);
     }
-    if (greedy || !gate.opts.verify_cb || gate.cap == 1) {
+    if (greedy || !gate.opts.verify_cb || gate.cap == 1 || n <= 2048) {
         if (input.consistent(mem, greedy) && gate.offer(mem))
             return true;
         if (greedy)

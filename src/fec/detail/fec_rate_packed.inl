@@ -325,7 +325,7 @@ struct Graph {
         }
     }
 
-    int raw_obs(const i8 *, int i) const { return input.value(i); }
+
 
 
     void fill_channel_rc(const i8 *soft, int c, int rc, int wrap, int ch_scale_num, int ch_clip,
@@ -370,8 +370,7 @@ struct Graph {
                 if (pos < 0 || pos >= k) dst[l] = 4096;
                 else if (input.pinned(pos)) dst[l] = i16(input.bias(pos, 12000));
                 else {
-                    int raw = raw_obs(soft, pos);
-                    int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+                    int v = input.scaled(pos, 8 * ch_scale_num, cap_v);
                     dst[l] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
                 }
             }
@@ -387,8 +386,7 @@ struct Graph {
         if (count == total) {
             for (int l = 0; l < wire_span; ++l) {
                 int l_rc = l + wrap; if (l_rc >= wire_span) l_rc -= wire_span;
-                int raw = raw_obs(soft, k + pcol * z + l_rc * wire_groups + rc);
-                int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+                int v = input.scaled(k + pcol * z + l_rc * wire_groups + rc, 8 * ch_scale_num, cap_v);
                 dst[l] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
             }
             return;
@@ -405,8 +403,7 @@ struct Graph {
             if (j >= hi_j) break;
             int l_rc = j - lo_j;
             int l = l_rc - wrap; if (l < 0) l += wire_span;
-            int raw = raw_obs(soft, k + t * wire_groups + rc);
-            int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+            int v = input.scaled(k + t * wire_groups + rc, 8 * ch_scale_num, cap_v);
             dst[l] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
         }
     }
@@ -435,8 +432,7 @@ struct Graph {
                 if (pos < 0 || pos >= k) dst[l] = 4096;
                 else if (input.pinned(pos)) dst[l] = i16(input.bias(pos, 12000));
                 else {
-                    int raw = raw_obs(soft, pos);
-                    int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+                    int v = input.scaled(pos, 8 * ch_scale_num, cap_v);
                     dst[l] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
                 }
             }
@@ -453,8 +449,7 @@ struct Graph {
         }
         if (count == total) {
             for (int l = 0; l < z; ++l) {
-                int raw = raw_obs(soft, k + pcol * z + l);
-                int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+                int v = input.scaled(k + pcol * z + l, 8 * ch_scale_num, cap_v);
                 dst[l] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
             }
             return;
@@ -471,8 +466,7 @@ struct Graph {
                 int j = int(u64(t) * u64(width) / u64(kept));
                 if (j >= hi_j) break;
                 int a = (j - lo_j) * wire_groups + rc;
-                int raw = raw_obs(soft, k + t * wire_groups + rc);
-                int v = (raw * ch_scale_num + (raw >= 0 ? 1 : -1)) / 2;
+                int v = input.scaled(k + t * wire_groups + rc, 8 * ch_scale_num, cap_v);
                 dst[a] = i16(std::clamp(v, -int(cap_v), int(cap_v)));
             }
         }

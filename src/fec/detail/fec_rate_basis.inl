@@ -2,6 +2,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace rates {
 
+// Convert once, after summing all repeated observations. The largest
+// possible product (65536 * 127 * 44) fits a signed 32-bit accumulator.
+inline int scale_observation(int sum, int gain, int fraction, int limit) {
+    int product = sum * gain;
+    int rounded = (product + (1 << (fraction - 1)) + (product >> 31)) >> fraction;
+    return smaller(limit, bounded_max(-limit, rounded));
+}
+
+
 // Each pivot appears before all the other variables in its equation.
 // A missing pivot leaves a free sign. Start from its posterior decision.
 struct Completion {
@@ -131,7 +140,7 @@ template <class D> inline bool short_eighth(const D &d) {
 template <class D> __attribute__((noinline)) bool fold_eighth_words(const D &d, int gain) {
     static_assert(!D::doubled);
     const auto &in = d.in;
-    if (in.y.llr_frac_bits != 4 || !in.y.soft || in.y.repeat)
+    if (!in.y.soft || in.y.repeat)
         return false;
     if (in.length == in.n) {
         if (in.m.parts != 1)
@@ -141,7 +150,7 @@ template <class D> __attribute__((noinline)) bool fold_eighth_words(const D &d, 
         const int kept = in.n - in.k, step = 3584 / kept, rem = 3584 % kept;
         auto value = [&](int i) {
             int v = bounded_max(-127, int(in.y.soft[i]));
-            return int16_t((v * gain + 8 + (v >> 31)) >> 4);
+            return int16_t(scale_observation(v, gain, in.y.llr_frac_bits, 4095));
         };
         memset(d.x, 0, d.count);
         for (int i = 0; i < 512; ++i)
@@ -187,6 +196,10 @@ template <class D> __attribute__((noinline)) bool fold_eighth_words(const D &d, 
         int start = c < 8 ? c * 64 : in.k + (c - 8) * 64;
         int len = c >= 8 ? 64 : smaller(64, bounded_max(0, in.k - start));
         int j = 0;
+        if (in.y.llr_frac_bits != 4) {
+            for (; j < len; ++j)
+                dst[j] = int16_t(scale_observation(sum[start + j], gain, in.y.llr_frac_bits, 4095));
+        }
 #ifdef __AVX512BW__
         for (; j + 32 <= len; j += 32) {
             auto v = _mm512_sra_epi16(_mm512_loadu_si512(sum + start + j), _mm_cvtsi32_si128(in.scale_shift));
