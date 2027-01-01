@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Primary Bobcat 1.0 (`BOBCAT_1.0`, 23 C99 exports) arbitrary-(n, k) Bit-FEC & Layer-2 API."""
+"""Primary Bobcat 2.0 (`BOBCAT_2.0`, 26 C99 exports) arbitrary-(n, k) Bit-FEC & Layer-2 API."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from ._ffi import (
     fec_lib,
 )
 
-from bobcat_ctypes import FecPlan, wire_fingerprint
+from bobcat_ctypes import FecPlan as _StandalonePlan, FecPlanInfo, _Native
 
 FecDiag = _ext.FecDiag
 Sip40Verifier = _ext.Sip40Verifier
@@ -31,6 +31,35 @@ Workspace = _ext.Workspace
 
 VerifyCallback = Callable[[bytes, int], bool]
 BufferLike = Union[bytes, bytearray, memoryview, "array.array[int]"]
+
+
+_native = _Native(fec_lib)
+
+
+def wire_fingerprint(n: int, k: int) -> int:
+    """Return the wire identifier for these dimensions."""
+    return _native.wire_fingerprint(n, k)
+
+
+class FecPlan(_StandalonePlan):
+    """Reuse one immutable native plan. Use separate scratch for concurrent decodes."""
+
+    def __init__(self, n: int, k: int):
+        self._initialize(n, k, _native)
+
+    def decode_soft(self, llr_q4, **options) -> tuple[bytes, FecDiag]:
+        """Decode signed Q4 bytes with the same options as decode_soft."""
+        return decode_soft(self._n, self._k, llr_q4, plan=self, **options)
+
+    def decode_soft_q8(self, llr_q8, **options) -> tuple[bytes, FecDiag]:
+        """Decode signed int16 Q8 samples with the same options as decode_soft_q8."""
+        return decode_soft_q8(self._n, self._k, llr_q8, plan=self, **options)
+
+    def decode_soft_into(self, llr_q4, scratch, msg_out, diag=None, **options) -> None:
+        decode_soft_into(self._n, self._k, llr_q4, scratch, msg_out, diag, plan=self, **options)
+
+    def decode_soft_q8_into(self, llr_q8, scratch, msg_out, diag=None, **options) -> None:
+        decode_soft_q8_into(self._n, self._k, llr_q8, scratch, msg_out, diag, plan=self, **options)
 
 
 def _strict_u32(val: int, name: str) -> int:
@@ -148,6 +177,7 @@ def decode_soft_into(
     sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
     known_mask: Union[BufferLike, None] = None,
     known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
 ) -> None:
     """Zero-allocation soft-decision decode into `msg_out` (raises `BobcatError` on failure)."""
     ver = _resolve_verifier(verify_cb, sip40)
@@ -167,6 +197,7 @@ def decode_soft_into(
         msg_out,
         diag,
         1,
+        plan._plan if plan is not None else None,
     )
 
 
@@ -186,6 +217,7 @@ def try_decode_soft_into(
     sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
     known_mask: Union[BufferLike, None] = None,
     known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
 ) -> Status:
     """Zero-allocation non-raising soft decode returning `Status` (`OK`, `ERR_REJECTED_UNVERIFIED`, `ERR_BUDGET_EXHAUSTED`, `ERR_UNCORRECTABLE`)."""
     ver = _resolve_verifier(verify_cb, sip40)
@@ -205,6 +237,88 @@ def try_decode_soft_into(
         msg_out,
         diag,
         0,
+        plan._plan if plan is not None else None,
+    )
+    return _STATUS_BY_CODE[rc]
+
+
+def decode_soft_q8_into(
+    n_bits: int,
+    k_bits: int,
+    llr_q8: Union[BufferLike, Sequence[int]],
+    scratch: Union[Workspace, BufferLike],
+    msg_out: BufferLike,
+    diag: Union[FecDiag, None] = None,
+    *,
+    effort: Union[Effort, int] = Effort.DEEP,
+    flags: Union[DecodeFlag, int] = 0,
+    max_verify_calls: int = BOBCAT_DEFAULT_VERIFY_CALLS,
+    isa: Union[Isa, int] = Isa.AUTO,
+    verify_cb: Union[VerifyCallback, Sip40Verifier, None] = None,
+    sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
+    known_mask: Union[BufferLike, None] = None,
+    known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
+) -> None:
+    """Zero-allocation Q8 decode into `msg_out` (raises `BobcatError` on failure)."""
+    ver = _resolve_verifier(verify_cb, sip40)
+    _ext.fec_decode_fast(
+        2,
+        n_bits,
+        k_bits,
+        _as_i16_buf(llr_q8),
+        effort,
+        flags,
+        max_verify_calls,
+        isa,
+        ver,
+        known_mask,
+        known_bits,
+        scratch,
+        msg_out,
+        diag,
+        1,
+        plan._plan if plan is not None else None,
+    )
+
+
+def try_decode_soft_q8_into(
+    n_bits: int,
+    k_bits: int,
+    llr_q8: Union[BufferLike, Sequence[int]],
+    scratch: Union[Workspace, BufferLike],
+    msg_out: BufferLike,
+    diag: Union[FecDiag, None] = None,
+    *,
+    effort: Union[Effort, int] = Effort.DEEP,
+    flags: Union[DecodeFlag, int] = 0,
+    max_verify_calls: int = BOBCAT_DEFAULT_VERIFY_CALLS,
+    isa: Union[Isa, int] = Isa.AUTO,
+    verify_cb: Union[VerifyCallback, Sip40Verifier, None] = None,
+    sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
+    known_mask: Union[BufferLike, None] = None,
+    known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
+) -> Status:
+    """Zero-allocation non-raising Q8 decode returning `Status` (`OK`, `ERR_REJECTED_UNVERIFIED`, `ERR_BUDGET_EXHAUSTED`, `ERR_UNCORRECTABLE`)."""
+    ver = _resolve_verifier(verify_cb, sip40)
+    rc = _ext.fec_decode_fast(
+        2,
+        n_bits,
+        k_bits,
+        _as_i16_buf(llr_q8),
+        effort,
+        flags,
+        max_verify_calls,
+        isa,
+        ver,
+        known_mask,
+        known_bits,
+        scratch,
+        msg_out,
+        diag,
+        0,
+        plan._plan if plan is not None else None,
     )
     return _STATUS_BY_CODE[rc]
 
@@ -222,19 +336,47 @@ def decode_soft(
     sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
     known_mask: Union[BufferLike, None] = None,
     known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
     scratch: Union[Workspace, BufferLike, None] = None,
 ) -> tuple[bytes, FecDiag]:
     """Decode `n_bits` Q4 `int8` LLRs into `(msg_bytes, FecDiag)`."""
+    return _decode_samples(decode_soft_into, n_bits, k_bits, llr_q4, effort, flags, max_verify_calls,
+                           isa, verify_cb, sip40, known_mask, known_bits, scratch, plan)
+
+
+def decode_soft_q8(
+    n_bits: int,
+    k_bits: int,
+    llr_q8: Union[BufferLike, Sequence[int]],
+    *,
+    effort: Union[Effort, int] = Effort.DEEP,
+    flags: Union[DecodeFlag, int] = 0,
+    max_verify_calls: int = BOBCAT_DEFAULT_VERIFY_CALLS,
+    isa: Union[Isa, int] = Isa.AUTO,
+    verify_cb: Union[VerifyCallback, Sip40Verifier, None] = None,
+    sip40: Union[Sip40Verifier, tuple[int, BufferLike, BufferLike], None] = None,
+    known_mask: Union[BufferLike, None] = None,
+    known_bits: Union[BufferLike, None] = None,
+    plan: Union[FecPlan, None] = None,
+    scratch: Union[Workspace, BufferLike, None] = None,
+) -> tuple[bytes, FecDiag]:
+    """Decode `n_bits` Q8 `int16` LLRs into `(msg_bytes, FecDiag)`."""
+    return _decode_samples(decode_soft_q8_into, n_bits, k_bits, llr_q8, effort, flags, max_verify_calls,
+                           isa, verify_cb, sip40, known_mask, known_bits, scratch, plan)
+
+
+def _decode_samples(decode_into, n_bits, k_bits, samples, effort, flags, max_verify_calls,
+                    isa, verify_cb, sip40, known_mask, known_bits, scratch, plan):
     if not params_valid(n_bits, k_bits):
         raise BobcatInvalidArgError(f"BOBCAT_ERR_INVALID_ARG (-3): invalid (n_bits={n_bits}, k_bits={k_bits})")
     out = bytearray(packed_bytes(k_bits))
     diag = FecDiag()
     if scratch is None:
         with new_scratch(n_bits, k_bits, effort=effort, flags=flags) as ws:
-            decode_soft_into(
+            decode_into(
                 n_bits,
                 k_bits,
-                llr_q4,
+                samples,
                 ws,
                 out,
                 diag,
@@ -246,12 +388,13 @@ def decode_soft(
                 sip40=sip40,
                 known_mask=known_mask,
                 known_bits=known_bits,
+                plan=plan,
             )
     else:
-        decode_soft_into(
+        decode_into(
             n_bits,
             k_bits,
-            llr_q4,
+            samples,
             scratch,
             out,
             diag,
@@ -263,6 +406,7 @@ def decode_soft(
             sip40=sip40,
             known_mask=known_mask,
             known_bits=known_bits,
+            plan=plan,
         )
     return bytes(out), diag
 
@@ -608,6 +752,7 @@ __all__ = [
     "DiagFlag",
     "FecDiag",
     "FecPlan",
+    "FecPlanInfo",
     "wire_fingerprint",
     "Sip40Verifier",
     "packed_bytes",
@@ -619,6 +764,9 @@ __all__ = [
     "decode_soft",
     "decode_soft_into",
     "try_decode_soft_into",
+    "decode_soft_q8",
+    "decode_soft_q8_into",
+    "try_decode_soft_q8_into",
     "decode_hard",
     "decode_hard_into",
     "try_decode_hard_into",

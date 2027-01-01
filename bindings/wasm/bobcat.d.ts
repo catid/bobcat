@@ -1,11 +1,12 @@
 /**
- * TypeScript declarations for Bobcat 1.0.0 zero-copy WebAssembly bindings:
- *   - Primary `loadBobcatWasm` (`BobcatFecWasm`, `BOBCAT_1.0`, 23 C99 exports)
+ * TypeScript declarations for Bobcat 2.0.0 zero-copy WebAssembly bindings:
+ *   - Primary `loadBobcatWasm` (`BobcatFecWasm`, `BOBCAT_2.0`, 26 C99 exports)
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`,
  *     `BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports)
  */
 
-export const BOBCAT_ABI_VERSION: 0x00010000;
+export const BOBCAT_ABI_VERSION: 0x00020000;
+export const BOBCAT_SD_ABI_VERSION: 0x00010000;
 export const BOBCAT_WORKSPACE_ALIGN: 64;
 export const BOBCAT_MAX_N_BITS: 65536;
 export const BOBCAT_DEFAULT_VERIFY_CALLS: 64;
@@ -668,6 +669,18 @@ export class BobcatSoftDecisionWasm {
   ): BobcatSoftResult;
 }
 
+export interface BobcatFecPlanInfo {
+  readonly wireFingerprintU64: bigint;
+  readonly nBits: number;
+  readonly kBits: number;
+  readonly wireId: number;
+  readonly engineId: number;
+  readonly planBytes: number;
+  readonly scratchBytes: number;
+  readonly scratchBytesLowRam: number;
+  readonly scratchBytesGreedy: number;
+}
+
 export class BobcatFecWasm {
   readonly module: WebAssembly.Module;
   readonly instance: WebAssembly.Instance;
@@ -684,7 +697,9 @@ export class BobcatFecWasm {
   packedBytes(bits: number): number;
   wireFingerprint(nBits: number, kBits: number): bigint;
   createFecPlan(nBits: number, kBits: number): {
+    readonly info: BobcatFecPlanInfo;
     encode(msg: BobcatBuffer, out: BobcatBuffer): void;
+    decodeSoftQ8(llr: BobcatBuffer, scratch: BobcatBuffer, out: BobcatBuffer, opts?: BobcatDecodeOpts): BobcatFecDiag;
     decodeSoft(llr: BobcatBuffer, scratch: BobcatBuffer, out: BobcatBuffer, opts?: BobcatDecodeOpts): BobcatFecDiag;
     free(): void;
   };
@@ -694,6 +709,14 @@ export class BobcatFecWasm {
   allocScratch(nBits: number, kBits: number, effort?: number, flags?: number): BobcatBuffer;
   encode(nBits: number, kBits: number, msgBuf: BobcatBuffer, codewordBuf: BobcatBuffer): void;
   decodeSoft(
+    nBits: number,
+    kBits: number,
+    llrBuf: BobcatBuffer,
+    scratchBuf: BobcatBuffer,
+    msgOutBuf: BobcatBuffer,
+    opts?: BobcatDecodeOpts
+  ): BobcatFecDiag;
+  decodeSoftQ8(
     nBits: number,
     kBits: number,
     llrBuf: BobcatBuffer,
@@ -757,7 +780,7 @@ export function loadBobcatSoftDecisionWasm(
 ): Promise<BobcatSoftDecisionWasm>;
 
 export const softDecision: Readonly<{
-  BOBCAT_ABI_VERSION: typeof BOBCAT_ABI_VERSION;
+  BOBCAT_ABI_VERSION: typeof BOBCAT_SD_ABI_VERSION;
   BOBCAT_WORKSPACE_ALIGN: typeof BOBCAT_WORKSPACE_ALIGN;
   BobcatStatus: typeof BobcatStatus;
   BobcatIsa: typeof BobcatIsa;

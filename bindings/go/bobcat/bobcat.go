@@ -372,7 +372,9 @@ type Sip40Params struct {
 }
 
 // VerifyFunc authenticates a candidate message slice (packed LSB-first, trailing unused bits zeroed).
-// Return true to accept the candidate.
+// The caller receives its own Go copy and can keep it after the callback.
+// Return true to accept the original candidate. The decoder holds the Scratch
+// lock during verification, so the callback must not use that same Scratch.
 type VerifyFunc func(candidate []byte, kBits uint32) bool
 
 //export bobcatGoFecVerifyTrampoline
@@ -380,7 +382,7 @@ func bobcatGoFecVerifyTrampoline(handle C.uintptr_t, candPtr *C.uint8_t, candByt
 	fn := cgo.Handle(handle).Value().(VerifyFunc)
 	var cand []byte
 	if int(candBytes) > 0 && candPtr != nil {
-		cand = unsafe.Slice((*byte)(unsafe.Pointer(candPtr)), int(candBytes))
+		cand = C.GoBytes(unsafe.Pointer(candPtr), C.int(candBytes))
 	}
 	if fn(cand, uint32(kBits)) {
 		return 1

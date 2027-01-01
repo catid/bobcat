@@ -457,13 +457,15 @@ static BobcatFnTable g_fn;
 static int g_fn_bound = 0;
 
 /* --------------------------------------------------------------------------
- * Compile-time struct & 18-symbol BOBCAT_1.0 Bit-FEC ABI verification
+ * Compile-time struct & 26-symbol BOBCAT_2.0 Bit-FEC ABI verification
  * -------------------------------------------------------------------------- */
 
 _Static_assert(sizeof(bobcat_effort_t) == 4, "bobcat_effort_t size");
 _Static_assert(sizeof(bobcat_decode_opts_t) == 16 + 4 * sizeof(void *), "bobcat_decode_opts_t size");
 _Static_assert(offsetof(bobcat_decode_opts_t, verify_cb) == 16, "bobcat_decode_opts_t verify_cb offset");
 _Static_assert(sizeof(bobcat_diag_t) == 24, "bobcat_diag_t size");
+
+_Static_assert(sizeof(bobcat_plan_info_t) == 40, "bobcat_plan_info_t size");
 
 typedef uint32_t (*fec_01_abi_version_t)(void);
 typedef const char *(*fec_02_version_string_t)(void);
@@ -472,20 +474,28 @@ typedef const char *(*fec_04_isa_name_t)(bobcat_isa_t);
 typedef const char *(*fec_05_status_string_t)(bobcat_status_t);
 typedef size_t (*fec_06_workspace_alignment_t)(void);
 typedef bool (*fec_07_params_valid_t)(uint32_t, uint32_t);
-typedef size_t (*fec_08_scratch_bytes_t)(uint32_t, uint32_t, bobcat_effort_t, uint32_t);
-typedef bobcat_status_t (*fec_09_encode_t)(uint32_t, uint32_t, const uint8_t *, uint8_t *);
-typedef bobcat_status_t (*fec_10_decode_soft_t)(uint32_t, uint32_t, const int8_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
-typedef bobcat_status_t (*fec_11_decode_hard_t)(uint32_t, uint32_t, const uint8_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
-typedef int8_t (*fec_12_boxplus_q4_i8_t)(int8_t, int8_t);
-typedef bobcat_status_t (*fec_13_boxplus_q4_array_t)(const int8_t *, const int8_t *, size_t, int8_t *);
-typedef bobcat_status_t (*fec_14_combine_xor_q4_t)(uint32_t, const int8_t *, const int8_t *, const uint8_t *, int8_t *);
-typedef bobcat_status_t (*fec_15_glare_filter_q4_t)(const int16_t *, const uint8_t *, size_t, int8_t *);
-typedef bobcat_status_t (*fec_16_glare_filter_quads224_q4_t)(const int16_t *, const uint8_t *, uint32_t, int8_t *);
-typedef bobcat_status_t (*fec_17_sip40_seal_t)(uint32_t, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
-typedef bobcat_status_t (*fec_18_sip40_open_t)(uint32_t, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
+typedef uint64_t (*fec_08_wire_fingerprint_t)(uint32_t, uint32_t);
+typedef size_t (*fec_09_plan_bytes_t)(uint32_t, uint32_t);
+typedef bobcat_status_t (*fec_10_fec_plan_init_t)(uint32_t, uint32_t, void *, size_t);
+typedef bobcat_status_t (*fec_11_plan_info_t)(const void *, bobcat_plan_info_t *);
+typedef bobcat_status_t (*fec_12_encode_with_plan_t)(const void *, const uint8_t *, uint8_t *);
+typedef bobcat_status_t (*fec_13_decode_soft_with_plan_t)(const void *, const int8_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
+typedef bobcat_status_t (*fec_14_decode_soft_q8_with_plan_t)(const void *, const int16_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
+typedef size_t (*fec_15_scratch_bytes_t)(uint32_t, uint32_t, bobcat_effort_t, uint32_t);
+typedef bobcat_status_t (*fec_16_encode_t)(uint32_t, uint32_t, const uint8_t *, uint8_t *);
+typedef bobcat_status_t (*fec_17_decode_soft_t)(uint32_t, uint32_t, const int8_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
+typedef bobcat_status_t (*fec_18_decode_soft_q8_t)(uint32_t, uint32_t, const int16_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
+typedef bobcat_status_t (*fec_19_decode_hard_t)(uint32_t, uint32_t, const uint8_t *, const bobcat_decode_opts_t *, void *, size_t, uint8_t *, bobcat_diag_t *);
+typedef int8_t (*fec_20_boxplus_q4_i8_t)(int8_t, int8_t);
+typedef bobcat_status_t (*fec_21_boxplus_q4_array_t)(const int8_t *, const int8_t *, size_t, int8_t *);
+typedef bobcat_status_t (*fec_22_combine_xor_q4_t)(uint32_t, const int8_t *, const int8_t *, const uint8_t *, int8_t *);
+typedef bobcat_status_t (*fec_23_glare_filter_q4_t)(const int16_t *, const uint8_t *, size_t, int8_t *);
+typedef bobcat_status_t (*fec_24_glare_filter_quads224_q4_t)(const int16_t *, const uint8_t *, uint32_t, int8_t *);
+typedef bobcat_status_t (*fec_25_sip40_seal_t)(uint32_t, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
+typedef bobcat_status_t (*fec_26_sip40_open_t)(uint32_t, uint32_t, uint32_t, const uint8_t *, const uint8_t *, const uint8_t *, uint8_t *);
 
 #define BOBCAT_ASSERT_FEC_FN(sym, ty) \
-    _Static_assert(_Generic(&(sym), ty: 1, default: 0), "BOBCAT_1.0 ABI signature mismatch: " #sym)
+    _Static_assert(_Generic(&(sym), ty: 1, default: 0), "BOBCAT_2.0 ABI signature mismatch: " #sym)
 
 BOBCAT_ASSERT_FEC_FN(bobcat_abi_version, fec_01_abi_version_t);
 BOBCAT_ASSERT_FEC_FN(bobcat_version_string, fec_02_version_string_t);
@@ -494,17 +504,25 @@ BOBCAT_ASSERT_FEC_FN(bobcat_isa_name, fec_04_isa_name_t);
 BOBCAT_ASSERT_FEC_FN(bobcat_status_string, fec_05_status_string_t);
 BOBCAT_ASSERT_FEC_FN(bobcat_workspace_alignment, fec_06_workspace_alignment_t);
 BOBCAT_ASSERT_FEC_FN(bobcat_params_valid, fec_07_params_valid_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_scratch_bytes, fec_08_scratch_bytes_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_encode, fec_09_encode_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_decode_soft, fec_10_decode_soft_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_decode_hard, fec_11_decode_hard_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_boxplus_q4_i8, fec_12_boxplus_q4_i8_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_boxplus_q4_array, fec_13_boxplus_q4_array_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_combine_xor_q4, fec_14_combine_xor_q4_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_glare_filter_q4, fec_15_glare_filter_q4_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_glare_filter_quads224_q4, fec_16_glare_filter_quads224_q4_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_sip40_seal, fec_17_sip40_seal_t);
-BOBCAT_ASSERT_FEC_FN(bobcat_sip40_open, fec_18_sip40_open_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_wire_fingerprint, fec_08_wire_fingerprint_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_plan_bytes, fec_09_plan_bytes_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_fec_plan_init, fec_10_fec_plan_init_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_plan_info, fec_11_plan_info_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_encode_with_plan, fec_12_encode_with_plan_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_decode_soft_with_plan, fec_13_decode_soft_with_plan_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_decode_soft_q8_with_plan, fec_14_decode_soft_q8_with_plan_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_scratch_bytes, fec_15_scratch_bytes_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_encode, fec_16_encode_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_decode_soft, fec_17_decode_soft_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_decode_soft_q8, fec_18_decode_soft_q8_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_decode_hard, fec_19_decode_hard_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_boxplus_q4_i8, fec_20_boxplus_q4_i8_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_boxplus_q4_array, fec_21_boxplus_q4_array_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_combine_xor_q4, fec_22_combine_xor_q4_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_glare_filter_q4, fec_23_glare_filter_q4_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_glare_filter_quads224_q4, fec_24_glare_filter_quads224_q4_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_sip40_seal, fec_25_sip40_seal_t);
+BOBCAT_ASSERT_FEC_FN(bobcat_sip40_open, fec_26_sip40_open_t);
 
 #undef BOBCAT_ASSERT_FEC_FN
 
@@ -516,17 +534,25 @@ typedef struct {
     fec_05_status_string_t status_string;
     fec_06_workspace_alignment_t workspace_alignment;
     fec_07_params_valid_t params_valid;
-    fec_08_scratch_bytes_t scratch_bytes;
-    fec_09_encode_t encode;
-    fec_10_decode_soft_t decode_soft;
-    fec_11_decode_hard_t decode_hard;
-    fec_12_boxplus_q4_i8_t boxplus_q4_i8;
-    fec_13_boxplus_q4_array_t boxplus_q4_array;
-    fec_14_combine_xor_q4_t combine_xor_q4;
-    fec_15_glare_filter_q4_t glare_filter_q4;
-    fec_16_glare_filter_quads224_q4_t glare_filter_quads224_q4;
-    fec_17_sip40_seal_t sip40_seal;
-    fec_18_sip40_open_t sip40_open;
+    fec_08_wire_fingerprint_t wire_fingerprint;
+    fec_09_plan_bytes_t plan_bytes;
+    fec_10_fec_plan_init_t fec_plan_init;
+    fec_11_plan_info_t plan_info;
+    fec_12_encode_with_plan_t encode_with_plan;
+    fec_13_decode_soft_with_plan_t decode_soft_with_plan;
+    fec_14_decode_soft_q8_with_plan_t decode_soft_q8_with_plan;
+    fec_15_scratch_bytes_t scratch_bytes;
+    fec_16_encode_t encode;
+    fec_17_decode_soft_t decode_soft;
+    fec_18_decode_soft_q8_t decode_soft_q8;
+    fec_19_decode_hard_t decode_hard;
+    fec_20_boxplus_q4_i8_t boxplus_q4_i8;
+    fec_21_boxplus_q4_array_t boxplus_q4_array;
+    fec_22_combine_xor_q4_t combine_xor_q4;
+    fec_23_glare_filter_q4_t glare_filter_q4;
+    fec_24_glare_filter_quads224_q4_t glare_filter_quads224_q4;
+    fec_25_sip40_seal_t sip40_seal;
+    fec_26_sip40_open_t sip40_open;
 } BobcatFecFnTable;
 
 static BobcatFecFnTable g_fec_fn;
@@ -542,7 +568,7 @@ static PyObject *g_exc_budget = NULL;
 
 static int ensure_fec_bound(void) {
     if (!g_fec_fn_bound) {
-        PyErr_SetString(PyExc_RuntimeError, "bobcat BOBCAT_1.0 FEC function table is not bound");
+        PyErr_SetString(PyExc_RuntimeError, "bobcat BOBCAT_2.0 FEC function table is not bound");
         return -1;
     }
     return 0;
@@ -1051,7 +1077,7 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
     if (self->initialized) {
         already_init = 1;
     } else {
-        st = g_fn.context_init_abi(c, (bobcat_isa_t)req_isa, flags, BOBCAT_ABI_VERSION);
+        st = g_fn.context_init_abi(c, (bobcat_isa_t)req_isa, flags, BOBCAT_SD_ABI_VERSION);
         if (st == BOBCAT_OK) {
             self->ctx = c;
             c = NULL;
@@ -3355,9 +3381,9 @@ static PyObject *py_bind_fn_table(PyObject *Py_UNUSED(self), PyObject *args) {
     memcpy(&tbl, addrs, sizeof(tbl));
 
     uint32_t abi = tbl.abi_version();
-    if (abi != BOBCAT_ABI_VERSION) {
+    if (abi != BOBCAT_SD_ABI_VERSION) {
         PyErr_Format(PyExc_RuntimeError, "BOBCAT ABI mismatch: header=0x%08x library=0x%08x",
-                     (unsigned)BOBCAT_ABI_VERSION, (unsigned)abi);
+                     (unsigned)BOBCAT_SD_ABI_VERSION, (unsigned)abi);
         return NULL;
     }
     g_fn = tbl;
@@ -5994,7 +6020,7 @@ cleanup:
 }
 
 /* --------------------------------------------------------------------------
- * BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC & Layer-2 Native Types & Fastcalls
+ * BOBCAT_2.0 Arbitrary-(n, k) Bit-FEC & Layer-2 Native Types & Fastcalls
  * -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -6098,27 +6124,27 @@ static PyObject *py_bind_fec_fn_table(PyObject *Py_UNUSED(self), PyObject *args)
     if (!PyArg_ParseTuple(args, "OO", &fn_seq, &budget_cls)) {
         return NULL;
     }
-    if (!PyTuple_Check(fn_seq) || PyTuple_GET_SIZE(fn_seq) != 18) {
-        PyErr_SetString(PyExc_ValueError, "fn_seq must be an 18-element tuple of BOBCAT_1.0 function addresses");
+    if (!PyTuple_Check(fn_seq) || PyTuple_GET_SIZE(fn_seq) != 26) {
+        PyErr_SetString(PyExc_ValueError, "fn_seq must be a 26-element tuple of BOBCAT_2.0 function addresses");
         return NULL;
     }
-    uintptr_t addrs[18];
-    for (int i = 0; i < 18; ++i) {
+    uintptr_t addrs[26];
+    for (int i = 0; i < 26; ++i) {
         unsigned long long v = PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(fn_seq, i));
         if (PyErr_Occurred() || v == 0ULL) {
             if (!PyErr_Occurred()) {
-                PyErr_Format(PyExc_ValueError, "NULL BOBCAT_1.0 function pointer at slot %d", i);
+                PyErr_Format(PyExc_ValueError, "NULL BOBCAT_2.0 function pointer at slot %d", i);
             }
             return NULL;
         }
         addrs[i] = (uintptr_t)v;
     }
     BobcatFecFnTable tbl;
-    _Static_assert(sizeof(BobcatFecFnTable) == 18 * sizeof(void *), "BobcatFecFnTable must have 18 pointers");
+    _Static_assert(sizeof(BobcatFecFnTable) == 26 * sizeof(void *), "BobcatFecFnTable must have 26 pointers");
     memcpy(&tbl, addrs, sizeof(tbl));
     uint32_t abi = tbl.abi_version();
     if (abi != BOBCAT_ABI_VERSION) {
-        PyErr_Format(PyExc_RuntimeError, "BOBCAT_1.0 ABI mismatch: header=0x%08x library=0x%08x",
+        PyErr_Format(PyExc_RuntimeError, "BOBCAT_2.0 ABI mismatch: header=0x%08x library=0x%08x",
                      (unsigned)BOBCAT_ABI_VERSION, (unsigned)abi);
         return NULL;
     }
@@ -6261,17 +6287,36 @@ static PyObject *py_fec_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *
     return finish_status(st, 1);
 }
 
-/* fec_decode_fast(is_hard, n_bits, k_bits, rx_buf, effort, flags, max_verify_calls, isa,
+enum { FEC_Q4, FEC_HARD, FEC_Q8 };
+
+static bobcat_status_t dispatch_fec_decode(
+    const void *plan, uint32_t mode, uint32_t n, uint32_t k, const void *rx, const bobcat_decode_opts_t *opts,
+    void *scratch, size_t size, uint8_t *out, bobcat_diag_t *diag) {
+    if (plan) {
+        if (mode == FEC_Q8)
+            return g_fec_fn.decode_soft_q8_with_plan(plan, (const int16_t *)rx, opts, scratch, size, out, diag);
+        return g_fec_fn.decode_soft_with_plan(plan, (const int8_t *)rx, opts, scratch, size, out, diag);
+    }
+    if (mode == FEC_Q8)
+        return g_fec_fn.decode_soft_q8(n, k, (const int16_t *)rx, opts, scratch, size, out, diag);
+    if (mode == FEC_HARD)
+        return g_fec_fn.decode_hard(n, k, (const uint8_t *)rx, opts, scratch, size, out, diag);
+    return g_fec_fn.decode_soft(n, k, (const int8_t *)rx, opts, scratch, size, out, diag);
+}
+
+/* fec_decode_fast(mode, n_bits, k_bits, rx_buf, effort, flags, max_verify_calls, isa,
  * verify_obj_or_none, known_mask_or_none, known_bits_or_none,
- * ws_obj, out_msg_buf, diag_or_none, raise_flag) */
+ * ws_obj, out_msg_buf, diag_or_none, raise_flag[, plan]) */
 static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *args, Py_ssize_t nargs) {
     if (ensure_fec_bound() < 0) return NULL;
-    if (nargs != 15) {
-        PyErr_SetString(PyExc_TypeError, "fec_decode_fast expects 15 arguments");
+    if (nargs != 15 && nargs != 16) {
+        PyErr_SetString(PyExc_TypeError, "fec_decode_fast expects 15 or 16 arguments");
         return NULL;
     }
-    uint32_t is_hard = 0u, n_bits = 0u, k_bits = 0u, effort = 0u, flags = 0u, max_vc = 0u, isa = 0u, raise_flag = 1u;
-    if (parse_u32_strict(args[0], &is_hard, "is_hard") < 0) return NULL;
+    uint32_t mode = 0u, n_bits = 0u, k_bits = 0u, effort = 0u, flags = 0u, max_vc = 0u, isa = 0u, raise_flag = 1u;
+    if (parse_u32_strict(args[0], &mode, "mode") < 0) return NULL;
+    if (mode > FEC_Q8)
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid decode mode");
     if (parse_u32_strict(args[1], &n_bits, "n_bits") < 0) return NULL;
     if (parse_u32_strict(args[2], &k_bits, "k_bits") < 0) return NULL;
     if (parse_u32_strict(args[4], &effort, "effort") < 0) return NULL;
@@ -6318,14 +6363,16 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
     }
 
     const size_t k_bytes = bobcat_packed_bytes(k_bits);
-    const size_t rx_req = is_hard ? bobcat_packed_bytes(n_bits) : (size_t)n_bits;
+    const size_t rx_req = mode == FEC_HARD ? bobcat_packed_bytes(n_bits) : (size_t)n_bits;
 
-    Py_buffer rx_buf, out_buf, km_buf, kb_buf;
+    Py_buffer rx_buf, out_buf, km_buf, kb_buf, plan_buf = {0};
     int has_rx = 0, has_out = 0, has_km = 0, has_kb = 0, has_ws = 0;
     WsHandle wsh;
     memset(&wsh, 0, sizeof(wsh));
 
-    if (is_hard) {
+    if (mode == FEC_Q8) {
+        if (acquire_typed_buf(args[3], 0, 'h', 2u, n_bits, 1, "llr_q8", &rx_buf) < 0) return NULL;
+    } else if (mode == FEC_HARD) {
         if (acquire_byte_buf(args[3], 0, rx_req, 0, "codeword", &rx_buf) < 0) return NULL;
         if ((size_t)rx_buf.len < rx_req) {
             PyBuffer_Release(&rx_buf);
@@ -6368,6 +6415,21 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
         return raise_bobcat_status(BOBCAT_ERR_BUFFER_TOO_SMALL, "msg_out");
     }
 
+    if (nargs == 16 && args[15] != Py_None) {
+        const size_t size = g_fec_fn.plan_bytes(n_bits, k_bits);
+        if (!size || mode == FEC_HARD) {
+            raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid Bit-FEC plan");
+            goto fail_early;
+        }
+        if (acquire_byte_buf(args[15], 0, size, 1, "plan", &plan_buf) < 0) goto fail_early;
+        bobcat_plan_info_t info;
+        bobcat_status_t rc = g_fec_fn.plan_info(plan_buf.buf, &info);
+        if (rc != BOBCAT_OK || info.plan_bytes != size || info.n_bits != n_bits || info.k_bits != k_bits) {
+            raise_bobcat_status(rc != BOBCAT_OK ? rc : BOBCAT_ERR_INVALID_ARG, "mismatched Bit-FEC plan");
+            goto fail_early;
+        }
+    }
+
     bobcat_decode_opts_t opts = bobcat_decode_opts_default();
     opts.effort = (bobcat_effort_t)effort;
     opts.flags = flags;
@@ -6397,6 +6459,7 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
         if (acquire_byte_buf(args[11], 1, 0u, 0, "scratch", &ws_pybuf) < 0) goto fail_early;
         if (ws_pybuf.buf == NULL || (((uintptr_t)ws_pybuf.buf) & 63u) != 0u) {
             PyBuffer_Release(&ws_pybuf);
+            if (plan_buf.obj) PyBuffer_Release(&plan_buf);
             if (has_out) PyBuffer_Release(&out_buf);
             if (has_kb) PyBuffer_Release(&kb_buf);
             if (has_km) PyBuffer_Release(&km_buf);
@@ -6406,15 +6469,8 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
         int ws_slot = -1;
         lock_err = raw_ws_try_claim_nogil(ws_pybuf.buf, (size_t)ws_pybuf.len, &ws_slot);
         if (lock_err == LOCK_OK) {
-            if (is_hard) {
-                st = g_fec_fn.decode_hard(
-                    n_bits, k_bits, (const uint8_t *)rx_buf.buf, &opts,
-                    ws_pybuf.buf, (size_t)ws_pybuf.len, (uint8_t *)out_buf.buf, &local_diag);
-            } else {
-                st = g_fec_fn.decode_soft(
-                    n_bits, k_bits, (const int8_t *)rx_buf.buf, &opts,
-                    ws_pybuf.buf, (size_t)ws_pybuf.len, (uint8_t *)out_buf.buf, &local_diag);
-            }
+            st = dispatch_fec_decode(plan_buf.buf, mode, n_bits, k_bits, rx_buf.buf, &opts,
+                                     ws_pybuf.buf, (size_t)ws_pybuf.len, (uint8_t *)out_buf.buf, &local_diag);
             raw_ws_release(ws_slot);
         }
         PyBuffer_Release(&ws_pybuf);
@@ -6425,15 +6481,8 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
         bobcat_rw_t rw_ws;
         lock_err = ws_enter_nogil(&wsh, &rw_ws);
         if (lock_err == LOCK_OK) {
-            if (is_hard) {
-                st = g_fec_fn.decode_hard(
-                    n_bits, k_bits, (const uint8_t *)rx_buf.buf, &opts,
-                    rw_ws.data, rw_ws.bytes, (uint8_t *)out_buf.buf, &local_diag);
-            } else {
-                st = g_fec_fn.decode_soft(
-                    n_bits, k_bits, (const int8_t *)rx_buf.buf, &opts,
-                    rw_ws.data, rw_ws.bytes, (uint8_t *)out_buf.buf, &local_diag);
-            }
+            st = dispatch_fec_decode(plan_buf.buf, mode, n_bits, k_bits, rx_buf.buf, &opts,
+                                     rw_ws.data, rw_ws.bytes, (uint8_t *)out_buf.buf, &local_diag);
             ws_leave_nogil(&wsh);
         }
         Py_END_ALLOW_THREADS
@@ -6441,6 +6490,7 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
         has_ws = 0;
     }
 
+    if (plan_buf.obj) PyBuffer_Release(&plan_buf);
     if (has_out) PyBuffer_Release(&out_buf);
     if (has_kb) PyBuffer_Release(&kb_buf);
     if (has_km) PyBuffer_Release(&km_buf);
@@ -6459,6 +6509,7 @@ static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *
 
 fail_early:
     if (has_ws) release_ws_arg(&wsh);
+    if (plan_buf.obj) PyBuffer_Release(&plan_buf);
     if (has_out) PyBuffer_Release(&out_buf);
     if (has_kb) PyBuffer_Release(&kb_buf);
     if (has_km) PyBuffer_Release(&km_buf);
@@ -6803,7 +6854,7 @@ static PyTypeObject NativeFecDiagType = {
     .tp_basicsize = sizeof(NativeFecDiagObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 24-byte BOBCAT_1.0 Bit-FEC decode diagnostics record.",
+    .tp_doc = "Reusable 24-byte BOBCAT_2.0 Bit-FEC decode diagnostics record.",
     .tp_getset = NativeFecDiag_getset,
     .tp_init = (initproc)NativeFecDiag_init,
     .tp_new = PyType_GenericNew,
@@ -6815,7 +6866,7 @@ static PyTypeObject NativeSip40VerifierType = {
     .tp_basicsize = sizeof(NativeSip40VerifierObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Pure-C zero-allocation GIL-released SipHash-40 verifier for BOBCAT_1.0 decode_soft / decode_hard.",
+    .tp_doc = "Pure-C zero-allocation GIL-released SipHash-40 verifier for BOBCAT_2.0 decode_soft / decode_hard.",
     .tp_getset = NativeSip40Verifier_getset,
     .tp_init = (initproc)NativeSip40Verifier_init,
     .tp_new = PyType_GenericNew,
@@ -6956,7 +7007,7 @@ static PyTypeObject NativePlanType = {
 
 static PyMethodDef ext_methods[] = {
     {"_bind_fn_table", py_bind_fn_table, METH_VARARGS, "Bind 67 BOBCAT_SOFT_DECISION_1.0 C function pointers."},
-    {"_bind_fec_fn_table", py_bind_fec_fn_table, METH_VARARGS, "Bind 18 BOBCAT_1.0 Bit-FEC C function pointers."},
+    {"_bind_fec_fn_table", py_bind_fec_fn_table, METH_VARARGS, "Bind 26 BOBCAT_2.0 Bit-FEC C function pointers."},
     {"fec_encode_fast", (PyCFunction)(void (*)(void))py_fec_encode_fast, METH_FASTCALL, "Zero-alloc bobcat_encode."},
     {"fec_decode_fast", (PyCFunction)(void (*)(void))py_fec_decode_fast, METH_FASTCALL, "Zero-alloc bobcat_decode_soft / bobcat_decode_hard."},
     {"fec_boxplus_array_fast", (PyCFunction)(void (*)(void))py_fec_boxplus_array_fast, METH_FASTCALL, "Zero-alloc bobcat_boxplus_q4_array."},
@@ -6987,7 +7038,7 @@ static PyMethodDef ext_methods[] = {
 static struct PyModuleDef ext_module = {
     PyModuleDef_HEAD_INIT,
     .m_name = "bobcat._libbobcat_ext",
-    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_1.0 & BOBCAT_SOFT_DECISION_1.0.",
+    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_2.0 & BOBCAT_SOFT_DECISION_1.0.",
     .m_size = -1,
     .m_methods = ext_methods,
 };

@@ -189,7 +189,7 @@ def resolve_windows_clang_cl(env: dict[str, str] | None = None) -> str:
         base = pathlib.Path(cc_bin).name.lower()
         if base in ("cl", "cl.exe"):
             raise RuntimeError(
-                f"Explicit native MSVC {var}={raw!r} cannot enforce BOBCAT_1.0 per-TU ISA isolation "
+                f"Explicit native MSVC {var}={raw!r} cannot enforce BOBCAT_2.0 per-TU ISA isolation "
                 "(-mno-sse/-mno-sse2 baseline). Use clang-cl or MinGW-w64 GCC/Clang."
             )
         parsed_vars.append((var, raw, cc_bin, base))

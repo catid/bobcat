@@ -1,10 +1,11 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Safe zero-allocation Python bindings for catid/bobcat 1.0.0 (`BOBCAT_1.0` + `bobcat.soft_decision`)."""
+"""Safe zero-allocation Python bindings for catid/bobcat 2.0.0 (`BOBCAT_2.0` + `bobcat.soft_decision`)."""
 
 from . import soft_decision
 from ._ffi import (
     BOBCAT_ABI_VERSION,
+    BOBCAT_SD_ABI_VERSION,
     BOBCAT_DEFAULT_VERIFY_CALLS,
     BOBCAT_MAX_N_BITS,
     BOBCAT_SIP40_KEY_BYTES,
@@ -35,6 +36,7 @@ from ._ffi import (
 from .fec import (
     FecDiag,
     FecPlan,
+    FecPlanInfo,
     wire_fingerprint,
     Sip40Verifier,
     boxplus_q4_array,
@@ -46,6 +48,9 @@ from .fec import (
     decode_hard_into,
     decode_soft,
     decode_soft_into,
+    decode_soft_q8,
+    decode_soft_q8_into,
+    try_decode_soft_q8_into,
     encode,
     encode_into,
     glare_filter_q4,
@@ -65,7 +70,7 @@ from .fec import (
     try_sip40_open_into,
 )
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "__version__",
@@ -74,6 +79,7 @@ __all__ = [
     "BOBCAT_VERSION_MINOR",
     "BOBCAT_VERSION_PATCH",
     "BOBCAT_ABI_VERSION",
+    "BOBCAT_SD_ABI_VERSION",
     "BOBCAT_WORKSPACE_ALIGN",
     "BOBCAT_MAX_N_BITS",
     "BOBCAT_DEFAULT_VERIFY_CALLS",
@@ -86,6 +92,7 @@ __all__ = [
     "DiagFlag",
     "FecDiag",
     "FecPlan",
+    "FecPlanInfo",
     "wire_fingerprint",
     "Sip40Verifier",
     "packed_bytes",
@@ -97,6 +104,9 @@ __all__ = [
     "decode_soft",
     "decode_soft_into",
     "try_decode_soft_into",
+    "decode_soft_q8",
+    "decode_soft_q8_into",
+    "try_decode_soft_q8_into",
     "decode_hard",
     "decode_hard_into",
     "try_decode_hard_into",

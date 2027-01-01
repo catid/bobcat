@@ -18,10 +18,14 @@ from typing import Optional
 
 from . import _libbobcat_ext as _ext
 
-BOBCAT_VERSION_MAJOR = 1
+BOBCAT_VERSION_MAJOR = 2
 BOBCAT_VERSION_MINOR = 0
 BOBCAT_VERSION_PATCH = 0
-BOBCAT_ABI_VERSION = 0x00010000
+BOBCAT_ABI_VERSION = 0x00020000
+BOBCAT_SD_ABI_VERSION = 0x00010000
+BOBCAT_SD_VERSION_MAJOR = 1
+BOBCAT_SD_VERSION_MINOR = 0
+BOBCAT_SD_VERSION_PATCH = 0
 BOBCAT_WORKSPACE_ALIGN = 64
 BOBCAT_MAX_N_BITS = 65536
 BOBCAT_DEFAULT_VERIFY_CALLS = 64
@@ -835,7 +839,13 @@ _p_u8 = ctypes.POINTER(ctypes.c_uint8)
 _p_i8 = ctypes.POINTER(ctypes.c_int8)
 _p_i16 = ctypes.POINTER(ctypes.c_int16)
 
-# All 23 BOBCAT_1.0 Bit-FEC & Layer-2 C99 exports in exact include/bobcat/bobcat.h order:
+from bobcat_ctypes import FecPlanInfo
+
+_require_abi_layout(ctypes.sizeof(FecPlanInfo) == 40, "FecPlanInfo size")
+_require_abi_layout(FecPlanInfo.wire_id.offset == 16, "FecPlanInfo.wire_id offset")
+_require_abi_layout(FecPlanInfo.scratch_bytes.offset == 28, "FecPlanInfo.scratch_bytes offset")
+
+# All 26 BOBCAT_2.0 Bit-FEC & Layer-2 C99 exports in exact include/bobcat/bobcat.h order:
 FEC_SYMBOL_SPECS = [
     ("bobcat_abi_version", [], ctypes.c_uint32),
     ("bobcat_version_string", [], ctypes.c_char_p),
@@ -847,9 +857,12 @@ FEC_SYMBOL_SPECS = [
     ("bobcat_wire_fingerprint", [ctypes.c_uint32, ctypes.c_uint32], ctypes.c_uint64),
     ("bobcat_plan_bytes", [ctypes.c_uint32, ctypes.c_uint32], ctypes.c_size_t),
     ("bobcat_fec_plan_init", [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t], _c_status),
+    ("bobcat_plan_info", [ctypes.c_void_p, ctypes.POINTER(FecPlanInfo)], _c_status),
     ("bobcat_encode_with_plan", [ctypes.c_void_p, _p_u8, _p_u8], _c_status),
     ("bobcat_decode_soft_with_plan", [ctypes.c_void_p, _p_i8, ctypes.POINTER(DecodeOptsC),
                                       ctypes.c_void_p, ctypes.c_size_t, _p_u8, ctypes.POINTER(FecDiagC)], _c_status),
+    ("bobcat_decode_soft_q8_with_plan", [ctypes.c_void_p, _p_i16, ctypes.POINTER(DecodeOptsC),
+                                         ctypes.c_void_p, ctypes.c_size_t, _p_u8, ctypes.POINTER(FecDiagC)], _c_status),
     ("bobcat_scratch_bytes", [ctypes.c_uint32, ctypes.c_uint32, _c_effort, ctypes.c_uint32], ctypes.c_size_t),
     ("bobcat_encode", [ctypes.c_uint32, ctypes.c_uint32, _p_u8, _p_u8], _c_status),
     (
@@ -866,6 +879,8 @@ FEC_SYMBOL_SPECS = [
         ],
         _c_status,
     ),
+    ("bobcat_decode_soft_q8", [ctypes.c_uint32, ctypes.c_uint32, _p_i16, ctypes.POINTER(DecodeOptsC),
+                               ctypes.c_void_p, ctypes.c_size_t, _p_u8, ctypes.POINTER(FecDiagC)], _c_status),
     (
         "bobcat_decode_hard",
         [
@@ -897,7 +912,7 @@ FEC_SYMBOL_SPECS = [
     ),
 ]
 
-_require_abi_layout(len(FEC_SYMBOL_SPECS) == 23, "FEC_SYMBOL_SPECS count != 23")
+_require_abi_layout(len(FEC_SYMBOL_SPECS) == 26, "FEC_SYMBOL_SPECS count != 26")
 
 _fec_fn_addrs = []
 for _sym_name, _argtypes, _restype in FEC_SYMBOL_SPECS:
@@ -908,14 +923,13 @@ for _sym_name, _argtypes, _restype in FEC_SYMBOL_SPECS:
 
 if int(fec_lib.bobcat_abi_version()) != BOBCAT_ABI_VERSION:
     raise RuntimeError(
-        f"BOBCAT_1.0 ABI mismatch: expected 0x{BOBCAT_ABI_VERSION:08x}, got 0x{int(fec_lib.bobcat_abi_version()):08x}"
+        f"BOBCAT_2.0 ABI mismatch: expected 0x{BOBCAT_ABI_VERSION:08x}, got 0x{int(fec_lib.bobcat_abi_version()):08x}"
     )
 
 if int(fec_lib.bobcat_workspace_alignment()) != BOBCAT_WORKSPACE_ALIGN:
     raise RuntimeError("Unexpected bobcat_workspace_alignment()")
 
-# The extension accelerates one-shot operations only. Keep its table order.
-_ext._bind_fec_fn_table(tuple(_fec_fn_addrs[:7] + _fec_fn_addrs[12:]), BobcatBudgetExhaustedError)
+_ext._bind_fec_fn_table(tuple(_fec_fn_addrs), BobcatBudgetExhaustedError)
 
 LIB_PATH = _find_library(soft_decision=True)
 lib = ctypes.CDLL(str(LIB_PATH))
@@ -1062,9 +1076,9 @@ for _sym_name, _argtypes, _restype in SD_SYMBOL_SPECS:
     _fn.restype = _restype
     _fn_addrs.append(ctypes.cast(_fn, ctypes.c_void_p).value)
 
-if int(sd_lib.bobcat_sd_abi_version()) != BOBCAT_ABI_VERSION:
+if int(sd_lib.bobcat_sd_abi_version()) != BOBCAT_SD_ABI_VERSION:
     raise RuntimeError(
-        f"BOBCAT_SOFT_DECISION_1.0 ABI mismatch: expected 0x{BOBCAT_ABI_VERSION:08x}, got 0x{int(sd_lib.bobcat_sd_abi_version()):08x}"
+        f"BOBCAT_SOFT_DECISION_1.0 ABI mismatch: expected 0x{BOBCAT_SD_ABI_VERSION:08x}, got 0x{int(sd_lib.bobcat_sd_abi_version()):08x}"
     )
 
 if int(sd_lib.bobcat_sd_workspace_alignment()) != BOBCAT_WORKSPACE_ALIGN:

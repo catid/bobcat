@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Comprehensive test suite for catid/bobcat (BOBCAT_1.0) Python bindings."""
+"""Comprehensive test suite for catid/bobcat (BOBCAT_2.0) Python bindings."""
 
 from __future__ import annotations
 
@@ -98,23 +98,23 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 
 
 # ---------------------------------------------------------------------------
-# 1. ABI, 56-symbol header parity, version, ISA & Context lifecycle
+# 1. ABI, header parity, version, ISA & Context lifecycle
 # ---------------------------------------------------------------------------
 
 
-def test_abi_and_60_symbol_header_parity() -> None:
-    assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00010000
-    assert bobcat.soft_decision.abi_version() == 0x00010000
+def test_abi_and_header_parity() -> None:
+    assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00020000
+    assert bobcat.soft_decision.abi_version() == bobcat.BOBCAT_SD_ABI_VERSION == 0x00010000
     assert bobcat.workspace_alignment() == 64
     assert bobcat.soft_decision.workspace_alignment() == 64
-    assert bobcat.version_string() == "1.0.0"
+    assert bobcat.version_string() == "2.0.0"
     assert bobcat.soft_decision.version_string() == "1.0.0"
     det = bobcat.detected_isa()
     assert isinstance(det, bobcat.Isa)
     assert len(bobcat.isa_name(det)) > 0
     assert bobcat.status_string(bobcat.Status.OK) == "BOBCAT_OK"
     assert bobcat.status_string(bobcat.Status.ERR_BUDGET_EXHAUSTED) == "BOBCAT_ERR_BUDGET_EXHAUSTED"
-    assert len(_ffi.FEC_SYMBOL_SPECS) == 23
+    assert len(_ffi.FEC_SYMBOL_SPECS) == 26
     assert len(_ffi.SD_SYMBOL_SPECS) == 67
     assert len(_ffi.SYMBOL_SPECS) == 67
 
@@ -3432,7 +3432,7 @@ def test_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         ffi = bobcat._ffi
         c_ctx = ffi.ContextC()
         assert ffi.lib.bobcat_context_init_abi(
-            ctypes.byref(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB), bobcat.BOBCAT_ABI_VERSION
+            ctypes.byref(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB), bobcat.BOBCAT_SD_ABI_VERSION
         ) == 0
         c_acc = (ctypes.c_int16 * 4)(100, -100, 50, -50)
         c_frm = (ctypes.c_int8 * 4)(10, 20, -30, 40)
@@ -4352,14 +4352,14 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
             for line in (repo_root / "abi/soft_decision_exports.txt").read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
-        self.assertEqual(len(fec_exports), 23)
-        self.assertEqual(len(bobcat._ffi.FEC_SYMBOL_SPECS), 23)
+        self.assertEqual(len(fec_exports), 26)
+        self.assertEqual(len(bobcat._ffi.FEC_SYMBOL_SPECS), 26)
         self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.FEC_SYMBOL_SPECS), sorted(fec_exports))
         self.assertEqual(len(sd_exports), 67)
         self.assertEqual(len(bobcat._ffi.SD_SYMBOL_SPECS), 67)
         self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.SD_SYMBOL_SPECS), sorted(sd_exports))
-        self.assertEqual(bobcat.__version__, "1.0.0")
-        self.assertEqual(bobcat.abi_version(), 0x00010000)
+        self.assertEqual(bobcat.__version__, "2.0.0")
+        self.assertEqual(bobcat.abi_version(), 0x00020000)
         self.assertEqual(bobcat.soft_decision.abi_version(), 0x00010000)
         self.assertEqual(int(bobcat.soft_decision.Codec.TPC), 11)
         self.assertEqual(int(bobcat.soft_decision.Codec.QR_MODEL2), 12)
@@ -4522,8 +4522,8 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
             self.assertTrue(srep.accepted)
             self.assertEqual(sdec, tmsg)
 
-            # 4. Bobcat 1.0.0: version 1.0.0, Geometry.decoded_bytes, workspace_*_diag, QrModel2.auto_grid
-            self.assertEqual(bobcat.version_string(), "1.0.0")
+            # 4. Library versions, Geometry.decoded_bytes, workspace_*_diag, QrModel2.auto_grid
+            self.assertEqual(bobcat.version_string(), "2.0.0")
             self.assertEqual(bobcat.soft_decision.version_string(), "1.0.0")
             rs_pl = bobcat.soft_decision.Rs1b(ctx, 26, 19).compile_plan()
             self.assertEqual(rs_pl.geometry.decoded_bytes, 26)
@@ -4539,7 +4539,7 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
 
 
 def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
-    """Primary BOBCAT_1.0 23-symbol Bit-FEC, Layer-2 helpers, Python verify_cb, Sip40Verifier, and 0-alloc fastpaths."""
+    """Primary BOBCAT_2.0 26-symbol Bit-FEC, Layer-2 helpers, Python verify_cb, Sip40Verifier, and 0-alloc fastpaths."""
     mac_key = bytes(range(0x11, 0x21))
     whiten_key = bytes(range(0xA1, 0xB1))
     ver = bobcat.Sip40Verifier(77, mac_key, whiten_key)
@@ -4710,3 +4710,63 @@ def test_reusable_plan() -> None:
     plan = bobcat.FecPlan(512, 256)
     assert plan.fingerprint == bobcat.wire_fingerprint(512, 256)
     assert plan.encode(bytes(32)) == bobcat.encode(512, 256, bytes(32))
+
+
+@pytest.mark.parametrize("n,k,wire,engine", [(256, 128, 6, 3), (65536, 32769, 7, 4)])
+def test_q8_plan_and_direct(n: int, k: int, wire: int, engine: int) -> None:
+    flags = bobcat.DecodeFlag.LOW_RAM_32K
+    plan = bobcat.FecPlan(n, k)
+    info = plan.info
+    assert (info.n_bits, info.k_bits, info.wire_id, info.engine_id) == (n, k, wire, engine)
+    assert info.wire_fingerprint_u64 == plan.fingerprint == bobcat.wire_fingerprint(n, k) != 0
+    assert info.plan_bytes > 0
+    assert info.scratch_bytes == bobcat.scratch_bytes(n, k)
+    assert info.scratch_bytes_low_ram == bobcat.scratch_bytes(n, k, flags=flags) == 32768
+    assert info.scratch_bytes_greedy == bobcat.scratch_bytes(n, k, flags=bobcat.DecodeFlag.GREEDY_ONLY)
+    info.wire_id = 0
+    assert plan.info.wire_id == wire
+    msg = bytearray([0x53] * bobcat.packed_bytes(k))
+    if k % 8:
+        msg[-1] &= (1 << (k % 8)) - 1
+    word = plan.encode(msg)
+    assert word == bobcat.encode(n, k, msg)
+    samples = array.array("h", (-32768 if word[i // 8] >> (i % 8) & 1 else 32767 for i in range(n)))
+    assert plan.decode_unverified_q8(samples, low_ram=True) == msg
+    q4 = array.array("b", (-64 if x < 0 else 64 for x in samples))
+    for decode, data in [(plan.decode_soft, q4), (plan.decode_soft_q8, samples)]:
+        with pytest.raises(bobcat.BobcatError):
+            decode(data, flags=flags)
+        seen = []
+        dec, diag = decode(data, flags=flags, verify_cb=lambda m, b: not seen.append((m, b)) and m == msg)
+        assert dec == msg and diag.verified and seen == [(msg, k)]
+    dec, diag = bobcat.decode_soft_q8(n, k, samples, flags=flags, verify_cb=lambda m, b: b == k and m == msg)
+    assert dec == msg and diag.verified
+    with bobcat.new_scratch(n, k, flags=flags) as scratch:
+        out = bytearray(len(msg))
+        bobcat.decode_soft_q8_into(n, k, samples, scratch, out, flags=flags | bobcat.DecodeFlag.ALLOW_UNVERIFIED)
+        assert out == msg
+        out[:] = b"\xa5" * len(msg)
+        status = bobcat.try_decode_soft_q8_into(
+            n, k, samples, scratch, out, flags=flags, verify_cb=lambda *_: False, max_verify_calls=1)
+        assert status == bobcat.Status.ERR_BUDGET_EXHAUSTED
+        assert out == b"\xa5" * len(msg)
+        with pytest.raises(TypeError):
+            bobcat.decode_soft_q8_into(n, k, samples.tobytes(), scratch, out)
+        with pytest.raises(bobcat.BobcatError):
+            bobcat.decode_soft_q8_into(n, k, samples[:-1], scratch, out)
+        with pytest.raises(ValueError):
+            bobcat.decode_soft_q8_into(n, k, memoryview(bytearray(2 * n + 1))[1:].cast("h"), scratch, out)
+        with pytest.raises(ValueError):
+            plan.decode_unverified_q8(samples[:-1])
+        with pytest.raises(bobcat.BobcatError):
+            plan.decode_soft_q8_into(samples[:-1], scratch, out, flags=flags)
+        with pytest.raises(bobcat.BobcatError):
+            bobcat.decode_soft_q8_into(n, k, samples, scratch, out, flags=flags, plan=bobcat.FecPlan(n, k - 1))
+        with pytest.raises(bobcat.BobcatBudgetExhaustedError):
+            plan.decode_soft_q8_into(samples, scratch, out, flags=flags, max_verify_calls=1, verify_cb=lambda *_: False)
+        assert out == b"\xa5" * len(msg)
+        plan.decode_soft_into(q4, scratch, out, flags=flags | bobcat.DecodeFlag.ALLOW_UNVERIFIED)
+        assert out == msg
+        plan._plan = b""
+        with pytest.raises(bobcat.BobcatError):
+            plan.decode_soft_q8_into(samples, scratch, out, flags=flags)

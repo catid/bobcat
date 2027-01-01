@@ -372,6 +372,16 @@ func TestPlanInfoAndQ8(t *testing.T) {
 	if _, err = p.DecodeSoftQ8(samples[:n-1], &opts, s, out); !errors.Is(err, bobcat.ErrBufferTooSmall) || !bytes.Equal(out, msg) {
 		t.Fatalf("short Q8 input err=%v", err)
 	}
+	var retained []byte
+	opts.Verify = func(candidate []byte, bits uint32) bool {
+		ok := bits == k && bytes.Equal(candidate, msg)
+		retained = candidate
+		candidate[0] ^= 0xff
+		return ok
+	}
+	if _, err := p.DecodeSoftQ8(samples, &opts, s, out); err != nil || !bytes.Equal(out, msg) {
+		t.Fatalf("callback mutation reached decoder output, err=%v", err)
+	}
 	opts.Verify = nil
 	opts.Flags |= bobcat.FlagAllowUnverified
 	allocs := testing.AllocsPerRun(50, func() {
@@ -381,5 +391,8 @@ func TestPlanInfoAndQ8(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("Q8 allocations per frame = %v", allocs)
+	}
+	if len(retained) != len(msg) || retained[0] != ^msg[0] || !bytes.Equal(retained[1:], msg[1:]) {
+		t.Fatal("Go verifier candidate did not survive scratch reuse")
 	}
 }

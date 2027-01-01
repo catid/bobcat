@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Bobcat 1.0.0 WebAssembly SIMD128 vs Scalar Verification & Node V8 Benchmark Suite.
+ * Bobcat 2.0.0 WebAssembly SIMD128 vs Scalar Verification & Node V8 Benchmark Suite.
  *
  * Verifies:
- *   1. Primary `bobcat_{simd128,scalar}.wasm`: 0 WASM imports, exact 23/23 `BOBCAT_1.0` C99 ABI
+ *   1. Primary `bobcat_{simd128,scalar}.wasm`: 0 WASM imports, exact 26/26 `BOBCAT_2.0` C99 ABI
  *      exports (`abi/exports.txt`), arbitrary-(n, k) Bit-FEC (1..65,536 bits),
  *      all 4 efforts, `LOW_RAM_32K`, `knownMask`, multi-candidate `sip40` & JS `verifyFn`
  *      Chase/list escalation, fail-closed non-mutation, and Layer-2 `boxplus` (65,536-pair
@@ -20,6 +20,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   BOBCAT_ABI_VERSION,
+  BOBCAT_SD_ABI_VERSION,
   BOBCAT_DEFAULT_VERIFY_CALLS,
   BOBCAT_EXPERIMENTAL_ADSB,
   BOBCAT_LOG_ZERO,
@@ -78,7 +79,7 @@ for (const p of [fecSimdPath, fecScalarPath, simdPath, scalarPath]) {
 const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 
 // ============================================================================
-// 0. Primary BOBCAT_1.0 (23-symbol Arbitrary-(n, k) Bit-FEC & Layer-2) Suite
+// 0. Primary BOBCAT_2.0 (26-symbol Arbitrary-(n, k) Bit-FEC & Layer-2) Suite
 // ============================================================================
 {
   const fecSimdBytes = fs.readFileSync(fecSimdPath);
@@ -104,7 +105,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
     .sort();
-  assert.equal(fecManifestSyms.length, 23, "abi/exports.txt must contain exact 23 BOBCAT_1.0 symbols");
+  assert.equal(fecManifestSyms.length, 26, "abi/exports.txt must contain exact 26 BOBCAT_2.0 symbols");
   const fecWasmSyms = fecSimdFnExports.filter((n) => n.startsWith("bobcat_")).sort();
   assert.deepEqual(fecWasmSyms, fecManifestSyms, "bobcat_simd128.wasm bobcat_* exports must match abi/exports.txt 1:1");
   assert.ok(fecSimdFnExports.includes("malloc") && fecSimdFnExports.includes("free"));
@@ -134,10 +135,48 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
     for (const buf of [msg, cw, llr, ws, out]) buf.free();
   }
 
+  for (const api of [fecSimd, fecScalar]) {
+    const n = 65536, k = 32769, flags = BobcatDecodeFlag.LOW_RAM_32K;
+    const plan = api.createFecPlan(n, k);
+    assert.ok(Object.isFrozen(plan.info));
+    assert.equal(plan.info.wireFingerprintU64, api.wireFingerprint(n, k));
+    assert.equal(plan.info.nBits, n);
+    assert.equal(plan.info.kBits, k);
+    assert.equal(plan.info.engineId, 4);
+    assert.equal(plan.info.wireId, 7);
+    assert.equal(plan.info.scratchBytes, 524288);
+    assert.equal(plan.info.scratchBytesLowRam, 32768);
+    assert.equal(plan.info.scratchBytesGreedy, 8192);
+    const msg = api.allocAligned(api.packedBytes(k)), cw = api.allocAligned(n / 8);
+    const llr = api.allocAligned(2 * n), ws = api.allocAligned(32768), out = api.allocAligned(msg.byteLength);
+    msg.u8.fill(0x53);
+    msg.u8[msg.byteLength - 1] = 1;
+    plan.encode(msg, cw);
+    for (let i = 0; i < n; i++) llr.i16[i] = (cw.u8[i >>> 3] & (1 << (i & 7))) ? -32768 : 32767;
+    const opts = { flags, verifyFn: (candidate, bits) => {
+      assert.equal(bits, k);
+      assert.deepEqual(candidate, msg.u8);
+      candidate.fill(0);
+      return true;
+    } };
+    assert.equal(plan.decodeSoftQ8(llr, ws, out, opts).verifyCalls, 1);
+    assert.deepEqual(out.u8, msg.u8);
+    out.u8.fill(0);
+    assert.equal(api.decodeSoftQ8(n, k, llr, ws, out, opts).verifyCalls, 1);
+    assert.deepEqual(out.u8, msg.u8);
+    assert.throws(() => plan.decodeSoftQ8(cw, ws, out, opts), RangeError);
+    assert.throws(() => plan.decodeSoftQ8(llr, ws, out, { flags, verifyFn: () => false, maxVerifyCalls: 1 }),
+                  err => err.code === BobcatStatus.ERR_BUDGET_EXHAUSTED);
+    assert.deepEqual(out.u8, msg.u8);
+    plan.free();
+    assert.throws(() => plan.decodeSoftQ8(llr, ws, out, opts));
+    for (const buf of [msg, cw, llr, ws, out]) buf.free();
+  }
+
   assert.equal(fecSimd.abiVersion, BOBCAT_ABI_VERSION);
   assert.equal(fecScalar.abiVersion, BOBCAT_ABI_VERSION);
-  assert.equal(fecSimd.version, "1.0.0");
-  assert.equal(fecScalar.version, "1.0.0");
+  assert.equal(fecSimd.version, "2.0.0");
+  assert.equal(fecScalar.version, "2.0.0");
   assert.equal(fecSimd.workspaceAlignment, BOBCAT_WORKSPACE_ALIGN);
   assert.equal(fecSimd.detectedIsa, BobcatIsa.WASM_SIMD128);
   assert.equal(fecScalar.detectedIsa, BobcatIsa.SCALAR);
@@ -150,8 +189,8 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
   assert.equal(BOBCAT_SIP40_KEY_BYTES, 16);
 
   console.log(
-    `[Bobcat 1.0 FEC WASM] Loaded zero-import reactor modules: bobcat_simd128.wasm (${fecSimdBytes.length.toLocaleString()} B, ISA=${fecSimd.detectedIsa} ${fecSimd.isaName(fecSimd.detectedIsa)}) ` +
-    `& bobcat_scalar.wasm (${fecScalarBytes.length.toLocaleString()} B, ISA=${fecScalar.detectedIsa} ${fecScalar.isaName(fecScalar.detectedIsa)}), exports=${fecWasmSyms.length}/23 BOBCAT_1.0`
+    `[Bobcat 2.0 FEC WASM] Loaded zero-import reactor modules: bobcat_simd128.wasm (${fecSimdBytes.length.toLocaleString()} B, ISA=${fecSimd.detectedIsa} ${fecSimd.isaName(fecSimd.detectedIsa)}) ` +
+    `& bobcat_scalar.wasm (${fecScalarBytes.length.toLocaleString()} B, ISA=${fecScalar.detectedIsa} ${fecScalar.isaName(fecScalar.detectedIsa)}), exports=${fecWasmSyms.length}/26 BOBCAT_2.0`
   );
 
   // Exhaustive 65,536-pair boxplusQ4I8 & boxplusQ4Array KAT + SIMD128 == Scalar parity
@@ -409,7 +448,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
 
   sWsL1.free(); cWsL1.free(); sWsL2.free(); cWsL2.free();
   fecSimd.dispose(); fecScalar.dispose();
-  console.log("[Bobcat 1.0 FEC WASM] Primary 23-export Bit-FEC & Layer-2 Suite: ALL PASS!");
+  console.log("[Bobcat 2.0 FEC WASM] Primary 26-export Bit-FEC & Layer-2 Suite: ALL PASS!");
 }
 
 // ============================================================================
@@ -443,8 +482,8 @@ assert.ok(simdExports.includes("malloc") && simdExports.includes("free") && simd
 const simd = await loadBobcatSoftDecisionWasm(simdMod);
 const scalar = await loadBobcatSoftDecisionWasm(scalarMod);
 
-assert.equal(simd.abiVersion, BOBCAT_ABI_VERSION);
-assert.equal(scalar.abiVersion, BOBCAT_ABI_VERSION);
+assert.equal(simd.abiVersion, BOBCAT_SD_ABI_VERSION);
+assert.equal(scalar.abiVersion, BOBCAT_SD_ABI_VERSION);
 assert.equal(simd.version, "1.0.0");
 assert.equal(scalar.version, "1.0.0");
 assert.equal(simd.workspaceAlignment, BOBCAT_WORKSPACE_ALIGN);
@@ -1639,10 +1678,11 @@ async function runHostileWasmContractSuite() {
   const fecHdrText = fs.readFileSync(path.join(repoRootDir, "include/bobcat/bobcat.h"), "utf8");
   const sdHdrText = fs.readFileSync(path.join(repoRootDir, "include/bobcat/soft_decision.h"), "utf8");
   const dtsText = fs.readFileSync(path.join(repoRootDir, "bindings/wasm/bobcat.d.ts"), "utf8");
-  for (const fnName of ["packVerifyResult", "packHardResult", "packSoftResult", "packShortBatchResult", "tpcDecodeSoft", "qrModel2DecodeSoft", "dispose"]) {
+  for (const fnName of ["decodeSoftQ8", "BobcatFecPlanInfo", "packVerifyResult", "packHardResult", "packSoftResult", "packShortBatchResult", "tpcDecodeSoft", "qrModel2DecodeSoft", "dispose"]) {
     assert.ok(dtsText.includes(fnName), `bobcat.d.ts missing declaration for ${fnName}`);
   }
-  assert.match(commonHdrText, /#define\s+BOBCAT_ABI_VERSION\s+0x00010000u/);
+  assert.match(commonHdrText, /#define\s+BOBCAT_ABI_VERSION\s+0x00020000u/);
+  assert.match(commonHdrText, /#define\s+BOBCAT_SD_ABI_VERSION\s+0x00010000u/);
   assert.match(fecHdrText, /BOBCAT_EFFORT_ULTRA_FAST\s*=\s*0/);
   assert.match(sdHdrText, /BOBCAT_CODEC_QR_MODEL2\s*=\s*12u/);
   assert.equal(BobcatEffort.ULTRA_FAST, 0);

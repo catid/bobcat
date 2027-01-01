@@ -1,6 +1,6 @@
 /**
- * Zero-copy WebAssembly ESM bindings for Bobcat 1.0.0:
- *   - Primary `loadBobcatWasm` (`BobcatFecWasm`): `BOBCAT_1.0` 23-symbol arbitrary-(n, k) Bit-FEC & Layer-2 API.
+ * Zero-copy WebAssembly ESM bindings for Bobcat 2.0.0:
+ *   - Primary `loadBobcatWasm` (`BobcatFecWasm`): `BOBCAT_2.0` 26-symbol arbitrary-(n, k) Bit-FEC & Layer-2 API.
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`):
  *     `BOBCAT_SOFT_DECISION_1.0` 67-symbol classical standards codec suite.
  *
@@ -8,7 +8,8 @@
  * Zero host imports in `.wasm` binaries, zero SharedArrayBuffer requirement, zero native C++ hot-path allocations.
  */
 
-export const BOBCAT_ABI_VERSION = 0x00010000;
+export const BOBCAT_ABI_VERSION = 0x00020000;
+export const BOBCAT_SD_ABI_VERSION = 0x00010000;
 export const BOBCAT_WORKSPACE_ALIGN = 64;
 export const BOBCAT_MAX_N_BITS = 65536;
 export const BOBCAT_DEFAULT_VERIFY_CALLS = 64;
@@ -827,17 +828,21 @@ export class BobcatSoftDecisionWasm {
     this._fnIsaName = this.exports.bobcat_sd_isa_name ?? this.exports.bobcat_isa_name;
 
     this.abiVersion = fnAbi() >>> 0;
+    if (this.abiVersion !== BOBCAT_SD_ABI_VERSION) {
+      this.dispose();
+      throw new BobcatError(BobcatStatus.ERR_ABI_MISMATCH, "Standards ABI mismatch", "bobcat_sd_abi_version");
+    }
     this.version = readCString(this.memory.buffer, fnVer());
     this.detectedIsa = fnDet() >>> 0;
     this.workspaceAlignment = fnAlign() >>> 0;
 
     try {
       this._check(
-        this.exports.bobcat_context_init_abi(this._ctxDefaultPtr, BobcatIsa.AUTO, 0, BOBCAT_ABI_VERSION),
+        this.exports.bobcat_context_init_abi(this._ctxDefaultPtr, BobcatIsa.AUTO, 0, BOBCAT_SD_ABI_VERSION),
         "bobcat_context_init_abi(default)"
       );
       this._check(
-        this.exports.bobcat_context_init_abi(this._ctxAdsbPtr, BobcatIsa.AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_ABI_VERSION),
+        this.exports.bobcat_context_init_abi(this._ctxAdsbPtr, BobcatIsa.AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_SD_ABI_VERSION),
         "bobcat_context_init_abi(adsb)"
       );
     } catch (err) {
@@ -1738,7 +1743,7 @@ function getVerifyTrampModule() {
 }
 
 /**
- * Primary Bobcat 1.0 (`BOBCAT_1.0`, 23 C99 exports) Arbitrary-(n, k) Bit-FEC & Layer-2 WebAssembly wrapper.
+ * Primary Bobcat 2.0 (`BOBCAT_2.0`, 26 C99 exports) Arbitrary-(n, k) Bit-FEC & Layer-2 WebAssembly wrapper.
  */
 export class BobcatFecWasm {
   constructor(mod, instance) {
@@ -1763,6 +1768,7 @@ export class BobcatFecWasm {
     //   +144   : SipHash-40 whiten_key (16 B)
     //   +192   : staged known_mask (up to 8192 B for N=65536)
     //   +8384  : staged known_bits (up to 8192 B for N=65536)
+    //   +16576 : bobcat_plan_info_t (40 B)
     this._scratch = this.allocAligned(16640);
     const base = this._scratch.ptr;
     this._optsPtr = base + 0;
@@ -1771,6 +1777,7 @@ export class BobcatFecWasm {
     this._whitenKeyPtr = base + 144;
     this._knownMaskPtr = base + 192;
     this._knownBitsPtr = base + 8384;
+    this._planInfoPtr = base + 16576;
 
     this.abiVersion = this.exports.bobcat_abi_version() >>> 0;
     this.version = readCString(this.memory.buffer, this.exports.bobcat_version_string());
@@ -1818,7 +1825,9 @@ export class BobcatFecWasm {
                 if (self._activeVerifyMode === 2 && self._activeVerifyFn !== null) {
                   const kb = ((kBits >>> 0) + 7) >>> 3;
                   const view = new Uint8Array(self.memory.buffer, candPtr >>> 0, kb);
-                  return self._activeVerifyFn(view, kBits >>> 0) ? 1 : 0;
+                  // A callback may retain or edit its argument. Keep the
+                  // decoder's candidate and temporary WASM memory private.
+                  return self._activeVerifyFn(view.slice(), kBits >>> 0) ? 1 : 0;
                 }
                 return 0;
               } catch (err) {
@@ -1936,14 +1945,31 @@ export class BobcatFecWasm {
     if (!this.paramsValid(n, k)) throw new RangeError("invalid plan dimensions");
     const bytes = this.exports.bobcat_plan_bytes(n, k) >>> 0;
     if (!bytes) throw new RangeError("plan unavailable");
+    if (this._busy) throw new Error("BobcatFecWasm reentrant call prohibited");
     const plan = this.allocAligned(bytes);
+    let info;
     try {
       this._check(this.exports.bobcat_fec_plan_init(n, k, plan.ptr, bytes), "bobcat_fec_plan_init");
+      const p = this._planInfoPtr;
+      this._check(this.exports.bobcat_plan_info(plan.ptr, p), "bobcat_plan_info");
+      const v = this._dv();
+      info = Object.freeze({
+        wireFingerprintU64: v.getBigUint64(p, true),
+        nBits: v.getUint32(p + 8, true),
+        kBits: v.getUint32(p + 12, true),
+        wireId: v.getUint32(p + 16, true),
+        engineId: v.getUint32(p + 20, true),
+        planBytes: v.getUint32(p + 24, true),
+        scratchBytes: v.getUint32(p + 28, true),
+        scratchBytesLowRam: v.getUint32(p + 32, true),
+        scratchBytesGreedy: v.getUint32(p + 36, true),
+      });
     } catch (err) {
       plan.free();
       throw err;
     }
     return {
+      info,
       encode: (msg, out) => {
         this._enterOp();
         try {
@@ -1957,7 +1983,11 @@ export class BobcatFecWasm {
       },
       decodeSoft: (llr, scratch, out, opts = {}) => {
         plan._ensureAlive();
-        return this.#decodeSoft(plan.ptr, n, k, llr, scratch, out, opts);
+        return this.#decodeSoft(plan.ptr, false, n, k, llr, scratch, out, opts);
+      },
+      decodeSoftQ8: (llr, scratch, out, opts = {}) => {
+        plan._ensureAlive();
+        return this.#decodeSoft(plan.ptr, true, n, k, llr, scratch, out, opts);
       },
       free: () => {
         if (this._busy) throw new Error("cannot free plan during decode");
@@ -2128,37 +2158,36 @@ export class BobcatFecWasm {
   }
 
   decodeSoft(nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts = {}) {
-    return this.#decodeSoft(0, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts);
+    return this.#decodeSoft(0, false, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts);
   }
 
-  #decodeSoft(plan, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts) {
+  decodeSoftQ8(nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts = {}) {
+    return this.#decodeSoft(0, true, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts);
+  }
+
+  #decodeSoft(plan, wide, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts) {
     this._enterOp();
     try {
       const n = assertSafeU32(nBits, "nBits");
       const k = assertSafeU32(kBits, "kBits");
-      this._requireBuf(llrBuf, n, "decodeSoft llrBuf");
+      this._requireBuf(llrBuf, wide ? 2 * n : n, wide ? "decodeSoftQ8 llrBuf" : "decodeSoft llrBuf");
       this._requireBuf(scratchBuf, 0, "decodeSoft scratchBuf");
       this._requireBuf(msgOutBuf, packedBytes(k), "decodeSoft msgOutBuf");
       const optsPtr = this._prepareDecodeOpts(n, k, opts);
-      const st = plan ? this.exports.bobcat_decode_soft_with_plan(
-        plan, llrBuf.ptr, optsPtr, scratchBuf.ptr, scratchBuf.byteLength, msgOutBuf.ptr, this._diagPtr
-      ) : this.exports.bobcat_decode_soft(
-        n,
-        k,
-        llrBuf.ptr,
-        optsPtr,
-        scratchBuf.ptr,
-        scratchBuf.byteLength,
-        msgOutBuf.ptr,
-        this._diagPtr
-      ) | 0;
+      const op = plan
+        ? (wide ? "bobcat_decode_soft_q8_with_plan" : "bobcat_decode_soft_with_plan")
+        : (wide ? "bobcat_decode_soft_q8" : "bobcat_decode_soft");
+      const decode = this.exports[op];
+      const st = plan
+        ? decode(plan, llrBuf.ptr, optsPtr, scratchBuf.ptr, scratchBuf.byteLength, msgOutBuf.ptr, this._diagPtr)
+        : decode(n, k, llrBuf.ptr, optsPtr, scratchBuf.ptr, scratchBuf.byteLength, msgOutBuf.ptr, this._diagPtr);
       const cbErr = this._cbError;
       this._cbError = null;
       if (cbErr !== null) {
         throw cbErr;
       }
       const diag = packFecDiag(this._dv(), this._diagPtr);
-      this._check(st, "bobcat_decode_soft", diag);
+      this._check(st, op, diag);
       return diag;
     } finally {
       this._activeVerifyMode = 0;
@@ -2385,7 +2414,7 @@ export async function loadBobcatSoftDecisionWasm(source) {
 
 
 export const softDecision = Object.freeze({
-  BOBCAT_ABI_VERSION,
+  BOBCAT_ABI_VERSION: BOBCAT_SD_ABI_VERSION,
   BOBCAT_WORKSPACE_ALIGN,
   BOBCAT_MAX_WORDS,
   BOBCAT_MAX_SHORT_BATCH_LOOKS,
