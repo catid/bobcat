@@ -6,7 +6,13 @@ Start with two numbers. **n** is the number of bits you can transmit, and **k** 
 
 ## Choose matching endpoints
 
-For a 1,024-bit frame, 256 message bits select the extended convolutional code and 257 select sparse checks. Through 2,048 bits, frames with more than 256 message bits and at least three transmitted bits per message bit use a single lifted low-rate graph. Above 2,048 bits, payloads of 2 through 160 bits fold into a repeated short code or a terminated trellis, while larger dimensions use quasi-cyclic parity checks. Repetition, single parity and identity take precedence at the boundaries. Compare `bobcat_wire_fingerprint(n, k)` at both ends and rebuild saved plans whenever a binary changes. The receiver handles the wire permutation. Pass samples in transmission order.
+For lengths 641–2,048 the [extended trellis](../src/fec/internal.hpp) requires both `k ≤ 256` and `3k ≤ n`. With 256 message bits, a 767-bit frame uses the block decoder and a 768-bit frame uses the trellis.
+
+In this length range, the low-rate lift-32 graph applies when `k > 256` and `n ≥ 3k`. For `k = 257` it starts at `n = 768`.
+
+Above 2,048 bits, payloads of 2 through 160 bits fold into a repeated short code or a terminated trellis. Larger messages use quasi-cyclic checks or a short-parity code. Repetition, single parity and identity take precedence at the boundaries.
+
+Compare `bobcat_wire_fingerprint(n, k)` at both ends and keep plans local to their build. The receiver handles the wire permutation. Pass samples in transmission order.
 
 The freestanding build accepts `BOBCAT_MAX_BLOCK=256` for a small-block profile. This excludes the extended trellis and sparse graphs. Set `BOBCAT_ENABLE_REGIME_SHORT=OFF` for a trellis-only receiver.
 

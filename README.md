@@ -6,9 +6,17 @@ A radio has room for 96 bits. Your message takes 48, and the receiver knows whic
 
 Choose any **1 ≤ k ≤ n ≤ 65,536**, where `k` is your message length in bits and `n` is the coded length in bits sent over the channel (with `n − k` redundancy bits). The receiver selects a code from the two lengths. [The source map](CODE_MANIFEST.md) lists the three engines and their measurement limits.
 
-Bobcat uses short codes through 96 bits and tail-biting convolutional codes through 640 bits. From 641 to 2,048 bits, messages of at most 256 bits also use the trellis. Above 2,048 bits, payloads of 2 through 160 bits use a folded short code or a terminated trellis. Other frames use quasi-cyclic parity checks, with algebraic codes for short parity. Compare `bobcat_wire_fingerprint` at both endpoints before exchanging frames. Rebuild any saved plans after upgrading.
+If the receiver has no confidence measurements, pass hard bits. Identity (`k = n`), repetition (`k = 1`) and single parity (`k = n − 1`) take precedence over the choices below.
 
-You can also pass hard bits when your receiver has no confidence measurements.
+| Frame size | Message size | Code |
+| --- | --- | --- |
+| Up to 96 bits | Any | Short block code |
+| 97–640 bits | Any | Tail-biting convolutional code |
+| 641–2,048 bits | `k ≤ 256` and `3k ≤ n` | Extended tail-biting convolutional code |
+| 2,049–65,536 bits | 2–160 bits | Folded linear code through 16 bits, then a terminated trellis |
+| Remaining frames | | Quasi-cyclic checks or a short-parity code |
+
+Compare `bobcat_wire_fingerprint(n, k)` at both endpoints. Keep reusable plans immutable and local to the build that initialized them.
 
 ![Bobcat Bit-FEC animation: corrupt noise bursts are rejected by verify_cb, while noisy n-bit Q4 channel readings (k data + n−k parity) are recovered via trellis list search and verified before delivering the k message bits](docs/charts/bobcat_fec_demo.gif)
 
@@ -88,12 +96,11 @@ A CRC detects accidental errors. For a keyed check, use your own MAC callback or
 
 - **Max effort** sets a ceiling. Start with `DEEP`, the default, or choose `BALANCED`, `FAST` or `ULTRA_FAST`. A verified candidate can end the search early.
 - **Memory** belongs to the caller. Use `bobcat_scratch_bytes` to select 8, 32 or 512 KiB of aligned workspace. The encoder needs the two lengths and the message.
-
 - **Portability** comes from six bit-FEC implementations. Automatic dispatch selects scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON or freestanding WebAssembly SIMD128 as available, with bit-exact cross-target output parity.
 
 ## Measurements
 
-The [measurement record](CODE_MANIFEST.md) separates verified clean decoding, deterministic noise samples, candidate parity and outstanding performance checks. Check those limits before choosing a receiver budget.
+The [multi-rate sweep](results/unified_sweep.csv) covers 52 frame shapes at fixed signal levels. With DEEP search and up to 64 verifier calls per frame, the receiver lost 350 of 13,312 frames and delivered zero wrong messages. Use the [signal sweep](docs/charts/bobcat_fec_api_bler.png) to see how recovery changes with channel quality at four message sizes.
 
 [All measurements and methods](BENCHMARKS.md) · [How decoding works](codec_details.md) · [Memory layouts](code_math.md) · [SIMD kernels](simd_details.md)
 
@@ -106,6 +113,10 @@ The [measurement record](CODE_MANIFEST.md) separates verified clean decoding, de
 | Rust | [Safe crate and raw bindings](bindings/rust/README.md) |
 | Go | [Build the cgo archives](bindings/go/README.md) |
 | WebAssembly | [Build script](scripts/build_wasm.sh) · [JavaScript module](bindings/wasm/bobcat.mjs) · [TypeScript declarations](bindings/wasm/bobcat.d.ts) |
+
+[Optional modules](docs/CUDA_AND_COMPANIONS.md) support 64-frame batch decoding, incremental redundancy, KVRS and GPU processing. `BOBCAT_ENABLE_BATCH`, `BOBCAT_ENABLE_IR_HARQ`, `BOBCAT_ENABLE_KVRS` and `BOBCAT_ENABLE_CUDA` default to `OFF`. Set `BOBCAT_ENABLE_COMPANION_MODULES=ON` to build all three CPU modules together.
+
+The [SIMD guide](simd_details.md#bit-fec-kernels) covers the opt-in `BOBCAT_SVE2` and `BOBCAT_WASM_RELAXED_SIMD` switches. Both default to `OFF`.
 
 The [equation index](math_details.md) connects each code family to its implementation. The [Lean project](proofs/bobcat_bounds/README.md) checks 95 public theorems about bit FEC, companion codecs and acceptance rules. Read the bit-FEC [technical paper](docs/papers/05_cleanroom_general_bit_fec.pdf) ([LaTeX](docs/papers/05_cleanroom_general_bit_fec.tex) · [TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) · [Zenodo `10.5281/zenodo.25764168`](https://doi.org/10.5281/zenodo.25764168)), the companion wireless radio [paper](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([TDCommons #14144](https://www.tdcommons.org/dpubs_series/14144) · [Zenodo `10.5281/zenodo.25472467`](https://doi.org/10.5281/zenodo.25472467)), and the [December 2026 addendum](https://doi.org/10.5281/zenodo.25765389) ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)).
 

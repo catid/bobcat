@@ -100,10 +100,11 @@ Each subsystem selects from the implementations it builds. Baseline polynomial *
 
 ## 3. Where is each operation implemented?
 
-The companion’s nine tables contain **48 function pointers**. Together with the five bit-FEC slots this gives **53 slots across ten tables**. Their types describe the boundary between the engine and a kernel. The companion API has [67 functions](math_details.md) and exposes none of these table layouts.
+The companion’s nine tables contain **48 function pointers**. Together with the six bit-FEC slots this gives **54 slots across ten tables**. Their types describe the boundary between the engine and a kernel. The companion API has [67 functions](math_details.md) and exposes none of these table layouts.
 
 | Table | Slots | Start reading here |
 | --- | ---: | --- |
+| [`FecKernelTable`](src/fec/internal.hpp) | 6 | `decode_single_block`, `decode_frame`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4` and `glare_filter_quads224_q4` |
 | [`KernelTable`](src/soft_decision/kernels/table.hpp) | 4 | [Slot declarations](src/soft_decision/verify/slots.inc), [LLR tools](src/soft_decision/verify/api.cpp) and [posterior scoring](src/soft_decision/verify/posterior.cpp) |
 | [`Rs1bKernelTable`](src/soft_decision/rs1b/kernels.hpp) | 9 | [Block operations](src/soft_decision/rs1b/engine.cpp) and [soft trials](src/soft_decision/rs1b/soft.cpp) |
 | [`GolayKernelTable`](src/soft_decision/golay/kernels.hpp) | 5 | [Turyn](src/soft_decision/golay/turyn.cpp), [syndrome trellises and P25](src/soft_decision/golay/syndrome.cpp), [batch search](src/soft_decision/golay/api.cpp) |

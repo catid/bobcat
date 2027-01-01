@@ -1,12 +1,37 @@
 # Bobcat 1.0.0 · SIMD implementation
 
-Bobcat isolates every vector backend into its own per-ISA translation unit ([`cmake/BobcatISA.cmake`](cmake/BobcatISA.cmake), `-fno-exceptions -fno-rtti -fno-lto`, `0 B` `.bss` in the primary `libbobcat` archive, `0` baseline SIMD leaks, `0` `%zmm` or ARM64 `Q`-register hot-loop spills) behind **53 function-pointer slots across 10 dispatch tables** ([`code_math.md`](code_math.md#3-where-is-each-operation-implemented)), gated at runtime by `CPUID` + `XGETBV` on x86-64 and hardware capability bits on ARM64. In **[`libbobcat`](include/bobcat/bobcat.h)** (`5` slots across 6 ISAs: Scalar, SSSE3, AVX2, AVX-512BW, baseline `ARMv8.0-A` NEON `+simd+nocrypto`, freestanding WASM32 SIMD128), all targets execute bit-identical integer algebra: `0x80`-biased signed saturating byte subtraction (`vpsubsb` / `vqsubq_s8` / `i8x16.sub_sat`) for 64-lane `int8_t` trellis half-gaps, 64-bit lane-group permutations fused with in-lane byte XOR shuffles (`pshufb` / `vqtbl1q_u8` / `i8x16.swizzle`) for `32/64/128`-syndrome min-plus `IDA*` lower bounds, exact piecewise-constant Jacobian `boxplus_q4`, and `14×8` Batcher odd-even merge sort + Box–Tiao mixture conditioning in `glare_filter_quads224_q4`. In **[`libbobcat_soft_decision`](include/bobcat/soft_decision.h)** (`48` slots across 9 ISAs, adding `AVX2+GFNI` and `AVX-512+GFNI`), kernels switch between intra-word state parallelism (narrow `u8`/`u16` circular WAVA ACS, `3×8` Walsh-Hadamard Turyn correlation, 8-lane tournament-minimum LDPC min-sum) and 64-word/64-proposal transposed byte-plane parallelism (`VGF2P8AFFINEQB` `0x11d ↔ 0x11b` field isomorphism, Cantor additive FFT, 4-bit-grouped OSD cost LUTs, and widening Q8 disagreement scorers).
+Bobcat builds [separate translation units](cmake/BobcatISA.cmake) for each vector backend. The [ten dispatch tables](code_math.md#3-where-is-each-operation-implemented) contain 54 function pointers. Six belong to bit FEC and 48 to the companion.
+
+| Library | Implementations |
+| --- | --- |
+| [Bit FEC](include/bobcat/bobcat.h) | Scalar, SSSE3, AVX2, AVX-512BW, NEON and WebAssembly SIMD128 |
+| [Companion](include/bobcat/soft_decision.h) | The same six plus AVX2 with GFNI and AVX-512 with GFNI |
+
+The [automatic selector](include/bobcat/common.h) chooses an available implementation. On Linux AArch64, `-DBOBCAT_SVE2=ON` enables [additional kernels](src/bobcat_sve2.hpp) guarded by hardware capability checks within the native path.
 
 ## Bit FEC kernels
 
 The [dispatcher](src/fec/api.cpp) checks the selected implementation before entering a kernel. The x86 variants use SSSE3, AVX2 and AVX-512F+BW+VL. SSSE3 supplies comparisons and shuffles for operations that have dedicated instructions in SSE4.1. Native ARM uses the ARMv8.0-A NEON baseline. The [freestanding build](scripts/build_freestanding.sh) links SIMD128 code, memory routines and the C exports into one module.
 
+The [folded trellis](src/fec/detail/fec_rate_decode.inl) handles 17–160 message bits in frames above 2,048 bits. AVX2, AVX-512BW, NEON and SIMD128 process groups of states in the backward pass. The decoder records the winning branch and the cost of taking the other branch.
+
+For single parity, [`spc_planes`](src/fec/detail/fec_unified.inl) packs signs from eight planes and rotates each byte to undo the wire stride. It handles soft input at power-of-two lengths of at least 4,096 bits with no pinned bits and with greedy mode off. If the verifier rejects that proposal, the general search skips it.
+
 The [measurement record](CODE_MANIFEST.md) distinguishes the linked ISA auditor from the additional stack-access scan. The [transcript probe](tests/fec/frame_probe.cpp) records the bytes and order of every callback after an exact clean round trip.
+
+### WebAssembly builds
+
+[`scripts/build_wasm.sh`](scripts/build_wasm.sh) builds scalar and SIMD128 modules for both libraries. Set `WASM_RELAXED_SIMD=ON` to include `relaxed_simd128` via the `BOBCAT_WASM_RELAXED_SIMD` CMake switch. All three tiers run without host imports.
+
+For an application that only needs the 224-bit AirGap profiles, the [freestanding builder](scripts/build_freestanding.sh) can limit the bit library to the convolutional regime through 256 bits. The [probe](tests/fec/freestanding_probe.js) checks round trips and reports the module size in bytes after Brotli compression at quality 11.
+
+```sh
+BOBCAT_MAX_BLOCK=256 BOBCAT_ENABLE_REGIME_SHORT=OFF BOBCAT_ENABLE_REGIME_LDPC=OFF \
+  bash scripts/build_freestanding.sh build-compact simd128
+node tests/fec/freestanding_probe.js build-compact/bobcat.wasm simd128 0100
+```
+
+The builder uses `-O3` by default. Set `BOBCAT_WASM_SIZE=1` on the build command to measure `-Oz` with the same probe.
 
 ## Companion kernels
 

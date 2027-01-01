@@ -34,8 +34,8 @@ Each CMake switch defaults to `ON`. Link the Bit-FEC static target `bobcat::bobc
 | --- | --- | --- |
 | 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Short generator construction](src/fec/fec_short_wire.hpp), [short maximum-likelihood decoding](src/fec/detail/fec_short32_ml.inl) and [algebraic decoding](src/fec/detail/fec_ebch_bma.inl) |
 | 97–640 | `BOBCAT_ENABLE_REGIME_TBCC` | [Tail-biting convolutional wire](src/fec/detail/fec_tbcc_wire.hpp) and [bidirectional wrap-around Viterbi search](src/fec/detail/fec_tbcc.inl) |
-| 641–2,048 with `k ≤ 256` | `BOBCAT_ENABLE_REGIME_TBCC` | [Extended wire](src/fec/detail/fec_tbcc_long_wire.hpp) and [tail-biting search](src/fec/detail/fec_tbcc_long.inl) |
-| 641–2,048 with `k > 256` | `BOBCAT_ENABLE_REGIME_LDPC` | [Rate selection](src/fec/detail/fec_block_wire.hpp), [low-rate lift-32 graphs](src/fec/detail/low/graph.hpp), [short-parity and sparse decoding](src/fec/detail/fec_block.inl) and [lift 64](src/fec/detail/fec_half_z64.inl) |
+| 641–2,048 with `k ≤ 256` and `3k ≤ n` | `BOBCAT_ENABLE_REGIME_TBCC` | [Extended wire](src/fec/detail/fec_tbcc_long_wire.hpp) and [tail-biting search](src/fec/detail/fec_tbcc_long.inl) |
+| 641–2,048 with `k > 256` or `3k > n` | `BOBCAT_ENABLE_REGIME_LDPC` | [Rate selection](src/fec/detail/fec_block_wire.hpp), [low-rate lift-32 graphs](src/fec/detail/low/graph.hpp), [short-parity and sparse decoding](src/fec/detail/fec_block.inl) and [lift 64](src/fec/detail/fec_half_z64.inl) |
 | 2,049–65,536 | `BOBCAT_ENABLE_REGIME_LDPC` | [Folded short and terminated-trellis codes](src/fec/detail/fec_rate_wire.hpp) (`2 ≤ k ≤ 160`), [quasi-cyclic graphs](src/fec/detail/fec_graphs.inl), [rate matching](src/fec/detail/fec_ldpc_wire.hpp) and [paired-perturbation belief propagation](src/fec/detail/fec_ldpc.inl) |
 
 The short encoder builds its generator from polynomial parameters. The convolutional decoder checks the hard slice before preparing branch labels. In low memory, it tries a reliability-ordered linear solve before the trellis search. Standard traceback uses eight-tick checkpoints. When observations saturate the byte metric, the decoder rescales them and normalizes at four-tick intervals.

@@ -23,8 +23,8 @@ Before clipping, rounding changes a reading by at most half a unit, or **1/16 na
 | Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
 | Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
 | 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
-| 641 through 2,048 with `k ≤ 256` | Extended tail-biting convolutional code with four or eight outputs |
-| 641 through 2,048 with `k > 256` | Quasi-cyclic checks or a short-parity algebraic code |
+| 641 through 2,048 with `k ≤ 256` and `3k ≤ n` | Extended tail-biting convolutional code with four or eight outputs |
+| 641 through 2,048 with `k > 256` or `3k > n` | Quasi-cyclic checks or a short-parity algebraic code |
 | 2,049 through 65,536 with `2 ≤ k ≤ 160` | Folded linear code through 16 bits, then a terminated memory-10 trellis |
 | 2,049 through 65,536 with larger dimensions | Systematic quasi-cyclic parity checks or short-parity codes |
 

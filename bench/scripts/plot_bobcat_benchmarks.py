@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate publication-grade benchmark charts for catid/bobcat (BOBCAT_1.0).
+"""Generate publication-grade benchmark charts for catid/bobcat (BOBCAT_SOFT_DECISION_1.0).
 
 Strictly 100% CSV-driven from verified Bobcat benchmark bundles (latency.csv,
 quality.csv, alarms.csv, golden.csv, isa_scaling.csv) with zero hardcoded
@@ -440,7 +440,7 @@ def plot_latency_overview(
         )
 
     fig.suptitle(
-        f"Bobcat (BOBCAT_1.0) Single-Core Latency & Tail Profile ({host_tag}, 0 Hot Allocations)",
+        f"Bobcat Soft Decision Single-Core Latency & Tail Profile ({host_tag}, 0 Hot Allocations)",
         fontsize=13.0,
         fontweight="bold",
         color=C_TEXT,
@@ -751,7 +751,7 @@ def plot_coding_gains(
     ax_b.legend(loc="lower left", fontsize=7.6, ncol=1, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
 
     fig.suptitle(
-        f"Bobcat (BOBCAT_1.0) Verified AWGN Sensitivity & Soft-Decision Coding Gains ({host_tag})",
+        f"Bobcat Soft Decision Verified AWGN Sensitivity & Soft-Decision Coding Gains ({host_tag})",
         fontsize=13.0,
         fontweight="bold",
         color=C_TEXT,
@@ -926,7 +926,7 @@ def plot_isa_scaling(
         )
 
     fig.suptitle(
-        f"Bobcat (BOBCAT_1.0) Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity ({host_tag})\n"
+        f"Bobcat Soft Decision Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity ({host_tag})\n"
         f"Cross-ISA Golden: {total_gld:,} cases ({total_mism} mismatches)  |  "
         f"H0 Null-Noise Gate: {total_h0:,} trials ({total_fa} false accepts)",
         fontsize=11.8,
@@ -939,7 +939,7 @@ def plot_isa_scaling(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Plot BOBCAT_1.0 publication benchmark charts from CSV bundle.")
+    ap = argparse.ArgumentParser(description="Plot BOBCAT_SOFT_DECISION_1.0 publication benchmark charts from CSV bundle.")
     ap.add_argument("--input-dir", type=pathlib.Path, default=pathlib.Path("results"))
     ap.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("docs/charts"))
     ap.add_argument("--host-label", type=str, default="")

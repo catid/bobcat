@@ -29,6 +29,8 @@ The [folded decoder](src/fec/detail/fec_rate_decode.inl) packs 1,024 decisions i
 
 The [wire selector](src/fec/detail/fec_block_wire.hpp) uses both frame length and dimension. The long trellis packs eight branch outputs as two nibbles. The low-rate [graph](src/fec/detail/low/graph.hpp) through 2,048 bits uses 32-bit circulants and packs parity immediately after the last message bit; its [layered updates](src/fec/detail/low/light.hpp) store signed byte contributions and rotate 16-bit beliefs. The half-rate decoder works in permuted byte order and expands punctures before iteration. The short-parity receiver stores one column per circulant orbit in full memory and regenerates columns in small memory. The [decoder](src/fec/detail/fec_block.inl) submits only complete messages to the common verifier.
 
+For long words with 65–127 parity bits, [Chapter 8](docs/math/08-general-bit-fec-and-list-search.md#long-bch-words-with-short-parity) follows the Forney GMD and Chase II trials. It explains when the distance bound certifies the lowest-cost BCH word and how that affects the verifier budget.
+
 ## 2. What do the numbers mean?
 
 The bit API uses Q4 bytes in units of one eighth of a natural log unit. An input of +8 means odds of about 2.72 to 1 for zero. To convert a natural-log reading to bits, divide by the natural logarithm of two before quantizing.

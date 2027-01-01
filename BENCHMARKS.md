@@ -8,21 +8,31 @@ A receiver needs to know how quickly clean frames finish, how long difficult fra
 
 The [multi-rate sweep](results/unified_sweep.csv) measures public DEEP decoding with a 64-call verifier across 52 `(n, k)` shapes on an isolated Zen 5 core. Each point uses 256 frames after warm-up. The samples give a latency check and a count of losses at a fixed signal level. They are too small to establish a 1% crossing or certify a floor. The [driver](tests/fec/verified_sweep.cpp) counts rejections and incorrect deliveries as losses.
 
-![Multi-rate decode times and losses at twelve signal levels](docs/charts/unified_sweep.png)
+![Multi-rate decode times and losses at twelve selected frame shapes](docs/charts/unified_sweep.png)
 
-The [signal sweep](results/unified_sensitivity.csv) uses four nearby signal levels per shape at cap 64 and a separate cap-one probe. The [short floor check](results/unified_floors.csv) uses a separate bank of 2,048 frames per setting at 1 dB above each fixed probe, recording 0 losses and 0 wrong payloads across all 38 rows with a maximum p99 of 151.5 µs.
+The [signal sweep](results/unified_sensitivity.csv) covers 50 shapes. Each has four signal levels at cap 64 with 384 frames per point and a separate single-call probe of 256 frames. The figure shows four payload sizes in a 1,024-bit frame.
 
-The [larger check](results/unified_verification.csv) uses 50,000 frames for each of 19 shapes at both verifier budgets, and [four independent 50,000-frame banks](results/verified_search.csv) extend the same grid to 7.6 million frames. On bank 183105, at 64 calls the decoder rejected 0 of 950,000 frames; at one call it rejected 2 of 950,000. Across all four banks, 64-call decoding rejected 0 of 3,800,000 frames and single-call decoding rejected 5 of 3,800,000, with 0 wrong payloads. Half-rate and 1,024/552 use +1 dB absolute, 2,048/512 uses −4.48 dB, and the other rows use the corresponding cap-specific target plus 1 dB. Compare budgets only where the signal levels agree.
+![Measured block loss as signal quality changes at a fixed verifier budget](docs/charts/bobcat_fec_api_bler.png)
 
-At 1,024/552 and −1.39 dB the sweep measured a 13.2 µs median and 461.5 µs p99 with 10 rejections in 256 frames. At 2,048/1,024 and −1.902 dB it measured 8.3 µs median and 168.2 µs p99 with 1 rejection. At 4,096/3,840 (+4.09 dB) and 4,096/3,968 (+5.05 dB) it measured 42.2 / 2,196.0 µs and 51.5 / 2,196.5 µs (both under 2.20 ms p99), and at 6,144/5,952 (+5.10 dB) it measured 185.5 µs median and 8.45 ms p99. Supplemental 50,000-frame records cover [32 KiB folded-trellis parity](results/folded_search.csv) (`2 <= k <= 160` at 4,096 and 8,192 bits, matching full-memory loss digests across all eight cells) and [short-code early-stop parity](results/short_search.csv) (`n <= 96`, exact candidate-set parity).
+The [paired checks](results/unified_floors.csv) use the same signal and random bank for both budgets at each of 19 shapes. Each of the 38 settings recorded zero losses and zero wrong payloads in 2,048 frames. The largest p99 was 151.5 µs.
 
-The longer measurement series below predate the change in wire selection. Use them only for their recorded builds.
+![99th percentile decode time for one and 64 allowed verifier calls at matched channel settings](docs/charts/bobcat_fec_verifier_budget.png)
 
-[Clean decode measurements](results/clean_decode.csv) report nanoseconds per public soft decode at Q4 magnitude 64, including exact comparison against the input message. [Channel samples](results/channel_samples.csv) report observed block errors for deterministic noisy frames. [Verification records](results/ordered_candidates.csv) identify each ordered list by its digest and count.
+The [50,000-frame checks](results/unified_verification.csv) cover 19 shapes at both budgets. On bank 183105 the receiver rejected 0 of 950,000 frames at cap 64 and 2 of 950,000 at cap one. Across [four banks](results/verified_search.csv), it rejected 0 of 3,800,000 at cap 64 and 5 of 3,800,000 at cap one, with zero wrong payloads.
 
-[Noisy decode latency](results/noisy_decode.csv) includes the median, 95th percentile and maximum over matched DEEP inputs on Zen 5, Grace and V8. The [frame log](results/noisy_frames.csv) includes rejected frames and the [window log](results/noisy_windows.csv) records the CPU checks.
+The signal differs between budgets for 12 of those 19 shapes. Use the paired checks above for a comparison at equal signal quality.
 
-See [the build manifest](CODE_MANIFEST.md) for the measurement procedure, processor isolation, confidence limits and release status. The [5G NR comparison data](research/5g_extended_controls.csv) describe external control decoders.
+At 1,024/552 and −1.39 dB the sweep measured a 13.2 µs median and 461.5 µs p99 with 10 rejections in 256 frames. At 2,048/1,024 and −1.902 dB it measured 8.3 µs median and 168.2 µs p99 with 1 rejection. At 4,096/3,840 (+4.09 dB) and 4,096/3,968 (+5.05 dB) it measured 42.2 / 2,196.0 µs and 51.5 / 2,196.5 µs (both under 2.20 ms p99), and at 6,144/5,952 (+5.10 dB) it measured 185.5 µs median and 8.45 ms p99.
+
+The [folded-trellis checks](results/folded_search.csv) use 50,000 frames per setting at lengths 4,096, 8,192 and 65,536. The 32 KiB and full-memory decoders match on loss digests across all eight settings. See the [manifest](CODE_MANIFEST.md#verification) for verification methods and limits.
+
+### Bit FEC across platforms
+
+The [cross-platform records](results/verified_platforms.csv) cover 18 frame shapes with one thread per target. All three receivers use DEEP search with a budget of 64 calls. The channel is BPSK with additive white Gaussian noise at the estimated 1% block loss point for each shape.
+
+Each row pairs Zen 5 AVX-512 and Grace NEON with WebAssembly SIMD128 on Node.js 22.18.0 on Zen 5. The CSV preserves the signal levels and timing percentiles for these runs. Match signal levels as well as frame sizes when comparing with other sweeps.
+
+![Median and p99 decode times in microseconds on Zen 5, Grace and Node V8 for 18 matched signal settings](docs/charts/bobcat_fec_latency_3isa.png)
 
 ## Companion latency
 
@@ -82,7 +92,7 @@ g++-13 -std=c++20 -O3 -Iinclude -fno-exceptions -fno-rtti -fno-lto \
   tests/fec/verified_sweep.cpp build/libbobcat_static.a -o build/verified_sweep
 echo '1024 552 64 -1.39 256 183101' | build/verified_sweep
 echo '1024 552 1 1.0 50000 183105' | build/verified_sweep --loss-only
-python3 -B scripts/plot_verified.py --sweep-only --output build/plots
+python3 -B -W error::UserWarning scripts/plot_verified.py --output build/plots
 ```
 
 The [companion harness](bench/bench_bobcat.cpp) can generate a local smoke bundle. Choose an idle logical CPU and keep its sibling idle. Replace the example CPU number and processor label with your own.
@@ -99,6 +109,6 @@ python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
   --host-label "AMD Ryzen Threadripper 9980X, AVX-512+GFNI"
 ```
 
-That plotter reads the matched companion data. The [bit FEC verification notes](CODE_MANIFEST.md#verification) cover clean frames and noisy-channel replay on the three timing targets.
+The plotting commands read the bundled CSVs in `results`. To inspect a local companion run, pass its output directory to `--input-dir`.
 
 [Bit API](docs/USAGE.md) · [Companion API](docs/SOFT_DECISION.md) · [SIMD design](simd_details.md) · [Decision math](docs/math/01-verification-and-vtc.md)
