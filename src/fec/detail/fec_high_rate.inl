@@ -484,6 +484,78 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
     return f.gate.offer(f.word);
 }
 
+// Equal-confidence hard observations can hide both errors outside the
+// reliability window. Match complementary check columns in one word.
+// The temporary table takes at most 22 KiB and expires before search.
+static __attribute__((noinline)) bool pair_columns(Receiver &f, Arena mem) {
+    auto *h = mem.take<Word>(f.n);
+    auto *next = mem.take<Id>(f.n);
+    auto *head = mem.take<Id>(1024);
+    if (!h || !next || !head)
+        return false;
+    BCH(f.n, f.k).data(f.k, [&](int i, Bits b) { h[i] = b.lo; });
+    for (int i = 0; i < f.p; ++i)
+        h[f.k + i] = bit(i);
+    Word s = 0;
+    for (int i = 0; i < f.n; ++i)
+        if (get(f.word, i))
+            s ^= h[i];
+    auto bucket = [](Word x) { return mix(uint32_t(x ^ (x >> 32))) & 1023; };
+    memset(head, 0, 1024 * sizeof(Id));
+    for (int i = 0; i < f.n; ++i) {
+        const Word other = s ^ h[i];
+        for (int j = head[bucket(other)]; j; j = next[j - 1]) {
+            if (h[j - 1] == other) {
+                flip(f.word, i);
+                flip(f.word, j - 1);
+                return true;
+            }
+        }
+        auto &first = head[bucket(h[i])];
+        next[i] = first;
+        first = Id(i + 1);
+    }
+    return false;
+}
+
+// On a flat channel with exactly two weaker symbols, those two are
+// the least expensive pair. Check all parity equations before offering.
+static __attribute__((noinline)) bool short_pair(Receiver &f, Arena mem) {
+    const int level = std::max({std::abs(f.y[0]), std::abs(f.y[1]), std::abs(f.y[2])});
+    if (!level)
+        return false;
+    int weak[2], count = 0;
+    for (int i = 0; i < f.n; ++i) {
+        int a = std::abs(f.y[i]);
+        if (a == level)
+            continue;
+        if (a > level || count == 2)
+            return false;
+        weak[count++] = i;
+    }
+    f.hard();
+    if (!count && f.p <= 64 && algebraic(f.n, f.k)) {
+        if (!pair_columns(f, mem))
+            return false;
+    } else if (count == 2 && !algebraic(f.n, f.k)) {
+        flip(f.word, weak[0]);
+        flip(f.word, weak[1]);
+        Word s[64];
+        graph_syndrome(f.n, f.k, f.word, s);
+        for (int i = 0; i < words(f.p); ++i)
+            if (s[i]) {
+                f.hard();
+                return false;
+            }
+    } else
+        return false;
+    f.trim();
+    if (f.gate.offer(f.word))
+        return true;
+    f.hard();
+    return false;
+}
+
 // Shift the check sums and leave posterior storage in place. Each arc visits contiguous
 // symbols once. The two halves of the check buffer meet at the wrap.
 struct Arc {
@@ -5682,6 +5754,8 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
         f.hard();
     }
     if (direct(f, greedy) || greedy)
+        return;
+    if (n <= 2048 && f.p >= 32 && !f.used && !gate.opts.known_mask && short_pair(f, mem))
         return;
     if (algebraic(n, k)) {
         if (!f.single && !f.used && f.slots < 64) {
