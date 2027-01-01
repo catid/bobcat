@@ -180,12 +180,12 @@ static inline __attribute__((always_inline)) V16 load_i16_cyclic(const i16 *p, i
     return v16_load(tmp);
 }
 
-static inline __attribute__((always_inline)) void add_i16_cyclic(i16 *p, int pos, int len, V16 delta) {
+static inline __attribute__((always_inline)) void add_i16_cyclic(i16 *p, int pos, int len, V16 delta, i16 *tmp) {
     if (pos + VL16 <= len) {
         v16_store(p + pos, v16_add(v16_load(p + pos), delta));
         return;
     }
-    alignas(64) i16 tmp[VL16];
+    // Once the row is staged, the channel buffer is free for the wraparound.
     int r = len - pos;
     for (int i = 0; i < VL16; ++i)
         tmp[i] = p[i < r ? pos + i : i - r];
@@ -796,7 +796,7 @@ struct Nibbles {
                             V16 diff  = v16_sub(new_v, prev);
                             int c = g.edge_col[e], s = g.edge_side[e];
                             int pos = l + g.edge_sh[e]; if (pos >= span) pos -= span;
-                            add_i16_cyclic(hubs + hub_slot[c - hub_col0][s] * span, pos, span, diff);
+                            add_i16_cyclic(hubs + hub_slot[c - hub_col0][s] * span, pos, span, diff, ch_buf);
                         }
                     }
                 }
@@ -1168,7 +1168,7 @@ struct CheckPackets {
                             V16 ov = v16_neg_if(v16_blend(v16_eq(oidx, v16_set1(i16(j))), om2v, om1v), u32_to_m16(prev_s[j]));
                             int c = g.edge_col[s0 + j];
                             int pos = l + g.edge_rot[s0 + j]; if (pos >= g.z) pos -= g.z;
-                            add_i16_cyclic(hubs16 + (c - hub_col0) * g.z, pos, g.z, v16_sub(nv, ov));
+                            add_i16_cyclic(hubs16 + (c - hub_col0) * g.z, pos, g.z, v16_sub(nv, ov), ch_buf);
                         }
                     }
                     v16_store_u8_trunc(hdr + (r * 2) * dspan + blk_off + l, b0);
@@ -1192,13 +1192,12 @@ struct CheckPackets {
                         if (use_hub_i8 && g.edge_col[s0 + j] >= hub_col0) {
                             V16 ov = v16_neg_if(v16_blend(v16_eq(prev_idx, v16_set1(i16(j))), ohigh, obase), u32_to_m16(prev_s[j]));
                             V16 diff_u = v16_srai(v16_sub(nv, ov), 3);
-                            alignas(64) i16 dbuf[VL16];
-                            v16_store(dbuf, diff_u);
+                            v16_store(ch_buf, diff_u);
                             int e = s0 + j, c = g.edge_col[e], rot = g.edge_rot[e];
                             i8 *hp = hubs8 + (c - hub_col0) * g.z;
                             for (int qx = 0; qx < VL16; ++qx) {
                                 int pos = l + qx + rot; if (pos >= g.z) pos -= g.z;
-                                hp[pos] = i8(hp[pos] + dbuf[qx]);
+                                hp[pos] = i8(hp[pos] + ch_buf[qx]);
                             }
                         }
                         if (j) {
