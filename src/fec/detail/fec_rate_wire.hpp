@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace ldpc::rates {
 #if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
-constexpr bool long_frames = true;
+[[maybe_unused]] constexpr bool long_frames = true;
 #else
-constexpr bool long_frames = false;
+[[maybe_unused]] constexpr bool long_frames = false;
 #endif
-constexpr int max_columns = 144, max_edges = 448, max_degree = 32, max_lift = 1536;
+constexpr int max_columns = 144, max_edges = 448, max_degree [[maybe_unused]] = 32, max_lift = 1536;
 constexpr int max_bits = 81920, max_checks = 67584;
 constexpr int local_bytes = 8512;
 using namespace ::bobcat::fec_detail::graphs::variable;
