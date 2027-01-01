@@ -1,6 +1,6 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
 // catid/bobcat (BOBCAT_1.0 arbitrary-(n, k) Bit-FEC and Layer-2 channel helpers,
-// all 18 C99 exports). For classical standards codecs (RS1B, Golay/M17, WAVA,
+// all 23 C99 exports). For classical standards codecs (RS1B, Golay/M17, WAVA,
 // MLSE, OSD, HF LDPC, VARA HF, BLE, RFID, TPC, QR Model 2), import subpackage
 // github.com/catid/bobcat/bindings/go/bobcat/softdecision.
 package bobcat
@@ -225,7 +225,7 @@ func ParamsValid(nBits, kBits uint32) bool {
 	return bool(C.bobcat_params_valid(C.uint32_t(nBits), C.uint32_t(kBits)))
 }
 
-// ScratchBytes queries the required 64-byte-aligned scratch size in bytes (8,192, 32,768 or 524,288).
+// ScratchBytes returns the required byte count for the selected parameters.
 func ScratchBytes(nBits, kBits uint32, effort Effort, flags uint32) (int, error) {
 	req := C.bobcat_scratch_bytes(
 		C.uint32_t(nBits),
@@ -443,6 +443,49 @@ func diagFromC(raw C.bobcat_diag_t) FecDiag {
 	}
 }
 
+// WireFingerprint identifies the selected code for this geometry, or zero if unavailable.
+func WireFingerprint(nBits, kBits uint32) uint64 {
+	return uint64(C.bobcat_wire_fingerprint(C.uint32_t(nBits), C.uint32_t(kBits)))
+}
+
+// Plan holds immutable, aligned Bit-FEC state. Use independent scratch per call.
+type Plan struct {
+	n, k    uint32
+	storage []byte
+}
+
+func NewPlan(n, k uint32) (*Plan, error) {
+	size := C.bobcat_plan_bytes(C.uint32_t(n), C.uint32_t(k))
+	if size == 0 {
+		return nil, ErrInvalidArg
+	}
+	buf := make([]byte, int(size)+WorkspaceAlignment()-1)
+	off := -uintptr(unsafe.Pointer(&buf[0])) & uintptr(WorkspaceAlignment()-1)
+	p := &Plan{n, k, buf[off:]}
+	if err := checkStatus(C.bobcat_fec_plan_init(C.uint32_t(n), C.uint32_t(k), unsafe.Pointer(&p.storage[0]), size)); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Plan) Encode(msg, codeword []byte) error {
+	if p == nil || len(p.storage) == 0 {
+		return ErrBadState
+	}
+	if len(msg) < PackedBytes(p.k) || len(codeword) < PackedBytes(p.n) {
+		return ErrBufferTooSmall
+	}
+	return checkStatus(C.bobcat_encode_with_plan(unsafe.Pointer(&p.storage[0]),
+		(*C.uint8_t)(unsafe.Pointer(&msg[0])), (*C.uint8_t)(unsafe.Pointer(&codeword[0]))))
+}
+
+func (p *Plan) DecodeSoft(llr []int8, opts *DecodeOpts, scratch *Scratch, out []byte) (FecDiag, error) {
+	if p == nil || len(p.storage) == 0 {
+		return FecDiag{}, ErrBadState
+	}
+	return decodeSoft(unsafe.Pointer(&p.storage[0]), p.n, p.k, llr, opts, scratch, out)
+}
+
 // Encode encodes kBits LSB-first message bits into nBits LSB-first codeword bits (zero heap allocations).
 func Encode(nBits, kBits uint32, msg, codeword []byte) error {
 	if !ParamsValid(nBits, kBits) {
@@ -519,6 +562,10 @@ func resolveOpts(nBits, kBits uint32, opts *DecodeOpts) (
 // DecodeSoft decodes nBits signed Q4 (int8) LLRs into kBits LSB-first message bits.
 // On any error or rejection, msgOut is never modified.
 func DecodeSoft(nBits, kBits uint32, llrQ4 []int8, opts *DecodeOpts, scratch *Scratch, msgOut []byte) (FecDiag, error) {
+	return decodeSoft(nil, nBits, kBits, llrQ4, opts, scratch, msgOut)
+}
+
+func decodeSoft(plan unsafe.Pointer, nBits, kBits uint32, llrQ4 []int8, opts *DecodeOpts, scratch *Scratch, msgOut []byte) (FecDiag, error) {
 	if scratch == nil || scratch.state == nil {
 		return FecDiag{}, ErrBadState
 	}
@@ -549,6 +596,7 @@ func DecodeSoft(nBits, kBits uint32, llrQ4 []int8, opts *DecodeOpts, scratch *Sc
 	llrBuf := int8SliceForCgo(llrQ4)
 	outBuf := byteSliceForCgo(msgOut)
 	res := C.bobcat_go_fec_decode_soft(
+		plan,
 		C.uint32_t(nBits),
 		C.uint32_t(kBits),
 		(*C.int8_t)(unsafe.Pointer(&llrBuf[0])),

@@ -416,6 +416,9 @@ export class BobcatBuffer {
   get u32() { this._sync(); return this._u32; }
 
   free() {
+    if (this._bobcat?._activeVerifyFn && this._bobcat._busy) {
+      throw new Error("cannot free a buffer during verification");
+    }
     if (this._rawPtr !== 0) {
       if (this._bobcat && !this._bobcat._disposed) {
         this._bobcat.exports.free(this._rawPtr);
@@ -1923,6 +1926,46 @@ export class BobcatFecWasm {
     return packedBytes(bits);
   }
 
+  wireFingerprint(nBits, kBits) {
+    this._ensureAlive();
+    return BigInt.asUintN(64, this.exports.bobcat_wire_fingerprint(
+      assertSafeU32(nBits, "nBits"), assertSafeU32(kBits, "kBits")));
+  }
+
+  createFecPlan(n, k) {
+    if (!this.paramsValid(n, k)) throw new RangeError("invalid plan dimensions");
+    const bytes = this.exports.bobcat_plan_bytes(n, k) >>> 0;
+    if (!bytes) throw new RangeError("plan unavailable");
+    const plan = this.allocAligned(bytes);
+    try {
+      this._check(this.exports.bobcat_fec_plan_init(n, k, plan.ptr, bytes), "bobcat_fec_plan_init");
+    } catch (err) {
+      plan.free();
+      throw err;
+    }
+    return {
+      encode: (msg, out) => {
+        this._enterOp();
+        try {
+          plan._ensureAlive();
+          this._requireBuf(msg, packedBytes(k), "message");
+          this._requireBuf(out, packedBytes(n), "codeword");
+          this._check(this.exports.bobcat_encode_with_plan(plan.ptr, msg.ptr, out.ptr), "bobcat_encode_with_plan");
+        } finally {
+          this._leaveOp();
+        }
+      },
+      decodeSoft: (llr, scratch, out, opts = {}) => {
+        plan._ensureAlive();
+        return this.#decodeSoft(plan.ptr, n, k, llr, scratch, out, opts);
+      },
+      free: () => {
+        if (this._busy) throw new Error("cannot free plan during decode");
+        plan.free();
+      },
+    };
+  }
+
   paramsValid(nBits, kBits) {
     this._ensureAlive();
     const n = assertSafeU32(nBits, "nBits");
@@ -2085,6 +2128,10 @@ export class BobcatFecWasm {
   }
 
   decodeSoft(nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts = {}) {
+    return this.#decodeSoft(0, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts);
+  }
+
+  #decodeSoft(plan, nBits, kBits, llrBuf, scratchBuf, msgOutBuf, opts) {
     this._enterOp();
     try {
       const n = assertSafeU32(nBits, "nBits");
@@ -2093,7 +2140,9 @@ export class BobcatFecWasm {
       this._requireBuf(scratchBuf, 0, "decodeSoft scratchBuf");
       this._requireBuf(msgOutBuf, packedBytes(k), "decodeSoft msgOutBuf");
       const optsPtr = this._prepareDecodeOpts(n, k, opts);
-      const st = this.exports.bobcat_decode_soft(
+      const st = plan ? this.exports.bobcat_decode_soft_with_plan(
+        plan, llrBuf.ptr, optsPtr, scratchBuf.ptr, scratchBuf.byteLength, msgOutBuf.ptr, this._diagPtr
+      ) : this.exports.bobcat_decode_soft(
         n,
         k,
         llrBuf.ptr,

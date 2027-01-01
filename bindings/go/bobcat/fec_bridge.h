@@ -41,6 +41,7 @@ bobcat_status_t bobcat_go_fec_sip40_open(
     uint8_t *payload_out);
 
 bobcat_go_fec_res_t bobcat_go_fec_decode_soft(
+    const void *plan,
     uint32_t n_bits,
     uint32_t k_bits,
     const int8_t *llr_q4,

@@ -139,6 +139,7 @@ build_one() {
 
     cmake -S "${REPO_ROOT}" -B "${bdir}" \
         -DCMAKE_TOOLCHAIN_FILE="${REPO_ROOT}/cmake/wasm32.toolchain.cmake" \
+        -DCMAKE_C_COMPILER="${CLANG_BIN}" -DCMAKE_CXX_COMPILER="${CLANGXX_BIN}" \
         -DWASI_SYSROOT="${WASI_SYSROOT}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DBOBCAT_WASM_SIMD128="${simd_opt}" \

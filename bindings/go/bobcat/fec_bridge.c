@@ -109,6 +109,7 @@ bobcat_status_t bobcat_go_fec_sip40_open(
 }
 
 bobcat_go_fec_res_t bobcat_go_fec_decode_soft(
+    const void *plan,
     uint32_t n_bits,
     uint32_t k_bits,
     const int8_t *llr_q4,
@@ -155,8 +156,9 @@ bobcat_go_fec_res_t bobcat_go_fec_decode_soft(
         opts.known_bits = known_bits;
     }
 
-    res.status = bobcat_decode_soft(
-        n_bits, k_bits, llr_q4, &opts, scratch, scratch_bytes, msg_out, &res.diag);
+    res.status = plan
+        ? bobcat_decode_soft_with_plan(plan, llr_q4, &opts, scratch, scratch_bytes, msg_out, &res.diag)
+        : bobcat_decode_soft(n_bits, k_bits, llr_q4, &opts, scratch, scratch_bytes, msg_out, &res.diag);
     return res;
 }
 

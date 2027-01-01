@@ -58,8 +58,8 @@ func TestMetadataExportsAndBounds(t *testing.T) {
 			exports = append(exports, line)
 		}
 	}
-	if len(exports) != 18 {
-		t.Fatalf("expected 18 BOBCAT_1.0 exports, got %d", len(exports))
+	if len(exports) != 23 {
+		t.Fatalf("expected 23 BOBCAT_1.0 exports, got %d", len(exports))
 	}
 
 	if bobcat.ParamsValid(0, 0) || bobcat.ParamsValid(128, 0) || bobcat.ParamsValid(128, 129) || bobcat.ParamsValid(bobcat.MaxNBits+1, 64) {
@@ -289,5 +289,35 @@ func TestLayer2BoxplusTruthDigestAndZeroAllocHotPath(t *testing.T) {
 	}
 	if !bytes.Equal(payOut, payload) {
 		t.Fatalf("payload mismatch")
+	}
+}
+
+func TestReusablePlan(t *testing.T) {
+	if bobcat.WireFingerprint(512, 256) == 0 {
+		t.Fatal("missing wire fingerprint")
+	}
+	p, err := bobcat.NewPlan(512, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := bobcat.NewScratchL2()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	opts := bobcat.NewDecodeOpts()
+	opts.Flags = bobcat.FlagAllowUnverified
+	cw, out := make([]byte, 64), make([]byte, 32)
+	for _, b := range []byte{42, 87} {
+		msg := bytes.Repeat([]byte{b}, 32)
+		if err := p.Encode(msg, cw); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.DecodeSoft(cwToLLR(cw, 512, 48), &opts, s, out); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(msg, out) {
+			t.Fatal("plan round trip failed")
+		}
 	}
 }

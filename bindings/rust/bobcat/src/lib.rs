@@ -1,10 +1,9 @@
 //! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_1.0` + companion
 //! `BOBCAT_SOFT_DECISION_1.0`).
 //!
-//! - **Primary `BOBCAT_1.0` Arbitrary-`(n, k)` Bit-FEC (`18` C99 exports, always available):**
+//! - **Primary `BOBCAT_1.0` Arbitrary-`(n, k)` Bit-FEC (`23` C99 exports, always available):**
 //!   Stateless, zero-allocation LSB-first bit-level encoder and Q4 (`i8`) soft/hard decoder
-//!   covering `1 <= k <= n <= 65,536` bits (`1..=1,024` single-block + `> 1,024` interleaved
-//!   sub-blocks) inside 64-byte-aligned [`FecScratch`] (`32 KiB` L1 or `512 KiB` L2), plus
+//!   covering `1 <= k <= n <= 65,536` bits with 64-byte-aligned [`FecScratch`], plus
 //!   opt-in Layer-2 channel and `Sip40` authenticated framing helpers.
 //! - **Companion `BOBCAT_SOFT_DECISION_1.0` Classical Standards (`67` C99 exports, enabled by
 //!   default `soft-decision` feature):** RS1B, Golay/Short, Viterbi/WAVA, MLSE, OSD, HF LDPC,
@@ -328,7 +327,7 @@ impl Effort {
     }
 }
 
-/// Queries the required 64-byte-aligned scratch size in bytes (`32,768` or `524,288`).
+/// Returns the required scratch byte count for the selected parameters.
 pub fn scratch_bytes(n_bits: u32, k_bits: u32, effort: Effort, flags: u32) -> Result<usize> {
     let req = unsafe {
         sys::bobcat_scratch_bytes(n_bits, k_bits, effort as sys::bobcat_effort_t, flags)
@@ -441,7 +440,7 @@ impl FecDiag {
         self.raw.verify_calls
     }
 
-    /// Number of sub-blocks (`1` for `n <= 1,024`, `2..=64` for `n > 1,024`).
+    /// Number of sub-blocks (one for the 1.0 codec).
     #[inline]
     pub const fn subblocks(&self) -> u32 {
         self.raw.subblocks
@@ -717,6 +716,45 @@ pub fn encode(n_bits: u32, k_bits: u32, msg: &[u8], codeword_out: &mut [u8]) -> 
     })
 }
 
+/// Wire identifier for this build and geometry. Zero means unavailable.
+pub fn wire_fingerprint(n_bits: u32, k_bits: u32) -> u64 {
+    unsafe { sys::bobcat_wire_fingerprint(n_bits, k_bits) }
+}
+
+/// Immutable Bit-FEC plan. Reuse with independent scratch buffers.
+#[derive(Debug)]
+pub struct FecPlan {
+    n: u32,
+    k: u32,
+    buf: AlignedBuf,
+}
+
+impl FecPlan {
+    pub fn new(n: u32, k: u32) -> Result<Self> {
+        let len = unsafe { sys::bobcat_plan_bytes(n, k) };
+        if len == 0 {
+            return Err(Error { code: sys::BOBCAT_ERR_INVALID_ARG });
+        }
+        let mut buf = AlignedBuf::new(len, workspace_alignment())?;
+        check(unsafe { sys::bobcat_fec_plan_init(n, k, buf.as_mut_ptr(), len) })?;
+        Ok(Self { n, k, buf })
+    }
+
+    pub fn encode(&self, msg: &[u8], out: &mut [u8]) -> Result<()> {
+        if msg.len() < packed_bytes(self.k) || out.len() < packed_bytes(self.n) {
+            return Err(Error { code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL });
+        }
+        check(unsafe {
+            sys::bobcat_encode_with_plan(self.buf.ptr.as_ptr().cast(), msg.as_ptr(), out.as_mut_ptr())
+        })
+    }
+
+    pub fn decode_soft(&self, llr: &[i8], opts: &DecodeOpts<'_>, scratch: &mut FecScratch,
+                       out: &mut [u8]) -> Result<FecDiag> {
+        decode_impl(self.n, self.k, llr, opts, scratch, out, Some(self))
+    }
+}
+
 /// Decodes `n_bits` signed Q4 (`i8`) LLRs into `k_bits` LSB-first message bits (`0` heap allocations).
 ///
 /// Uses [`DecodeOpts::sip40`] if configured; otherwise requires [`DecodeOpts::allow_unverified`]
@@ -728,6 +766,18 @@ pub fn decode_soft(
     opts: &DecodeOpts<'_>,
     scratch: &mut FecScratch,
     msg_out: &mut [u8],
+) -> Result<FecDiag> {
+    decode_impl(n_bits, k_bits, llr_q4, opts, scratch, msg_out, None)
+}
+
+fn decode_impl(
+    n_bits: u32,
+    k_bits: u32,
+    llr_q4: &[i8],
+    opts: &DecodeOpts<'_>,
+    scratch: &mut FecScratch,
+    msg_out: &mut [u8],
+    plan: Option<&FecPlan>,
 ) -> Result<FecDiag> {
     if !params_valid(n_bits, k_bits) {
         return Err(Error {
@@ -776,16 +826,16 @@ pub fn decode_soft(
     };
     let mut diag = FecDiag::default();
     let st = unsafe {
-        sys::bobcat_decode_soft(
-            n_bits,
-            k_bits,
-            llr_q4.as_ptr(),
-            &raw_opts,
-            scratch.as_mut_ptr(),
-            scratch.len(),
-            msg_out.as_mut_ptr(),
-            &mut diag.raw,
-        )
+        match plan {
+            Some(p) => sys::bobcat_decode_soft_with_plan(
+                p.buf.ptr.as_ptr().cast(), llr_q4.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+                scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
+            ),
+            None => sys::bobcat_decode_soft(
+                n_bits, k_bits, llr_q4.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+                scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
+            ),
+        }
     };
     check(st)?;
     Ok(diag)

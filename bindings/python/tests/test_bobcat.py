@@ -114,7 +114,7 @@ def test_abi_and_60_symbol_header_parity() -> None:
     assert len(bobcat.isa_name(det)) > 0
     assert bobcat.status_string(bobcat.Status.OK) == "BOBCAT_OK"
     assert bobcat.status_string(bobcat.Status.ERR_BUDGET_EXHAUSTED) == "BOBCAT_ERR_BUDGET_EXHAUSTED"
-    assert len(_ffi.FEC_SYMBOL_SPECS) == 18
+    assert len(_ffi.FEC_SYMBOL_SPECS) == 23
     assert len(_ffi.SD_SYMBOL_SPECS) == 67
     assert len(_ffi.SYMBOL_SPECS) == 67
 
@@ -4352,8 +4352,8 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
             for line in (repo_root / "abi/soft_decision_exports.txt").read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
-        self.assertEqual(len(fec_exports), 18)
-        self.assertEqual(len(bobcat._ffi.FEC_SYMBOL_SPECS), 18)
+        self.assertEqual(len(fec_exports), 23)
+        self.assertEqual(len(bobcat._ffi.FEC_SYMBOL_SPECS), 23)
         self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.FEC_SYMBOL_SPECS), sorted(fec_exports))
         self.assertEqual(len(sd_exports), 67)
         self.assertEqual(len(bobcat._ffi.SD_SYMBOL_SPECS), 67)
@@ -4539,13 +4539,13 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
 
 
 def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
-    """Primary BOBCAT_1.0 18-symbol Bit-FEC, Layer-2 helpers, Python verify_cb, Sip40Verifier, and 0-alloc fastpaths."""
+    """Primary BOBCAT_1.0 23-symbol Bit-FEC, Layer-2 helpers, Python verify_cb, Sip40Verifier, and 0-alloc fastpaths."""
     mac_key = bytes(range(0x11, 0x21))
     whiten_key = bytes(range(0xA1, 0xB1))
     ver = bobcat.Sip40Verifier(77, mac_key, whiten_key)
     assert ver.frame_id == 77
 
-    # 1. All four regimes (1..65,536 bits), efforts, LOW_RAM_32K, soft + hard round-trips
+    # 1. Bit-FEC shapes (1..65,536 bits), efforts, LOW_RAM_32K, soft + hard round-trips
     for n_bits, k_bits, flags, flips in (
         (64, 64, 0, ()),
         (64, 1, 0, (3, 19, 44)),
@@ -4703,3 +4703,10 @@ def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
                 tracemalloc.stop()
             assert cur_b == 0 and peak_b == 0
         assert bytes(open256) == pay256
+
+
+def test_reusable_plan() -> None:
+    import bobcat
+    plan = bobcat.FecPlan(512, 256)
+    assert plan.fingerprint == bobcat.wire_fingerprint(512, 256)
+    assert plan.encode(bytes(32)) == bobcat.encode(512, 256, bytes(32))

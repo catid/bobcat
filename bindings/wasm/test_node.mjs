@@ -4,7 +4,7 @@
  *
  * Verifies:
  *   1. Primary `bobcat_{simd128,scalar}.wasm`: 0 WASM imports, exact 23/23 `BOBCAT_1.0` C99 ABI
- *      exports (`abi/exports.txt`), all 5 arbitrary-(n, k) Bit-FEC regimes (1..65,536 bits),
+ *      exports (`abi/exports.txt`), arbitrary-(n, k) Bit-FEC (1..65,536 bits),
  *      all 4 efforts, `LOW_RAM_32K`, `knownMask`, multi-candidate `sip40` & JS `verifyFn`
  *      Chase/list escalation, fail-closed non-mutation, and Layer-2 `boxplus` (65,536-pair
  *      FNV-1a = 0x836152349828b74b), `combineXor`, `glareFilter`, and `sip40Seal/Open`.
@@ -112,6 +112,28 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
   const fecSimd = await loadBobcatWasm(fecSimdMod);
   const fecScalar = await loadBobcatWasm(fecScalarMod);
 
+  for (const api of [fecSimd, fecScalar]) {
+    assert.notEqual(api.wireFingerprint(512, 256), 0n);
+    const plan = api.createFecPlan(512, 256);
+    const msg = api.allocAligned(32), cw = api.allocAligned(64);
+    const llr = api.allocAligned(512), ws = api.allocScratch(512, 256), out = api.allocAligned(32);
+    msg.u8.fill(42);
+    plan.encode(msg, cw);
+    for (let i = 0; i < 512; i++) llr.i8[i] = (cw.u8[i >>> 3] & (1 << (i & 7))) ? -48 : 48;
+    let blocked = false;
+    plan.decodeSoft(llr, ws, out, { verifyFn: () => {
+      assert.throws(() => plan.encode(msg, cw), /reentrant/);
+      assert.throws(() => ws.free(), /during verification/);
+      blocked = true;
+      return true;
+    } });
+    assert.ok(blocked);
+    assert.deepEqual(out.u8, msg.u8);
+    plan.free();
+    assert.throws(() => plan.encode(msg, cw));
+    for (const buf of [msg, cw, llr, ws, out]) buf.free();
+  }
+
   assert.equal(fecSimd.abiVersion, BOBCAT_ABI_VERSION);
   assert.equal(fecScalar.abiVersion, BOBCAT_ABI_VERSION);
   assert.equal(fecSimd.version, "1.0.0");
@@ -216,7 +238,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
     sXor.free(); cXor.free(); sComb.free(); cComb.free();
   }
 
-  // All 5 Bit-FEC regimes (1..65,536 bits), efforts, LOW_RAM_32K, sip40 & JS verifyFn Chase escalation
+  // Bit-FEC shapes (1..65,536 bits), efforts, LOW_RAM_32K, sip40 & JS verifyFn Chase escalation
   const macKey = new Uint8Array(16);
   const whitenKey = new Uint8Array(16);
   for (let i = 0; i < 16; i++) {

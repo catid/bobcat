@@ -682,6 +682,12 @@ export class BobcatFecWasm {
   statusString(code: number): string;
   isaName(isa: number): string;
   packedBytes(bits: number): number;
+  wireFingerprint(nBits: number, kBits: number): bigint;
+  createFecPlan(nBits: number, kBits: number): {
+    encode(msg: BobcatBuffer, out: BobcatBuffer): void;
+    decodeSoft(llr: BobcatBuffer, scratch: BobcatBuffer, out: BobcatBuffer, opts?: BobcatDecodeOpts): BobcatFecDiag;
+    free(): void;
+  };
   paramsValid(nBits: number, kBits: number): boolean;
   scratchBytes(nBits: number, kBits: number, effort?: number, flags?: number): number;
   allocAligned(byteLength: number): BobcatBuffer;

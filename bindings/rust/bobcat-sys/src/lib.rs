@@ -1,4 +1,4 @@
-//! Low-level C99 FFI bindings to all 18 `BOBCAT_1.0` Bit-FEC exports in `include/bobcat/bobcat.h`
+//! Low-level C99 FFI bindings to all 23 `BOBCAT_1.0` Bit-FEC exports in `include/bobcat/bobcat.h`
 //! and (with the default `soft-decision` feature) all 67 `BOBCAT_SOFT_DECISION_1.0` exports in
 //! `include/bobcat/soft_decision.h`.
 #![allow(non_camel_case_types)]
@@ -805,7 +805,7 @@ pub unsafe extern "C" fn bobcat_plan_storage_bytes(
 }
 
 // --------------------------------------------------------------------------
-// Primary BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC & Layer-2 C99 Exports (18)
+// Primary BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC & Layer-2 C99 Exports (23)
 // --------------------------------------------------------------------------
 extern "C" {
     #[link_name = "bobcat_abi_version"]
@@ -822,6 +822,18 @@ extern "C" {
     fn bobcat_workspace_alignment_raw() -> usize;
 
     pub fn bobcat_params_valid(n_bits: u32, k_bits: u32) -> bool;
+    pub fn bobcat_wire_fingerprint(n_bits: u32, k_bits: u32) -> u64;
+    pub fn bobcat_plan_bytes(n_bits: u32, k_bits: u32) -> usize;
+    pub fn bobcat_fec_plan_init(
+        n_bits: u32, k_bits: u32, plan_buf: *mut c_void, plan_bytes: usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_encode_with_plan(
+        plan_buf: *const c_void, msg_bytes: *const u8, codeword_bytes: *mut u8,
+    ) -> bobcat_status_t;
+    pub fn bobcat_decode_soft_with_plan(
+        plan_buf: *const c_void, llr_q4: *const i8, opts: *const bobcat_decode_opts_t,
+        scratch: *mut c_void, scratch_bytes: usize, msg_out: *mut u8, diag_out: *mut bobcat_diag_t,
+    ) -> bobcat_status_t;
     pub fn bobcat_scratch_bytes(
         n_bits: u32,
         k_bits: u32,

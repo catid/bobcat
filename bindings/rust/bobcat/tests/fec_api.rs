@@ -65,7 +65,7 @@ fn all_regimes_roundtrip_and_sip40_full_frame_max() {
     let mac_key = [0x31u8; 16];
     let wht_key = [0xA7u8; 16];
 
-    // Regimes 1..5 shapes including non-byte-aligned bit lengths and 65,536 max cap
+    // Bit-FEC shapes including non-byte-aligned bit lengths and 65,536 max cap
     let shapes: &[(u32, u32)] = &[
         (1, 1),
         (17, 17),
@@ -321,4 +321,19 @@ fn layer2_boxplus_truth_digest_combine_xor_and_glare_filter() {
     .unwrap();
     assert_eq!(diag.isa_used(), Isa::Scalar);
     assert_eq!(dec, msg);
+}
+
+#[test]
+fn reusable_bit_plan() {
+    let plan = purrfec_bobcat::FecPlan::new(512, 256).unwrap();
+    assert_ne!(purrfec_bobcat::wire_fingerprint(512, 256), 0);
+    let mut scratch = FecScratch::l2_512k().unwrap();
+    let mut cw = [0; 64];
+    let mut out = [0; 32];
+    for byte in [0x2au8, 0x57] {
+        plan.encode(&[byte; 32], &mut cw).unwrap();
+        let llr = lsb_cw_to_llr(&cw, 512, 48);
+        plan.decode_soft(&llr, &DecodeOpts::new().allow_unverified(), &mut scratch, &mut out).unwrap();
+        assert_eq!(out, [byte; 32]);
+    }
 }

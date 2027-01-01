@@ -34,6 +34,8 @@ from ._ffi import (
 )
 from .fec import (
     FecDiag,
+    FecPlan,
+    wire_fingerprint,
     Sip40Verifier,
     boxplus_q4_array,
     boxplus_q4_array_into,
@@ -83,6 +85,8 @@ __all__ = [
     "DecodeFlag",
     "DiagFlag",
     "FecDiag",
+    "FecPlan",
+    "wire_fingerprint",
     "Sip40Verifier",
     "packed_bytes",
     "params_valid",

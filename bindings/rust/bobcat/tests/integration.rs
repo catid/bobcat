@@ -1916,7 +1916,7 @@ fn c_header_enum_and_67_export_parity() {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    assert_eq!(fec_exports.len(), 18, "BOBCAT_1.0 must export exact 18 C99 symbols");
+    assert_eq!(fec_exports.len(), 23, "BOBCAT_1.0 must export exact 23 C99 symbols");
     assert!(fec_exports.contains(&"bobcat_glare_filter_quads224_q4"));
     assert!(fec_exports.contains(&"bobcat_decode_soft"));
     assert!(fec_exports.contains(&"bobcat_sip40_open"));

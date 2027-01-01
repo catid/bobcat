@@ -473,7 +473,21 @@ fn parse_simd_cmake(
                     } else {
                         format!("{def_name}=1")
                     };
-                    let flags = expand_cmake_tokens(&tokens[3..], vars);
+                    let flags = expand_cmake_tokens(&tokens[3..], vars)
+                        .into_iter()
+                        .filter_map(|flag| {
+                            // Evaluate the per-compiler switches used in src/fec/simd.cmake.
+                            if let Some(expr) = flag.strip_prefix("$<$<CXX_COMPILER_ID:") {
+                                let (id, arg) = expr.strip_suffix('>')?.split_once(">:")?;
+                                return match id {
+                                    "GNU" if !is_clang => Some(arg.to_owned()),
+                                    "Clang" if is_clang => Some(arg.to_owned()),
+                                    _ => None,
+                                };
+                            }
+                            Some(flag)
+                        })
+                        .collect();
                     out.push(SimdTu {
                         rel_path,
                         src_override: None,

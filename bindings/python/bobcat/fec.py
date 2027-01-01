@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Primary Bobcat 1.0 (`BOBCAT_1.0`, 18 C99 exports) arbitrary-(n, k) Bit-FEC & Layer-2 API."""
+"""Primary Bobcat 1.0 (`BOBCAT_1.0`, 23 C99 exports) arbitrary-(n, k) Bit-FEC & Layer-2 API."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ from ._ffi import (
     Status,
     fec_lib,
 )
+
+from bobcat_ctypes import FecPlan, wire_fingerprint
 
 FecDiag = _ext.FecDiag
 Sip40Verifier = _ext.Sip40Verifier
@@ -605,6 +607,8 @@ __all__ = [
     "DecodeFlag",
     "DiagFlag",
     "FecDiag",
+    "FecPlan",
+    "wire_fingerprint",
     "Sip40Verifier",
     "packed_bytes",
     "params_valid",

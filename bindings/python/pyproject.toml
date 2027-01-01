@@ -49,6 +49,9 @@ Homepage = "https://purrfec.com"
 Repository = "https://github.com/catid/bobcat"
 Issues = "https://github.com/catid/bobcat/issues"
 
+[tool.setuptools]
+py-modules = ["bobcat_ctypes"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["bobcat*"]

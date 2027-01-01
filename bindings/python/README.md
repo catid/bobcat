@@ -1,6 +1,8 @@
 # Bobcat 1.0.0 for Python
 
-Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_1.0`, 18 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports).
+For a standard library build, set `BOBCAT_LIB_PATH` to the installed shared library and add `bindings/python` to `PYTHONPATH`. Use `from bobcat_ctypes import FecPlan` for reusable Bit-FEC plans. `decode_unverified` returns a candidate that the application must verify.
+
+Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_1.0`, 23 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports).
 
 ```sh
 python3 -m pip install purrfec-bobcat

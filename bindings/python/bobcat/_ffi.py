@@ -835,7 +835,7 @@ _p_u8 = ctypes.POINTER(ctypes.c_uint8)
 _p_i8 = ctypes.POINTER(ctypes.c_int8)
 _p_i16 = ctypes.POINTER(ctypes.c_int16)
 
-# All 18 BOBCAT_1.0 Bit-FEC & Layer-2 C99 exports in exact include/bobcat/bobcat.h order:
+# All 23 BOBCAT_1.0 Bit-FEC & Layer-2 C99 exports in exact include/bobcat/bobcat.h order:
 FEC_SYMBOL_SPECS = [
     ("bobcat_abi_version", [], ctypes.c_uint32),
     ("bobcat_version_string", [], ctypes.c_char_p),
@@ -844,6 +844,12 @@ FEC_SYMBOL_SPECS = [
     ("bobcat_status_string", [_c_status], ctypes.c_char_p),
     ("bobcat_workspace_alignment", [], ctypes.c_size_t),
     ("bobcat_params_valid", [ctypes.c_uint32, ctypes.c_uint32], ctypes.c_bool),
+    ("bobcat_wire_fingerprint", [ctypes.c_uint32, ctypes.c_uint32], ctypes.c_uint64),
+    ("bobcat_plan_bytes", [ctypes.c_uint32, ctypes.c_uint32], ctypes.c_size_t),
+    ("bobcat_fec_plan_init", [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t], _c_status),
+    ("bobcat_encode_with_plan", [ctypes.c_void_p, _p_u8, _p_u8], _c_status),
+    ("bobcat_decode_soft_with_plan", [ctypes.c_void_p, _p_i8, ctypes.POINTER(DecodeOptsC),
+                                      ctypes.c_void_p, ctypes.c_size_t, _p_u8, ctypes.POINTER(FecDiagC)], _c_status),
     ("bobcat_scratch_bytes", [ctypes.c_uint32, ctypes.c_uint32, _c_effort, ctypes.c_uint32], ctypes.c_size_t),
     ("bobcat_encode", [ctypes.c_uint32, ctypes.c_uint32, _p_u8, _p_u8], _c_status),
     (
@@ -891,7 +897,7 @@ FEC_SYMBOL_SPECS = [
     ),
 ]
 
-_require_abi_layout(len(FEC_SYMBOL_SPECS) == 18, "FEC_SYMBOL_SPECS count != 18")
+_require_abi_layout(len(FEC_SYMBOL_SPECS) == 23, "FEC_SYMBOL_SPECS count != 23")
 
 _fec_fn_addrs = []
 for _sym_name, _argtypes, _restype in FEC_SYMBOL_SPECS:
@@ -908,7 +914,8 @@ if int(fec_lib.bobcat_abi_version()) != BOBCAT_ABI_VERSION:
 if int(fec_lib.bobcat_workspace_alignment()) != BOBCAT_WORKSPACE_ALIGN:
     raise RuntimeError("Unexpected bobcat_workspace_alignment()")
 
-_ext._bind_fec_fn_table(tuple(_fec_fn_addrs), BobcatBudgetExhaustedError)
+# The extension accelerates one-shot operations only. Keep its table order.
+_ext._bind_fec_fn_table(tuple(_fec_fn_addrs[:7] + _fec_fn_addrs[12:]), BobcatBudgetExhaustedError)
 
 LIB_PATH = _find_library(soft_decision=True)
 lib = ctypes.CDLL(str(LIB_PATH))
