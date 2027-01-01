@@ -1,6 +1,6 @@
 /*
  * Bobcat (BOBCAT_1.0) — Per-ISA Layer-2 Kernels (`fec_layer2_kernels.inl`):
- *   1. `boxplus_q4_array_impl` (`FNV-1a = 0x836152349828b74b` exact zero-table integer Jacobian)
+ *   1. `boxplus_q4_array_impl` (`FNV-1a = 0x836152349828b74b` exact integer Jacobian, six shuffle constants on V128)
  *   2. `combine_xor_q4_impl` (`C_P = C_A ^ C_B` soft LLR combining with `kCap = 60` peak normalization)
  *   3. `glare_filter_q4_impl` (`0`-float, `0`-div integer Huber/Tukey saturation attenuation,
  */
@@ -269,6 +269,53 @@ void boxplus_q4_array_impl(
         const __m512i m = _mm512_sub_epi8(x, red);
         const __mmask64 neg = _mm512_cmplt_epi8_mask(_mm512_xor_si512(va, vb), z0);
         _mm512_storeu_si512(out_q4 + i, _mm512_mask_sub_epi8(m, neg, z0, m));
+    }
+#elif O14A_V128 && !(defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK == 256 && \
+                      !BOBCAT_ENABLE_REGIME_SHORT && BOBCAT_ENABLE_REGIME_TBCC && !BOBCAT_ENABLE_REGIME_LDPC)
+    // The TBCC-only AirGap reactor uses the scalar tail to stay within 39,000 compressed bytes.
+    // Row r identifies the first x for which the scalar rule subtracts r+1.
+    // In row zero d=0..7 share a threshold. All other rows vanish by d=13.
+    struct Thresholds {
+        I8 row[6][16]{};
+        constexpr Thresholds() {
+            for (int r = 0; r < 6; ++r) {
+                for (int j = 0; j < 16; ++j) {
+                    const int d = j + (r == 0 ? 7 : 0);
+                    int x = 1;
+                    while (x <= 128 && exact_boxplus_reduction_q4(x, d) <= r) ++x;
+                    row[r][j] = I8(x - 2);
+                }
+            }
+        }
+    };
+    static constexpr Thresholds thresholds{};
+    using namespace v128;
+    for (; count - i >= 16u; i += 16u) {
+        const B a = rd(a_q4 + i), b = rd(b_q4 + i);
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2
+        const B aa = B(_mm_abs_epi8(__m128i(a)));
+        const B bb = B(_mm_abs_epi8(__m128i(b)));
+#else
+        const B aa = (S(a) < 0) ? -a : a;
+        const B bb = (S(b) < 0) ? -b : b;
+#endif
+        const B x = min(aa, bb);
+        const B d = max(aa, bb) - x;
+        const B j0 = min(subs(d, splat(7)), splat(15));
+        const B j = min(d, splat(15));
+        // x=0..128 maps to signed -1..127. A threshold of 129 never matches.
+        const S xm1 = S(x - splat(1));
+        const auto step = [&](int r, B index) {
+            return B(xm1 > S(perm(rd(thresholds.row[r]), index)));
+        };
+        const B m = x + step(0, j0) + step(1, j) + step(2, j)
+                      + step(3, j) + step(4, j) + step(5, j);
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2
+        // Keep the XOR sign, but never give psignb a zero control byte.
+        wr(out_q4 + i, _mm_sign_epi8(__m128i(m), __m128i((a ^ b) | splat(15))));
+#else
+        wr(out_q4 + i, (S(a ^ b) < 0) ? -m : m);
+#endif
     }
 #endif
     BOBCAT_FEC_NOVEC_LOOP

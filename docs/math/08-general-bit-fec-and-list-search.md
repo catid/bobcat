@@ -14,7 +14,7 @@ Assume the channel measurements are conditionally independent given the transmit
 =\sum_{i:h_i\ne c_i}\lvert L_i\rvert .
 ```
 
-The [API](../../include/bobcat/bobcat.h#L19-L36) takes Q4 signed bytes $`q_i`$ in units of 1/8 nat. Use nearest rounding and symmetric clipping, treating −128 as −127. The [hard entry](../../src/fec/api.cpp#L1696-L1710) supplies ±32 for an ordinary single block. Equal strengths reduce the criterion to Hamming distance. For optical `2×2` sensor quads ($`4 \le m \le 224`$, $`m \equiv 0 \pmod 4`$), `bobcat_glare_filter_quads224_q4` estimates a local halo pedestal and semi-IQR contrast scale from signed 16-bit Q3 samples (zeroing positions flagged in the optional LSB-first packed saturation mask `sat_lsb`, with cyclic partial-tile padding) and rounds symmetrically to signed Q4 readings.
+The [API](../../include/bobcat/bobcat.h#L19-L36) takes Q4 signed bytes $`q_i`$ in units of 1/8 nat. Use nearest rounding and symmetric clipping, treating −128 as −127. The [hard entry](../../src/fec/api.cpp#L1296-L1310) supplies ±32 for an ordinary single block. Equal strengths reduce the criterion to Hamming distance. For optical `2×2` sensor quads ($`4 \le m \le 224`$, $`m \equiv 0 \pmod 4`$), `bobcat_glare_filter_quads224_q4` estimates a local halo pedestal and semi-IQR contrast scale from signed 16-bit Q3 samples (zeroing positions flagged in the optional LSB-first packed saturation mask `sat_lsb`, with cyclic partial-tile padding) and rounds symmetrically to signed Q4 readings.
 
 For two fixed words $`c,d`$, subtract their log-likelihoods before taking absolute values. The difference is $`\sum_i(d_i-c_i)L_i`$. Write $`L_{\max}=127/8`$. The triangle inequality gives
 
@@ -42,7 +42,7 @@ A strict lead greater than this bound survives input quantization. The bound say
 
 For $`2\le k\lt n\le96`$, let $`p=n-k`$. Both endpoints must agree on the wire fingerprint. Rebuild cached plans when switching builds. The [generator](../../src/fec/fec_short_wire.hpp) uses systematic coordinates in wire order for the following families, after handling single parity.
 
-- For two bits at length 4 or at least 7, and three bits at length at least 8, cycle through nonzero generator columns. At length 4 the two rows have supports {0, 2} and {1, 2, 3}. The nonzero weights are 2, 3 and 3.
+- For two bits at length 4 or at least 7, and three bits at length at least 8, repeat the nonzero generator columns in order. At length 4 the two rows have supports {0, 2} and {1, 2, 3}. The nonzero weights are 2, 3 and 3.
 - With two through six check bits and length at least two to the power of the check count, distribute check columns evenly over all nonzero syndromes. Reserve one copy of the identity for the check positions. This minimizes the number of equal column pairs.
 - For selected dimensions through length 32, the [selector and parity rows](../../src/fec/api.cpp) use 854 bytes plus 128 bytes of binary BCH check columns. Each nonzero entry selects the first k rows of a systematic parent and the low p parity columns. Removing information rows and their coordinates shortens the parent. Removing parity coordinates punctures it.
 
@@ -130,5 +130,7 @@ A lifted edge connects coordinate `a` in one check row to coordinate `(a + shift
 For narrow lifted graphs the 32 KiB receiver uses signed 16-bit beliefs with signed byte or four-bit messages. A single-call decode checks parity before intermediate handoffs, and late high-rate convergence compares inverse-strength gain restarts by channel cost.
 
 Short-parity profiles use either an algebraic column generator or small circulants. The full decoder stores one column per orbit and reconstructs rotations across grouped updates, parallel conditioning and re-encoding in one arena. In 32 KiB, small circulants run byte-extrinsic sweeps and hand off stalled frames to posterior-ordered column-regenerating elimination. On a single verifier call without known bits, costs above $`2p`$ trigger an extended rank or channel-ordered comparison before spending the call, and 64-check graphs pair their top 64 nonpivot choices against remaining positions after a stalled strong-channel retry.
+
+For lifting sizes 4, 8 and 16, the [sum-product implementation](../../src/fec/detail/thin/bp.hpp) rotates each column into check order. It sums the integer table entries for the incoming magnitudes, subtracts the destination’s contribution and looks up the outgoing magnitude. The inverse rotation restores column order. SSSE3 processes a 16-lane lookup in two groups of eight 16-bit values.
 
 The [implementation index](../../CODE_MANIFEST.md) gives the wire constants and quantitative checks.

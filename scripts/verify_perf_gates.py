@@ -85,6 +85,7 @@ UNCLOSED_DEAD_IF_SENTINEL = "#__BOBCAT_UNCLOSED_DEAD_IF__"
 UNSUPPORTED_PP_COND_SENTINEL = "#__BOBCAT_UNSUPPORTED_PP_COND__"
 
 ALLOWED_FIXED_PP_MACROS: Set[str] = {
+    "BOBCAT_SVE2", "BOBCAT_THIN_SIMD", "__AARCH64EB__", "__wasm_relaxed_simd__",
     "__x86_64__",
     "_M_X64",
     "__aarch64__",
@@ -2373,7 +2374,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     req_prod_common = list(reach.get("required_production_tus", []))
     req_prod_x86 = list(reach.get("required_production_tus_x86_64", []))
     req_prod_arm = list(reach.get("required_production_tus_arm64", []))
-    all_req_prod_tus = req_prod_common + req_prod_x86 + req_prod_arm
+    opt_sve2 = list(reach.get("optional_production_tus_arm64_sve2", []))
+    all_req_prod_tus = req_prod_common + req_prod_x86 + req_prod_arm + opt_sve2
     prod_tu_targets = dict(reach.get("production_tu_targets", {}))
     all_src_cpp_in_tree = sorted(k for k in files if k.startswith("src/") and k.endswith(".cpp"))
     if sorted(all_req_prod_tus) != all_src_cpp_in_tree:
@@ -2437,6 +2439,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     active_sd_core_tus: Set[str] = set()
     active_simd_tu_targets: Dict[str, str] = {}
     for _cm_rel, cm_c in active_cmake_docs:
+        if re.search(r"\badd_library\s*\(\s*bobcat_sve2\s+OBJECT\s+src/bobcat_sve2\.cpp\s*\)", cm_c):
+            active_simd_tu_targets["src/bobcat_sve2.cpp"] = "bobcat_sve2"
         for m_set in re.finditer(r"\b(?:set|list\s*\(\s*APPEND)\s*\(?\s*BOBCAT_FEC_CORE_SOURCES\b([^)]*)\)", cm_c, flags=re.S):
             for raw_tok in m_set.group(1).split():
                 tok = raw_tok.strip().strip('"').strip("'")
@@ -3321,12 +3325,14 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     req_prod_tus_b = list(reach_cfg_b.get("required_production_tus", []))
     arch_hint = ""
     sd_enabled_b = True
+    sve2_enabled = False
     cache_path = build_dir / "CMakeCache.txt"
     if cache_path.is_file():
         cache_txt_b = cache_path.read_text(encoding="utf-8")
         m_proc = re.search(r"^CMAKE_SYSTEM_PROCESSOR:[^=]*=(.+)$", cache_txt_b, re.M)
         if m_proc:
             arch_hint = m_proc.group(1).strip().lower()
+        sve2_enabled = bool(re.search(r"^BOBCAT_SVE2:BOOL=(ON|YES|TRUE|1)$", cache_txt_b, re.M | re.I))
         m_sd_opt = re.search(r"^BOBCAT_BUILD_SOFT_DECISION:[^=]*=(.+)$", cache_txt_b, re.M)
         if m_sd_opt and m_sd_opt.group(1).strip().upper() in ("OFF", "0", "FALSE", "NO"):
             sd_enabled_b = False
@@ -3345,6 +3351,9 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     if not sd_enabled_b:
         req_prod_tus_b = [t for t in req_prod_tus_b if t.startswith("src/fec/")]
 
+    sve2_sources = reach_cfg_b.get("optional_production_tus_arm64_sve2", [])
+    if sve2_enabled and arch_hint in ("aarch64", "arm64"):
+        req_prod_tus_b.extend(sve2_sources)
     for req_cpp in req_prod_tus_b:
         exp_tgt = prod_tu_targets_b.get(req_cpp, "")
         got_tgts = compiled_prod_targets.get(req_cpp, set())
@@ -3483,7 +3492,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             if proc.returncode or not macho_exports_match(proc.stdout, expected_l):
                 errors.append(f"{dylib}: Mach-O exports do not match {exports_rel}")
 
-    fec_tus_b = [t for t in req_prod_tus_b if t.startswith("src/fec/")]
+    fec_tus_b = [t for t in req_prod_tus_b if t.startswith("src/fec/") or t in sve2_sources]
     sd_tus_b = [t for t in req_prod_tus_b if t.startswith("src/soft_decision/")]
     _audit_built_library("bobcat", "bobcat_shared", fec_tus_b, "abi/exports.txt", "BOBCAT_1.0")
     if sd_enabled_b:

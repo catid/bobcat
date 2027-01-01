@@ -1,6 +1,6 @@
 /**
  * Zero-copy WebAssembly ESM bindings for Bobcat 1.0.0:
- *   - Primary `loadBobcatWasm` (`BobcatFecWasm`): `BOBCAT_1.0` 18-symbol arbitrary-(n, k) Bit-FEC & Layer-2 API.
+ *   - Primary `loadBobcatWasm` (`BobcatFecWasm`): `BOBCAT_1.0` 23-symbol arbitrary-(n, k) Bit-FEC & Layer-2 API.
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`):
  *     `BOBCAT_SOFT_DECISION_1.0` 67-symbol classical standards codec suite.
  *
@@ -1735,7 +1735,7 @@ function getVerifyTrampModule() {
 }
 
 /**
- * Primary Bobcat 1.0 (`BOBCAT_1.0`, 18 C99 exports) Arbitrary-(n, k) Bit-FEC & Layer-2 WebAssembly wrapper.
+ * Primary Bobcat 1.0 (`BOBCAT_1.0`, 23 C99 exports) Arbitrary-(n, k) Bit-FEC & Layer-2 WebAssembly wrapper.
  */
 export class BobcatFecWasm {
   constructor(mod, instance) {
@@ -2380,3 +2380,25 @@ export const softDecision = Object.freeze({
   BobcatSoftDecisionWasm,
   loadBobcatSoftDecisionWasm,
 });
+
+/** readBytes(filename) returns a BufferSource, or null if the variant is absent. */
+export async function loadBobcatWasmAuto(readBytes) {
+  for (const tier of ["relaxed_simd128", "simd128", "scalar"]) {
+    const bytes = await readBytes("bobcat_" + tier + ".wasm");
+    if (bytes != null && WebAssembly.validate(bytes)) {
+      return { tier, codec: await loadBobcatWasm(bytes) };
+    }
+  }
+  throw new WebAssembly.CompileError("No compatible Bobcat module");
+}
+
+/** readBytes(filename) returns a BufferSource, or null if the variant is absent. */
+export async function loadBobcatSoftDecisionWasmAuto(readBytes) {
+  for (const tier of ["relaxed_simd128", "simd128", "scalar"]) {
+    const bytes = await readBytes("bobcat_soft_decision_" + tier + ".wasm");
+    if (bytes != null && WebAssembly.validate(bytes)) {
+      return { tier, codec: await loadBobcatSoftDecisionWasm(bytes) };
+    }
+  }
+  throw new WebAssembly.CompileError("No compatible BobcatSoftDecision module");
+}

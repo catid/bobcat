@@ -486,3 +486,19 @@ if(BOBCAT_BUILD_CALIBRATION_RUNNER AND BOBCAT_BUILD_SOFT_DECISION)
         target_link_options(calibrate_cells_runner PRIVATE ${BOBCAT_PAGE_LINK_OPTS})
     endif()
 endif()
+
+# The extension flags belong only to the leaf. Keep the capability probe in the caller.
+option(BOBCAT_SVE2 "Build optional Linux AArch64 SVE2 kernels" OFF)
+if(BOBCAT_SVE2 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_library(bobcat_sve2 OBJECT src/bobcat_sve2.cpp)
+    set_target_properties(bobcat_sve2 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(bobcat_sve2 PRIVATE -march=armv8-a+sve2+sha3+sve2-aes+sve2-bitperm
+        -msve-vector-bits=scalable -fstack-usage -fvisibility=hidden -fno-exceptions -fno-rtti -fno-lto)
+    set_property(SOURCE
+        src/fec/bobcat_fec_neon_v80.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS BOBCAT_SVE2=1)
+    target_sources(bobcat PRIVATE $<TARGET_OBJECTS:bobcat_sve2>)
+    if(TARGET bobcat_shared)
+        target_sources(bobcat_shared PRIVATE $<TARGET_OBJECTS:bobcat_sve2>)
+    endif()
+endif()

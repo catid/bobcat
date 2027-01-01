@@ -55,4 +55,6 @@ A_w-\log_2\left(2^{h-R}+\sum_{j\ne w}2^{A_j^+}+2^U\right)
 
 If a rival and noise each have one millionth of the winner's weight, their combined weight is twice as large as either alone. Ignoring either would overstate confidence by one bit. An unresolved tie also prevents delivery.
 
-The [decision chapter](docs/math/01-verification-and-vtc.md) explains fixed-point bounds, reference-only tests and calibration. The [71 public Lean statements](proofs/bobcat_bounds/README.md) specify exactly which mathematical claims have proofs and which assumptions the receiver supplies.
+The [decision chapter](docs/math/01-verification-and-vtc.md) explains fixed-point bounds, reference-only tests and calibration. The [95 public Lean statements](proofs/bobcat_bounds/README.md) specify exactly which mathematical claims have proofs and which assumptions the receiver supplies.
+
+For the bit-FEC constructions, see Paper 5 ([TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575)). The portfolio addendum ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)) covers the companion’s rectangular product codes.

@@ -1,9 +1,9 @@
 /-
   AxiomAudit.lean
-  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 71/71 Closure).
+  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 95/95 Closure).
   Enforces six fail-closed kernel invariants:
     1. Presence, uniqueness, `ConstantInfo.thmInfo`, and syntactic non-vacuity (`type != True`) for
-       all 71 closed public theorems (`01..71` across all 10 proof modules).
+       all 95 closed public theorems (`01..95` across all 11 proof modules).
     2. Strict `Challenge` import isolation (`Init`, `BobcatBounds.Defs`, `BobcatBounds.Fixtures` only).
     3. Kernel/Meta definitional equality (`isDefEq`) between every `BobcatBounds.<thm>` type,
        `Challenge.stmt_<id>_<thm>` value, and `Solution.sol_<id>_<thm>` wrapper-free direct proof-term binding (`B2-46`).
@@ -13,9 +13,9 @@
        `trustCompiler`), proof hole, or vacuous `True` theorem.
     6. Semantic non-vacuity & constructive premise-satisfiability audit (`verifyAuxiliaryExports` +
        `verifyNonVacuousWitnesses`): verifies `BobcatBounds.validQ16RatLogAddScale_canonical` and
-       `BobcatBounds.dual_check_reweighting_lb`, plus 37 unconditional ground witness theorems across
+       `BobcatBounds.dual_check_reweighting_lb`, plus 61 unconditional ground witness theorems across
        conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 50..52,
-       54..56, 60..71`) proving every premise set is jointly inhabited in Lean's kernel.
+       54..56, 60..95`) proving every premise set is jointly inhabited in Lean's kernel.
 -/
 
 import Lean
@@ -1139,6 +1139,70 @@ theorem witness_71 :
   have hRollback := (hBadSpec.1 (by decide)).1
   exact ⟨hBij, hStOk, hLen62, hRollback⟩
 
+private theorem period4 : cyclicWord 4 bitPattern := by
+  intro i
+  simp [bitPattern]
+
+theorem witness_72 : wireRegion 2048 256 5 := (dispatch_iff 2048 256 5 (by unfold shapeOK; decide)).mpr rfl
+
+theorem witness_73 : shapeIndex 65536 65536 < 2147516416 := index_bounded 65536 65536 (by unfold shapeOK; decide)
+
+theorem witness_74 : shapeIndex 3 2 ≠ shapeIndex 4 1 := by
+  intro eq
+  exact (by decide : 3 ≠ 4) (index_unique 3 2 4 1 (by unfold shapeOK; decide) (by unfold shapeOK; decide) eq).1
+
+theorem witness_75 : ∃ n k, shapeOK n k ∧ shapeIndex n k = 2147516415 := index_onto 2147516415 (by decide)
+
+theorem witness_76 : scratchRequest 65536 32768 3 true false ≤ 32768 := (scratch_low 65536 32768 3 false).2
+
+theorem witness_77 : scratchRequest 65536 32768 3 false false ≤ 524288 := (scratch_cap 65536 32768 3 false false (by decide)).2
+
+theorem witness_78 : cyclicMul 1 (cyclicMul 1 bitPattern [0,1,3]) [0,1,3] 1 = true := square_taps [0,1,3] 1 bitPattern 1
+
+theorem witness_79 : cyclicMul 4 bitPattern [0,1,3] 1 = true := congrFun (odd_period 4 bitPattern [0,1,3] period4 (by decide)) 1
+
+theorem witness_80 : cyclicMul 1 (cyclicSolve [0,1,3] bitPattern 2 1) [0,1,3] 1 = true := congrFun (odd_inverse 2 1 [0,1,3] bitPattern period4 (by decide)) 1
+
+theorem witness_81 : cyclicMul 1 bitPattern [0,1,3] ≠ cyclicMul 1 (fun _ => false) [0,1,3] := by
+  intro he
+  have eq := odd_injective 2 1 [0,1,3] _ _ period4 (fun _ => rfl) (by decide) he
+  exact Bool.noConfusion (show true = false from congrFun eq 1)
+
+theorem witness_82 : cyclicMul 1 (qcEncode [0,1,3] 2 bitPattern bitPattern).2 [0,1,3] 1 = true := congrFun (systematic_qc 2 [0,1,3] bitPattern bitPattern period4 (by decide)).2.2 1
+
+theorem witness_83 : phiQ 64 ≤ phiQ 9 := phi_antitone 9 64 (by decide)
+
+theorem witness_84 : phiQ 0 ≤ 2048 := (phi_range 0).2
+
+theorem witness_85 : binQ 383 ≤ binQ 384 := (bin_order 383 384 (by decide)).1
+
+theorem witness_86 : topQ 384 ≤ topQ 383 := ceiling_antitone 383 384 (by decide)
+
+theorem witness_87 : invQ 1775 ≤ invQ 1774 := (inverse_order 1774 1775 (by decide)).2 rfl
+
+theorem witness_88 : invQ 384 ≤ invQ 383 := inverse_antitone 383 384 (by decide) (by decide)
+
+theorem witness_89 : invQ 12288 ≤ 63 := (inverse_safe 12288 (by decide)).2.2.2
+
+theorem witness_90 : phiQ 0 + phiQ 0 + phiQ 0 + phiQ 0 + phiQ 0 + phiQ 0 < 32768 := (six_costs_safe 0 0 0 0 0 0).2.1
+
+theorem witness_91 : decodeW (counterW 256) = 256 ∧ (counterW 255).length + 12 = 13 := ⟨(counter_segments 256 (by decide)).1, (counter_segments 255 (by decide)).2⟩
+
+theorem witness_92 : counterW (65535/64) ≠ counterW (16383/64) := by
+  intro eq
+  exact (by decide : 65535 ≠ 16383) (counter_unique 65536 65535 16383 (by decide) (by decide) (by decide) eq rfl)
+
+theorem witness_93 : whitenK 17 demoStream (whitenK 17 demoStream 295#17) = 295#17 := whitening_inverse 17 demoStream 295#17
+
+theorem witness_94 : openK (fun x : BitVec 13 => x.setWidth 40) demoStream (sealK (fun x => x.setWidth 40) demoStream 37#13) = some 37#13 := keyed_roundtrip 13 (fun x => x.setWidth 40) demoStream 37#13
+
+theorem witness_95 : falseCount [1,2,3] [demoEvent,demoEvent] * 2^40 ≤ 2*3 := by
+  apply sip_union [1,2,3] [demoEvent,demoEvent]
+  intro e h
+  simp at h
+  subst e
+  decide
+
 /-! ### Compile-Time Metaprogramming Audit Ledger & Verifiers -/
 
 structure AuditedObligation where
@@ -1218,7 +1282,31 @@ def allMilestoneObligations : List AuditedObligation := [
   ⟨68, `BobcatBounds.tpc_product_distance_36,      `Challenge.stmt_68_tpc_product_distance_36,      `Solution.sol_68_tpc_product_distance_36⟩,
   ⟨69, `BobcatBounds.tpc_gray_syndrome_extrinsic_sound, `Challenge.stmt_69_tpc_gray_syndrome_extrinsic_sound, `Solution.sol_69_tpc_gray_syndrome_extrinsic_sound⟩,
   ⟨70, `BobcatBounds.tpc_dual_tail_vtc_sound,      `Challenge.stmt_70_tpc_dual_tail_vtc_sound,      `Solution.sol_70_tpc_dual_tail_vtc_sound⟩,
-  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `Challenge.stmt_71_qr_model2_deinterleave_bijection_atomic, `Solution.sol_71_qr_model2_deinterleave_bijection_atomic⟩
+  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `Challenge.stmt_71_qr_model2_deinterleave_bijection_atomic, `Solution.sol_71_qr_model2_deinterleave_bijection_atomic⟩,
+  ⟨72, `BobcatBounds.dispatch_iff, `Challenge.stmt_72_dispatch_iff, `Solution.sol_72_dispatch_iff⟩,
+  ⟨73, `BobcatBounds.index_bounded, `Challenge.stmt_73_index_bounded, `Solution.sol_73_index_bounded⟩,
+  ⟨74, `BobcatBounds.index_unique, `Challenge.stmt_74_index_unique, `Solution.sol_74_index_unique⟩,
+  ⟨75, `BobcatBounds.index_onto, `Challenge.stmt_75_index_onto, `Solution.sol_75_index_onto⟩,
+  ⟨76, `BobcatBounds.scratch_low, `Challenge.stmt_76_scratch_low, `Solution.sol_76_scratch_low⟩,
+  ⟨77, `BobcatBounds.scratch_cap, `Challenge.stmt_77_scratch_cap, `Solution.sol_77_scratch_cap⟩,
+  ⟨78, `BobcatBounds.square_taps, `Challenge.stmt_78_square_taps, `Solution.sol_78_square_taps⟩,
+  ⟨79, `BobcatBounds.odd_period, `Challenge.stmt_79_odd_period, `Solution.sol_79_odd_period⟩,
+  ⟨80, `BobcatBounds.odd_inverse, `Challenge.stmt_80_odd_inverse, `Solution.sol_80_odd_inverse⟩,
+  ⟨81, `BobcatBounds.odd_injective, `Challenge.stmt_81_odd_injective, `Solution.sol_81_odd_injective⟩,
+  ⟨82, `BobcatBounds.systematic_qc, `Challenge.stmt_82_systematic_qc, `Solution.sol_82_systematic_qc⟩,
+  ⟨83, `BobcatBounds.phi_antitone, `Challenge.stmt_83_phi_antitone, `Solution.sol_83_phi_antitone⟩,
+  ⟨84, `BobcatBounds.phi_range, `Challenge.stmt_84_phi_range, `Solution.sol_84_phi_range⟩,
+  ⟨85, `BobcatBounds.bin_order, `Challenge.stmt_85_bin_order, `Solution.sol_85_bin_order⟩,
+  ⟨86, `BobcatBounds.ceiling_antitone, `Challenge.stmt_86_ceiling_antitone, `Solution.sol_86_ceiling_antitone⟩,
+  ⟨87, `BobcatBounds.inverse_order, `Challenge.stmt_87_inverse_order, `Solution.sol_87_inverse_order⟩,
+  ⟨88, `BobcatBounds.inverse_antitone, `Challenge.stmt_88_inverse_antitone, `Solution.sol_88_inverse_antitone⟩,
+  ⟨89, `BobcatBounds.inverse_safe, `Challenge.stmt_89_inverse_safe, `Solution.sol_89_inverse_safe⟩,
+  ⟨90, `BobcatBounds.six_costs_safe, `Challenge.stmt_90_six_costs_safe, `Solution.sol_90_six_costs_safe⟩,
+  ⟨91, `BobcatBounds.counter_segments, `Challenge.stmt_91_counter_segments, `Solution.sol_91_counter_segments⟩,
+  ⟨92, `BobcatBounds.counter_unique, `Challenge.stmt_92_counter_unique, `Solution.sol_92_counter_unique⟩,
+  ⟨93, `BobcatBounds.whitening_inverse, `Challenge.stmt_93_whitening_inverse, `Solution.sol_93_whitening_inverse⟩,
+  ⟨94, `BobcatBounds.keyed_roundtrip, `Challenge.stmt_94_keyed_roundtrip, `Solution.sol_94_keyed_roundtrip⟩,
+  ⟨95, `BobcatBounds.sip_union, `Challenge.stmt_95_sip_union, `Solution.sol_95_sip_union⟩
 ]
 
 structure AuditedWitness where
@@ -1229,7 +1317,8 @@ structure AuditedWitness where
 def mandatoryWitnessLedgerIds : List Nat := [
   9, 17, 24, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
   43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64, 65, 66,
-  67, 68, 69, 70, 71
+  67, 68, 69, 70, 71,
+  72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95
 ]
 
 def auditedWitnesses : List AuditedWitness := [
@@ -1269,7 +1358,31 @@ def auditedWitnesses : List AuditedWitness := [
   ⟨68, `BobcatBounds.tpc_product_distance_36,      `BobcatBounds.AxiomAudit.witness_68⟩,
   ⟨69, `BobcatBounds.tpc_gray_syndrome_extrinsic_sound, `BobcatBounds.AxiomAudit.witness_69⟩,
   ⟨70, `BobcatBounds.tpc_dual_tail_vtc_sound,      `BobcatBounds.AxiomAudit.witness_70⟩,
-  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `BobcatBounds.AxiomAudit.witness_71⟩
+  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `BobcatBounds.AxiomAudit.witness_71⟩,
+  ⟨72, `BobcatBounds.dispatch_iff, `BobcatBounds.AxiomAudit.witness_72⟩,
+  ⟨73, `BobcatBounds.index_bounded, `BobcatBounds.AxiomAudit.witness_73⟩,
+  ⟨74, `BobcatBounds.index_unique, `BobcatBounds.AxiomAudit.witness_74⟩,
+  ⟨75, `BobcatBounds.index_onto, `BobcatBounds.AxiomAudit.witness_75⟩,
+  ⟨76, `BobcatBounds.scratch_low, `BobcatBounds.AxiomAudit.witness_76⟩,
+  ⟨77, `BobcatBounds.scratch_cap, `BobcatBounds.AxiomAudit.witness_77⟩,
+  ⟨78, `BobcatBounds.square_taps, `BobcatBounds.AxiomAudit.witness_78⟩,
+  ⟨79, `BobcatBounds.odd_period, `BobcatBounds.AxiomAudit.witness_79⟩,
+  ⟨80, `BobcatBounds.odd_inverse, `BobcatBounds.AxiomAudit.witness_80⟩,
+  ⟨81, `BobcatBounds.odd_injective, `BobcatBounds.AxiomAudit.witness_81⟩,
+  ⟨82, `BobcatBounds.systematic_qc, `BobcatBounds.AxiomAudit.witness_82⟩,
+  ⟨83, `BobcatBounds.phi_antitone, `BobcatBounds.AxiomAudit.witness_83⟩,
+  ⟨84, `BobcatBounds.phi_range, `BobcatBounds.AxiomAudit.witness_84⟩,
+  ⟨85, `BobcatBounds.bin_order, `BobcatBounds.AxiomAudit.witness_85⟩,
+  ⟨86, `BobcatBounds.ceiling_antitone, `BobcatBounds.AxiomAudit.witness_86⟩,
+  ⟨87, `BobcatBounds.inverse_order, `BobcatBounds.AxiomAudit.witness_87⟩,
+  ⟨88, `BobcatBounds.inverse_antitone, `BobcatBounds.AxiomAudit.witness_88⟩,
+  ⟨89, `BobcatBounds.inverse_safe, `BobcatBounds.AxiomAudit.witness_89⟩,
+  ⟨90, `BobcatBounds.six_costs_safe, `BobcatBounds.AxiomAudit.witness_90⟩,
+  ⟨91, `BobcatBounds.counter_segments, `BobcatBounds.AxiomAudit.witness_91⟩,
+  ⟨92, `BobcatBounds.counter_unique, `BobcatBounds.AxiomAudit.witness_92⟩,
+  ⟨93, `BobcatBounds.whitening_inverse, `BobcatBounds.AxiomAudit.witness_93⟩,
+  ⟨94, `BobcatBounds.keyed_roundtrip, `BobcatBounds.AxiomAudit.witness_94⟩,
+  ⟨95, `BobcatBounds.sip_union, `BobcatBounds.AxiomAudit.witness_95⟩
 ]
 
 def permittedStandardFoundations : List Name := [
@@ -1639,7 +1752,7 @@ def scanAllProjectModules : CommandElabM Unit := do
 
 elab "#run_bobcat_axiom_audit" : command => do
   verifyChallengeImports
-  verifyObligations allMilestoneObligations 71
+  verifyObligations allMilestoneObligations 95
   verifyAuxiliaryExports
   verifyNonVacuousWitnesses allMilestoneObligations auditedWitnesses mandatoryWitnessLedgerIds
   scanAllProjectModules

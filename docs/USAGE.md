@@ -10,6 +10,8 @@ For a 1,024-bit frame, 256 message bits select the extended convolutional code a
 
 The freestanding build accepts `BOBCAT_MAX_BLOCK=256` for a small-block profile. This excludes the extended trellis and sparse graphs. Set `BOBCAT_ENABLE_REGIME_SHORT=OFF` for a trellis-only receiver.
 
+For the JavaScript bindings, run `WASM_RELAXED_SIMD=ON bash scripts/build_wasm.sh` to add the optional `relaxed_simd128` modules. The [automatic loaders](../bindings/wasm/bobcat.mjs) try Relaxed SIMD, SIMD128 and scalar in order. Supply a function that returns the requested file’s bytes or `null` for an absent module.
+
 ## Build and link
 
 The [C99 API](../include/bobcat/bobcat.h) has [23 exports](../abi/exports.txt) under `BOBCAT_1.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
@@ -213,7 +215,7 @@ These seven optional functions have C++ equivalents without the `bobcat_` prefix
 | C function | Purpose |
 | --- | --- |
 | `bobcat_sip40_seal` | With k > 40, append 40 tag bits to k − 40 payload bits, then whiten the k bits. Supply n, k, a 32-bit frame ID and two 16-byte keys. |
-| `bobcat_sip40_open` | Use the same parameters to verify. Pass a null payload pointer for verification only. |
+| `bobcat_sip40_open` | Use the same parameters to verify. The payload may overlap the input frame in either direction. Rejection leaves the output unchanged. Pass a null payload pointer for verification only. |
 | `bobcat_boxplus_q4_i8` | Combine two independent soft bits into evidence about their XOR. For example, +8 and +8 give +3. |
 | `bobcat_boxplus_q4_array` | Apply the same operation to corresponding elements of two signed arrays. |
 | `bobcat_combine_xor_q4` | Use a known packed partner to sign-correct XOR observations. Add optional direct readings and rescale the whole array if its peak exceeds 60. |

@@ -308,6 +308,9 @@ inline W signs(const S *x, int z) {
 }
 inline bool first_failed(const Plan &p, const Work &a, int rev) {
     auto src = p.layout[rev].src[rev ? 17 : 0];
+#if defined(BOBCAT_SVE2)
+    if (bobcat_sve2::available()) return bobcat_sve2::failed(a.x, src, p.g.z);
+#endif
     for (int i = 0; i < p.g.z; i += L) {
         T v = fill(0);
         for (int j = 0; j < 6; j++)

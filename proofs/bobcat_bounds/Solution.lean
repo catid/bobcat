@@ -1,6 +1,6 @@
 /-
   Solution.lean
-  Binds all 71 machine-checked `BobcatBounds` public theorem constants (`01..71`) directly to the
+  Binds all 95 machine-checked `BobcatBounds` public theorem constants (`01..95`) directly to the
   definition-only `Challenge` propositions, enforcing kernel definitional equality (`isDefEq`)
   on every theorem statement (Section 6.1).
 -/
@@ -244,6 +244,78 @@ theorem sol_70_tpc_dual_tail_vtc_sound : Challenge.stmt_70_tpc_dual_tail_vtc_sou
 
 theorem sol_71_qr_model2_deinterleave_bijection_atomic : Challenge.stmt_71_qr_model2_deinterleave_bijection_atomic := by
   exact @BobcatBounds.qr_model2_deinterleave_bijection_atomic
+
+theorem sol_72_dispatch_iff : Challenge.stmt_72_dispatch_iff := by
+  exact @BobcatBounds.dispatch_iff
+
+theorem sol_73_index_bounded : Challenge.stmt_73_index_bounded := by
+  exact @BobcatBounds.index_bounded
+
+theorem sol_74_index_unique : Challenge.stmt_74_index_unique := by
+  exact @BobcatBounds.index_unique
+
+theorem sol_75_index_onto : Challenge.stmt_75_index_onto := by
+  exact @BobcatBounds.index_onto
+
+theorem sol_76_scratch_low : Challenge.stmt_76_scratch_low := by
+  exact @BobcatBounds.scratch_low
+
+theorem sol_77_scratch_cap : Challenge.stmt_77_scratch_cap := by
+  exact @BobcatBounds.scratch_cap
+
+theorem sol_78_square_taps : Challenge.stmt_78_square_taps := by
+  exact @BobcatBounds.square_taps
+
+theorem sol_79_odd_period : Challenge.stmt_79_odd_period := by
+  exact @BobcatBounds.odd_period
+
+theorem sol_80_odd_inverse : Challenge.stmt_80_odd_inverse := by
+  exact @BobcatBounds.odd_inverse
+
+theorem sol_81_odd_injective : Challenge.stmt_81_odd_injective := by
+  exact @BobcatBounds.odd_injective
+
+theorem sol_82_systematic_qc : Challenge.stmt_82_systematic_qc := by
+  exact @BobcatBounds.systematic_qc
+
+theorem sol_83_phi_antitone : Challenge.stmt_83_phi_antitone := by
+  exact @BobcatBounds.phi_antitone
+
+theorem sol_84_phi_range : Challenge.stmt_84_phi_range := by
+  exact @BobcatBounds.phi_range
+
+theorem sol_85_bin_order : Challenge.stmt_85_bin_order := by
+  exact @BobcatBounds.bin_order
+
+theorem sol_86_ceiling_antitone : Challenge.stmt_86_ceiling_antitone := by
+  exact @BobcatBounds.ceiling_antitone
+
+theorem sol_87_inverse_order : Challenge.stmt_87_inverse_order := by
+  exact @BobcatBounds.inverse_order
+
+theorem sol_88_inverse_antitone : Challenge.stmt_88_inverse_antitone := by
+  exact @BobcatBounds.inverse_antitone
+
+theorem sol_89_inverse_safe : Challenge.stmt_89_inverse_safe := by
+  exact @BobcatBounds.inverse_safe
+
+theorem sol_90_six_costs_safe : Challenge.stmt_90_six_costs_safe := by
+  exact @BobcatBounds.six_costs_safe
+
+theorem sol_91_counter_segments : Challenge.stmt_91_counter_segments := by
+  exact @BobcatBounds.counter_segments
+
+theorem sol_92_counter_unique : Challenge.stmt_92_counter_unique := by
+  exact @BobcatBounds.counter_unique
+
+theorem sol_93_whitening_inverse : Challenge.stmt_93_whitening_inverse := by
+  exact @BobcatBounds.whitening_inverse
+
+theorem sol_94_keyed_roundtrip : Challenge.stmt_94_keyed_roundtrip := by
+  exact @BobcatBounds.keyed_roundtrip
+
+theorem sol_95_sip_union : Challenge.stmt_95_sip_union := by
+  exact @BobcatBounds.sip_union
 
 end Solution
 

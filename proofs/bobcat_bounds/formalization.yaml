@@ -6,8 +6,8 @@ project:
   description: >-
     Complete zero-Mathlib Lean 4 formalization of the BOBCAT_1.0 algebraic,
     combinatorial, statistical, and memory-safety specification ledger across
-    Milestones M0 through M4 and BOBCAT_1.0 (all 71 public theorems 01..71 across
-    all 10 proof modules), covering GF(2^8) polynomial field arithmetic and Intel
+    Milestones M0 through M4 and BOBCAT_1.0 (all 95 public theorems 01..95 across
+    all 11 proof modules), covering GF(2^8) polynomial field arithmetic and Intel
     GFNI four-representation transport groupoids, cyclic Reed-Solomon encoding,
     shortening, modified syndromes, Berlekamp-Massey and unconditional division-free
     RiBM locator synthesis, Chien/Forney mixed error-erasure decoding, and
@@ -62,15 +62,15 @@ sources:
     author_endorsement: "participated"
     note: >-
       Zero-Mathlib kernel-verified Lean 4 adaptation and formalization of the
-      71-theorem BOBCAT_1.0 algebraic, combinatorial, statistical, and
+      95-theorem BOBCAT_1.0 algebraic, combinatorial, statistical, and
       functional state-machine specification ledger across
-      BobcatBounds/{GF8,CyclicRS,Golay,ADSB,Verify,OSD,Trellis,HF,Commit,TPC}.lean.
+      BobcatBounds/{GF8,CyclicRS,Golay,ADSB,Verify,OSD,Trellis,HF,Commit,TPC,Unified}.lean.
 
 related_formalizations: []
 
 status:
   scope: >-
-    All 71 public theorems (IDs 01..71) advertised in comparator.json,
+    All 95 public theorems (IDs 01..95) advertised in comparator.json,
     Challenge.lean, and Solution.lean across Milestones M0, M1, M2, M3, M4,
     and BOBCAT_1.0 are completely machine-checked in Lean v4.35.0-rc2 using
     Lean core only (zero external dependencies, zero custom postulates,
@@ -88,7 +88,7 @@ automation:
         Lean v4.35.0-rc2 (zero-Mathlib empty-dependency manifest) with
         compile-time metaprogramming verification in AxiomAudit.lean enforcing
         Challenge/Solution definitional equality and wrapper-free direct
-        proof-term binding across all 71 theorems, transitive axiom closure,
+        proof-term binding for statements 01..71, transitive axiom closure,
         37 mandatory ground non-vacuity witnesses, and absence of
         Lean.ofReduceBool and Lean.trustCompiler.
       cost:
@@ -100,6 +100,13 @@ automation:
         BobcatBounds.Fixtures, paired with Solution.lean definitional bindings
         and kernel-evaluated finite algebraic, combinatorial, and interval
         certificates.
+    - method: "agent"
+      models: ["Codex"]
+      framework: "Codex"
+      tool_setup: >-
+        Statements 72..95 use Lean v4.35.0-rc2. The full audit checks
+        95 bindings and 61 witnesses. Leanchecker replays the library,
+        solution and audit.
   spend_usd: "subscription-based"
   notes: >-
     Every finite field, GFNI qword-lane matrix, Golay and Mode S weight
@@ -110,8 +117,8 @@ automation:
 
 fidelity:
   divergences: >-
-    Adapts the 71-theorem BOBCAT_1.0 mathematical and operational specification
-    ledger (01..71) into pure zero-Mathlib functional Lean 4 definitions and
+    Adapts the 95-theorem BOBCAT_1.0 mathematical and operational specification
+    ledger (01..95) into pure zero-Mathlib functional Lean 4 definitions and
     documents exact C++ correspondences and abstraction boundaries:
     (1) Statistical verification theorems (31..41) bound 8-bit/16-bit Q8 LLR
     ingest including the 64-bit unsigned intermediate product
@@ -168,7 +175,10 @@ fidelity:
     int16 non-overflow), dual-gate d >= 36 shell enclosure + multi-look NP + VTC
     ticket issuance, and ISO/IEC 18004 Section 8.6 two-group QR Model 2
     codeword-stream de-interleaving bijection with all-or-nothing multi-block
-    VerifiedTicketSlot commit. Raw C99 pointer aliasing, 64-byte arena alignment,
+    VerifiedTicketSlot commit.
+    (6) Unified codec statements 72..95 cover the wire-family partition,
+    scratch queries, power-of-two cyclic filters, fixed-point check costs,
+    counter serialization, whitening and conditional false acceptance. Raw C99 pointer aliasing, 64-byte arena alignment,
     multi-thread synchronization, and per-ISA SIMD vector kernels are verified by
     CTest, audit_isa.py, verify_patent_clean.py, and verify_perf_gates.py.
 
@@ -178,12 +188,12 @@ review:
     - "AxiomAudit.lean (compile-time Lean 4 metaprogramming audit)"
   notes: >-
     Compile-time AxiomAudit checks Challenge import isolation, uniqueness and
-    ConstantInfo.thmInfo across all 71 public theorems, exact Meta.isDefEq
+    ConstantInfo.thmInfo across all 95 public theorems, exact Meta.isDefEq
     against Challenge propositions, structural wrapper-free Solution.sol_* ->
     BobcatBounds.* proof-term binding (isDirectWrapperFreeBinding with negative
     control rejecting id (@thm)), transitive Lean.collectAxioms subset of
-    {propext, Quot.sound, Classical.choice}, scans all 16 project modules for
-    forbidden declarations or compiler-trust primitives, and verifies 37
+    {propext, Quot.sound, Classical.choice}, scans all 17 project modules for
+    forbidden declarations or compiler-trust primitives, and verifies 61
     unconditional constructive semantic non-vacuity witnesses plus
     BobcatBounds.validQ16RatLogAddScale_canonical and BobcatBounds.dual_check_reweighting_lb.
 
@@ -473,6 +483,102 @@ alignment:
     - source: "Ledger 71: ISO/IEC 18004 QR Model 2 Two-Group De-Interleaving Bijection and All-or-Nothing Multi-Block Atomic Commit"
       lean: "BobcatBounds.qr_model2_deinterleave_bijection_atomic"
       module: "BobcatBounds.TPC"
+      status: "proved"
+    - source: "Ledger 72 — The seven disjoint wire regions agree with priority dispatch on every valid shape."
+      lean: "BobcatBounds.dispatch_iff"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 73 — Every valid shape has a rank below 2,147,516,416."
+      lean: "BobcatBounds.index_bounded"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 74 — Equal ranks identify the same block length and payload length."
+      lean: "BobcatBounds.index_unique"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 75 — Every rank in the range represents a valid shape."
+      lean: "BobcatBounds.index_onto"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 76 — The low-memory scratch query returns a positive size at most 32 KiB."
+      lean: "BobcatBounds.scratch_low"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 77 — All four effort levels fit the 512 KiB scratch limit."
+      lean: "BobcatBounds.scratch_cap"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 78 — Two applications of the same cyclic filter double its tap stride."
+      lean: "BobcatBounds.square_taps"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 79 — An odd number of full-period shifts leaves the input unchanged."
+      lean: "BobcatBounds.odd_period"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 80 — Repeated squaring gives an inverse on words with power-of-two period."
+      lean: "BobcatBounds.odd_inverse"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 81 — An odd filter on the modeled cyclic words has no collisions."
+      lean: "BobcatBounds.odd_injective"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 82 — Systematic encoding preserves the message and solves the periodic parity equation."
+      lean: "BobcatBounds.systematic_qc"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 83 — Forward costs cannot rise as the input grows."
+      lean: "BobcatBounds.phi_antitone"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 84 — The clamped forward table gives costs from zero through 2,048."
+      lean: "BobcatBounds.phi_range"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 85 — The inverse index grows monotonically and stays below 64."
+      lean: "BobcatBounds.bin_order"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 86 — The inverse table ceiling never rises."
+      lean: "BobcatBounds.ceiling_antitone"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 87 — Within one bin the cutoff correction cannot increase the output."
+      lean: "BobcatBounds.inverse_order"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 88 — Across all reachable bins inverse costs cannot rise."
+      lean: "BobcatBounds.inverse_antitone"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 89 — Inverse costs stay between zero and 63 on the decoder domain."
+      lean: "BobcatBounds.inverse_safe"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 90 — Six forward costs and their extrinsic difference fit signed 16-bit and 32-bit arithmetic."
+      lean: "BobcatBounds.six_costs_safe"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 91 — The short and extended counter suffixes decode through word 1,023."
+      lean: "BobcatBounds.counter_segments"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 92 — Distinct bit positions have distinct counter and bit-offset pairs."
+      lean: "BobcatBounds.counter_unique"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 93 — Applying the same whitening stream twice restores the input."
+      lean: "BobcatBounds.whitening_inverse"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 94 — Opening a sealed payload returns it under the same tag and stream functions."
+      lean: "BobcatBounds.keyed_roundtrip"
+      module: "BobcatBounds.Unified"
+      status: "proved"
+    - source: "Ledger 95 — Per-candidate event bounds imply a union bound without an independence assumption."
+      lean: "BobcatBounds.sip_union"
+      module: "BobcatBounds.Unified"
       status: "proved"
 
 acknowledgements: >-

@@ -1,6 +1,6 @@
 /**
  * TypeScript declarations for Bobcat 1.0.0 zero-copy WebAssembly bindings:
- *   - Primary `loadBobcatWasm` (`BobcatFecWasm`, `BOBCAT_1.0`, 18 C99 exports)
+ *   - Primary `loadBobcatWasm` (`BobcatFecWasm`, `BOBCAT_1.0`, 23 C99 exports)
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`,
  *     `BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports)
  */
@@ -761,3 +761,13 @@ export const softDecision: Readonly<{
   BobcatSoftDecisionWasm: typeof BobcatSoftDecisionWasm;
   loadBobcatSoftDecisionWasm: typeof loadBobcatSoftDecisionWasm;
 }>;
+
+/** Return null from readBytes for a tier that is not installed. */
+export function loadBobcatWasmAuto(
+  readBytes: (filename: string) => ArrayBuffer | Uint8Array | null | PromiseLike<ArrayBuffer | Uint8Array | null>
+): Promise<{ tier: "relaxed_simd128" | "simd128" | "scalar"; codec: BobcatFecWasm }>;
+
+/** Return null from readBytes for a tier that is not installed. */
+export function loadBobcatSoftDecisionWasmAuto(
+  readBytes: (filename: string) => ArrayBuffer | Uint8Array | null | PromiseLike<ArrayBuffer | Uint8Array | null>
+): Promise<{ tier: "relaxed_simd128" | "simd128" | "scalar"; codec: BobcatSoftDecisionWasm }>;

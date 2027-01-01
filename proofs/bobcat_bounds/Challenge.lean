@@ -1,9 +1,9 @@
 /-
   Challenge.lean
-  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 71/71 Closure).
+  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 95/95 Closure).
   Imports `BobcatBounds.Defs` and `BobcatBounds.Fixtures` ONLY (`0` implementation imports,
-  `0` custom postulates, `0` unfinished proof holes). Stores all 71 closed public theorem
-  statements (`01..71` across all 10 proof modules) as named `Prop` definitions.
+  `0` custom postulates, `0` unfinished proof holes). Stores all 95 closed public theorem
+  statements (`01..95` across all 11 proof modules) as named `Prop` definitions.
 -/
 
 import BobcatBounds.Defs
@@ -2089,6 +2089,100 @@ def stmt_71_qr_model2_deinterleave_bijection_atomic : Prop :=
         blk.report.checksPass = true ∧
         blk.report.tailBound = true ∧
         blk.report.hasTie = false)))
+
+def stmt_72_dispatch_iff : Prop :=
+  ∀ n k f, shapeOK n k →
+    (wireRegion n k f ↔ wireFamily n k = f)
+
+def stmt_73_index_bounded : Prop :=
+  ∀ n k, shapeOK n k → shapeIndex n k < 2147516416
+
+def stmt_74_index_unique : Prop :=
+  ∀ n k m j, shapeOK n k → shapeOK m j →
+    shapeIndex n k = shapeIndex m j → n = m ∧ k = j
+
+def stmt_75_index_onto : Prop :=
+  ∀ i, i < 2147516416 →
+    ∃ n k, shapeOK n k ∧ shapeIndex n k = i
+
+def stmt_76_scratch_low : Prop :=
+  ∀ n k e g, 0 < scratchRequest n k e true g ∧
+    scratchRequest n k e true g ≤ 32768
+
+def stmt_77_scratch_cap : Prop :=
+  ∀ n k e l g, e ≤ 3 →
+    0 < scratchRequest n k e l g ∧ scratchRequest n k e l g ≤ 524288
+
+def stmt_78_square_taps : Prop :=
+  ∀ p s x i,
+    cyclicMul s (cyclicMul s x p) p i = cyclicMul (2*s) x p i
+
+def stmt_79_odd_period : Prop :=
+  ∀ z x p, cyclicWord z x → List.length p % 2 = 1 →
+    cyclicMul z x p = x
+
+def stmt_80_odd_inverse : Prop :=
+  ∀ m s p x, cyclicWord (2^m*s) x → List.length p % 2 = 1 →
+    cyclicMul s (cyclicSolve p x m s) p = x
+
+def stmt_81_odd_injective : Prop :=
+  ∀ m s p x y, cyclicWord (2^m*s) x → cyclicWord (2^m*s) y →
+    List.length p % 2 = 1 → cyclicMul s x p = cyclicMul s y p → x = y
+
+def stmt_82_systematic_qc : Prop :=
+  ∀ m p msg rhs, cyclicWord (2^m) rhs → List.length p % 2 = 1 →
+    (qcEncode p m rhs msg).1 = msg ∧
+    cyclicWord (2^m) (qcEncode p m rhs msg).2 ∧
+    cyclicMul 1 (qcEncode p m rhs msg).2 p = rhs
+
+def stmt_83_phi_antitone : Prop :=
+  ∀ a b, a ≤ b → phiQ b ≤ phiQ a
+
+def stmt_84_phi_range : Prop :=
+  ∀ a, 0 ≤ phiQ a ∧ phiQ a ≤ 2048
+
+def stmt_85_bin_order : Prop :=
+  ∀ a b, a ≤ b → binQ a ≤ binQ b ∧ binQ b ≤ 63
+
+def stmt_86_ceiling_antitone : Prop :=
+  ∀ a b, a ≤ b → topQ b ≤ topQ a
+
+def stmt_87_inverse_order : Prop :=
+  ∀ a b, a ≤ b →
+    invQ b ≤ invQ a + 1 ∧ (binQ a = binQ b → invQ b ≤ invQ a)
+
+def stmt_88_inverse_antitone : Prop :=
+  ∀ a b, a ≤ b → b ≤ 12288 → invQ b ≤ invQ a
+
+def stmt_89_inverse_safe : Prop :=
+  ∀ t, t ≤ 12288 →
+    1 ≤ topQ t ∧ topQ t ≤ 63 ∧ 0 ≤ invQ t ∧ invQ t ≤ 63
+
+def stmt_90_six_costs_safe : Prop :=
+  ∀ a b c d e f,
+    let t := phiQ a + phiQ b + phiQ c + phiQ d + phiQ e + phiQ f
+    t ≤ 12288 ∧ t < 32768 ∧ t < 2147483648 ∧ phiQ f ≤ t ∧ invQ (t-phiQ f) ≤ 63
+
+def stmt_91_counter_segments : Prop :=
+  ∀ w, w < 1024 →
+    decodeW (counterW w) = w ∧
+    (counterW w).length + 12 = (if w < 256 then 13 else 16)
+
+def stmt_92_counter_unique : Prop :=
+  ∀ k i j, k ≤ 65536 → i < k → j < k →
+    counterW (i/64) = counterW (j/64) → i%64 = j%64 → i = j
+
+def stmt_93_whitening_inverse : Prop :=
+  ∀ k s x, whitenK k s (whitenK k s x) = x
+
+def stmt_94_keyed_roundtrip : Prop :=
+  ∀ b (mac : BitVec b → BitVec 40) s x,
+    openK mac s (sealK mac s x) = some x
+
+def stmt_95_sip_union : Prop :=
+  ∀ (xs : List Nat) (events : List (Nat → Bool)),
+    (∀ e ∈ events, (xs.filter e).length * 2^40 ≤ xs.length) →
+    falseCount xs events * 2^40 ≤ events.length * xs.length
 
 end Challenge
 

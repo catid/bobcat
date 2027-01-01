@@ -9,6 +9,7 @@
     "M3-B": 40
   },
   "production_tu_targets": {
+    "src/bobcat_sve2.cpp": "bobcat_sve2",
     "src/fec/api.cpp": "bobcat_fec_core_obj",
     "src/fec/bobcat_fec_avx2.cpp": "bobcat_fec_k_avx2",
     "src/fec/bobcat_fec_avx512.cpp": "bobcat_fec_k_avx512",
@@ -197,6 +198,9 @@
     "src/soft_decision/wireless/dispatch.cpp",
     "src/soft_decision/wireless/engine.cpp",
     "src/soft_decision/wireless/wireless_kernels_scalar.cpp"
+  ],
+  "optional_production_tus_arm64_sve2": [
+    "src/bobcat_sve2.cpp"
   ],
   "required_production_tus_arm64": [
     "src/fec/bobcat_fec_neon_v80.cpp",

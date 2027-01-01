@@ -4,7 +4,7 @@ The [M17 example](../../codec_details.md) starts with `001 → 00 18 eb`. That e
 
 Statement 23 explains why the 512 Turyn comparisons find the cheapest word. Whether a receiver should deliver it is a separate question.
 
-This directory contains **71 public theorems in ten proof modules**. The 71 declarations in [Solution.lean](Solution.lean) bind the companion’s mathematical claims to proofs without proof holes. They cover the models and premises in [Challenge.lean](Challenge.lean). They do not certify the compiled binaries, the general bit search or a particular radio channel.
+This directory contains **95 public theorems in eleven proof modules**. The 95 declarations in [Solution.lean](Solution.lean) bind the bit-FEC and companion claims to proofs without proof holes. They cover the models and premises in [Challenge.lean](Challenge.lean). They do not certify the compiled binaries, the general bit search or a particular radio channel.
 
 Lean checks those propositions. Use the [proof map](../../docs/math/06-formal-proofs-map.md) to see which parts of the C++ implementation require separate tests.
 
@@ -13,7 +13,7 @@ Lean checks those propositions. Use the [proof map](../../docs/math/06-formal-pr
 Run these commands from `proofs/bobcat_bounds/`. The [toolchain file](lean-toolchain) selects the exact Lean compiler. The project uses the Lean distribution with no external packages.
 
 ```sh
-lake build -KleanArgs=-DwarningAsError=true
+lake build --fail-level=warning -KleanArgs=-DwarningAsError=true
 lake env lean AxiomAudit.lean
 lake env lean Solution.lean
 lake env leanchecker BobcatBounds
@@ -36,9 +36,9 @@ For instance, `Challenge.stmt_17_rs_decode_radius` has hypotheses about the fiel
 
 The audit permits only `propext`, `Quot.sound` and `Classical.choice` as transitive foundations. It scans project declarations for custom axioms, opaque or unsafe declarations, proof holes, compiler-trust shortcuts and trivial `True` theorems.
 
-Two auxiliary results receive their own checks, `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb`. Neither adds to the count of 71.
+Two auxiliary results receive their own checks, `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb`. Neither adds to the count of 95.
 
-The audit also requires **37 concrete witnesses**, for 09, 17, 24, 30, 31, 33–44, 46, 48, 50–52, 54–56 and 60–71. It checks that each witness shares domain definitions with its statement and actually invokes its proof. It rejects uninstantiated implications and several trivial conclusions.
+The audit also requires **61 concrete witnesses**, for 09, 17, 24, 30, 31, 33–44, 46, 48, 50–52, 54–56 and 60–95. It checks that each witness shares domain definitions with its statement and actually invokes its proof. It rejects uninstantiated implications and several trivial conclusions.
 
 A witness exercises an instance of the premises.
 
@@ -168,5 +168,36 @@ A witness exercises an instance of the premises.
 | [69](Challenge.lean#L1941) | [`BobcatBounds.tpc_gray_syndrome_extrinsic_sound`](BobcatBounds/TPC.lean#L1922) | The 16-state Gray walk reproduces syndromes and the modeled feedback stays bounded. |
 | [70](Challenge.lean#L1970) | [`BobcatBounds.tpc_dual_tail_vtc_sound`](BobcatBounds/TPC.lean#L2091) | Distance shells bound competing mass under the stated enclosure and decision premises. |
 | [71](Challenge.lean#L2044) | [`BobcatBounds.qr_model2_deinterleave_bijection_atomic`](BobcatBounds/TPC.lean#L2353) | The two-group byte interleave is invertible and the modeled block commit is atomic. |
+
+### Which unified codec properties are checked?
+
+The [definitions](BobcatBounds/Defs.lean#L3224) model the full build’s wire selection and the workspace query. They leave internal LDPC subtypes and individual memory accesses to implementation tests. The cyclic argument requires a power-of-two lift. The fixed-point results use the scalar Z64 tables. The tag and stream are functions with fixed keys and headers. The last statement assumes a per-candidate probability bound.
+
+| ID | [Unified](BobcatBounds/Unified.lean) theorem | Result |
+| ---: | --- | --- |
+| [72](Challenge.lean#L2093) | [`BobcatBounds.dispatch_iff`](BobcatBounds/Unified.lean#L18) | The seven disjoint wire regions agree with priority dispatch on every valid shape. |
+| [73](Challenge.lean#L2097) | [`BobcatBounds.index_bounded`](BobcatBounds/Unified.lean#L26) | Every valid shape has a rank below 2,147,516,416. |
+| [74](Challenge.lean#L2100) | [`BobcatBounds.index_unique`](BobcatBounds/Unified.lean#L36) | Equal ranks identify the same block length and payload length. |
+| [75](Challenge.lean#L2104) | [`BobcatBounds.index_onto`](BobcatBounds/Unified.lean#L56) | Every rank in the range represents a valid shape. |
+| [76](Challenge.lean#L2108) | [`BobcatBounds.scratch_low`](BobcatBounds/Unified.lean#L76) | The low-memory scratch query returns a positive size at most 32 KiB. |
+| [77](Challenge.lean#L2112) | [`BobcatBounds.scratch_cap`](BobcatBounds/Unified.lean#L82) | All four effort levels fit the 512 KiB scratch limit. |
+| [78](Challenge.lean#L2116) | [`BobcatBounds.square_taps`](BobcatBounds/Unified.lean#L106) | Two applications of the same cyclic filter double its tap stride. |
+| [79](Challenge.lean#L2120) | [`BobcatBounds.odd_period`](BobcatBounds/Unified.lean#L124) | An odd number of full-period shifts leaves the input unchanged. |
+| [80](Challenge.lean#L2124) | [`BobcatBounds.odd_inverse`](BobcatBounds/Unified.lean#L138) | Repeated squaring gives an inverse on words with power-of-two period. |
+| [81](Challenge.lean#L2128) | [`BobcatBounds.odd_injective`](BobcatBounds/Unified.lean#L151) | An odd filter on the modeled cyclic words has no collisions. |
+| [82](Challenge.lean#L2132) | [`BobcatBounds.systematic_qc`](BobcatBounds/Unified.lean#L179) | Systematic encoding preserves the message and solves the periodic parity equation. |
+| [83](Challenge.lean#L2138) | [`BobcatBounds.phi_antitone`](BobcatBounds/Unified.lean#L202) | Forward costs cannot rise as the input grows. |
+| [84](Challenge.lean#L2141) | [`BobcatBounds.phi_range`](BobcatBounds/Unified.lean#L206) | The clamped forward table gives costs from zero through 2,048. |
+| [85](Challenge.lean#L2144) | [`BobcatBounds.bin_order`](BobcatBounds/Unified.lean#L210) | The inverse index grows monotonically and stays below 64. |
+| [86](Challenge.lean#L2147) | [`BobcatBounds.ceiling_antitone`](BobcatBounds/Unified.lean#L215) | The inverse table ceiling never rises. |
+| [87](Challenge.lean#L2150) | [`BobcatBounds.inverse_order`](BobcatBounds/Unified.lean#L220) | Within one bin the cutoff correction cannot increase the output. |
+| [88](Challenge.lean#L2154) | [`BobcatBounds.inverse_antitone`](BobcatBounds/Unified.lean#L235) | Across all reachable bins inverse costs cannot rise. |
+| [89](Challenge.lean#L2157) | [`BobcatBounds.inverse_safe`](BobcatBounds/Unified.lean#L249) | Inverse costs stay between zero and 63 on the decoder domain. |
+| [90](Challenge.lean#L2161) | [`BobcatBounds.six_costs_safe`](BobcatBounds/Unified.lean#L259) | Six forward costs and their extrinsic difference fit signed 16-bit and 32-bit arithmetic. |
+| [91](Challenge.lean#L2166) | [`BobcatBounds.counter_segments`](BobcatBounds/Unified.lean#L274) | The short and extended counter suffixes decode through word 1,023. |
+| [92](Challenge.lean#L2171) | [`BobcatBounds.counter_unique`](BobcatBounds/Unified.lean#L281) | Distinct bit positions have distinct counter and bit-offset pairs. |
+| [93](Challenge.lean#L2175) | [`BobcatBounds.whitening_inverse`](BobcatBounds/Unified.lean#L289) | Applying the same whitening stream twice restores the input. |
+| [94](Challenge.lean#L2178) | [`BobcatBounds.keyed_roundtrip`](BobcatBounds/Unified.lean#L293) | Opening a sealed payload returns it under the same tag and stream functions. |
+| [95](Challenge.lean#L2182) | [`BobcatBounds.sip_union`](BobcatBounds/Unified.lean#L309) | Per-candidate event bounds imply a union bound without an independence assumption. |
 
 [Reader’s guide](../../math.md) · [Equations](../../math_details.md) · [Bobcat](../../README.md)

@@ -268,8 +268,8 @@ __attribute__((noinline)) uint32_t simd_filter16_wasm(
         const v128_t hi_n = wasm_v128_and(wasm_u16x8_shr(v, 4), m0f);
         const v128_t lut0 = wasm_v128_load(nib_lut[2 * b]);
         const v128_t lut1 = wasm_v128_load(nib_lut[2 * b + 1]);
-        const v128_t clo  = wasm_i8x16_swizzle(lut0, lo_n);
-        const v128_t chi  = wasm_i8x16_swizzle(lut1, hi_n);
+        const v128_t clo  = nibble_lookup(lut0, lo_n);
+        const v128_t chi  = nibble_lookup(lut1, hi_n);
         acc_ev = wasm_i16x8_add(acc_ev, wasm_i16x8_add(wasm_v128_and(clo, m00ff), wasm_v128_and(chi, m00ff)));
         acc_od = wasm_i16x8_add(acc_od, wasm_i16x8_add(wasm_u16x8_shr(clo, 8), wasm_u16x8_shr(chi, 8)));
     }

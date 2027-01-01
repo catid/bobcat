@@ -361,7 +361,41 @@ def pick_tool(*names: str) -> str:
     return names[-1]
 
 
+def check_sve2_disassembly(label: str, asm: str, *, whole_object: bool) -> List[str]:
+    """Restrict the optional leaf to its instruction set in objects and linked code."""
+    allowed = set((
+        "add adds and b b.eq b.ne b.lo b.cc b.hs b.cs b.hi b.le b.lt b.ge b.gt b.ls "
+        "cbz cbnz cmp cmplt cset eor eor3 eorv fmov incb inch incd index ld1b ld1h "
+        "ld1d ld1rqb ldp ldr ldrb ldrh lsl lsr mov movprfx neg nop orr orv ptest ptrue "
+        "ret smin sqsub st1b st1d st2b stp str sub subs sxtb sxtw tbl tbnz tbz trn1 trn2 "
+        "whilelo cntb cnth cntd addvl rdvl ubfx uxtb uxth decb sbfiz uzp2 zip1 zip2 bext "
+    ).split())
+    seen = set()
+    for row in asm.splitlines():
+        op = row.split()[0]
+        if op not in allowed or re.search(r"\b(?:w?sp|fp|x29|za|zt0)\b", row):
+            return [f"{label}: forbidden SVE2 leaf instruction or stack access: {row}"]
+        seen.add(op)
+    if not seen:
+        return [f"{label}: no SVE2 leaf instructions decoded"]
+    # The three entry points use different subsets of the operations.
+    required = set("eor3 ret bext smin".split())
+    if whole_object and not required <= seen:
+        return [f"{label}: missing SVE2 operations {sorted(required - seen)}"]
+    return []
+
+
+def audit_sve2_leaf(obj: Path) -> List[str]:
+    text = subprocess.check_output(["objdump", "-d", str(obj)], text=True)
+    if "file format elf64-littleaarch64" not in text:
+        return [f"{obj}: expected Linux AArch64 object"]
+    _, asm, _ = parse_disassembly_text(text)
+    return check_sve2_disassembly(str(obj), asm, whole_object=True)
+
+
 def classify_tu_tier(tu_name: str) -> str:
+    if tu_name in ("bobcat_sve2.cpp", "bobcat_sve2.cpp.o", "bobcat_sve2.cpp.obj"):
+        return "SVE2"
     low = tu_name.lower()
     if "wasm_simd128" in low:
         return "WASM_SIMD128"
@@ -968,10 +1002,13 @@ def parse_wasm_disassembly(text: str) -> Tuple[List[str], int]:
             continue
         hex_b = " ".join(m.group(1).lower().split())
         op = m.group(2).lower()
-        # W3C Relaxed-SIMD i8x16.relaxed_swizzle is 0xFD uLEB128(0x100) == 'fd 80 02'
-        # (llvm-objdump prints <unknown> after --strip-all strips target_features).
-        if op == "<unknown>" and hex_b == "fd 80 02":
-            op = "i8x16.relaxed_swizzle"
+        # LLVM 20 can lose these mnemonics after --strip-all removes target_features.
+        # Decode only the two exact Relaxed SIMD encodings used by the integer kernels.
+        if op == "<unknown>":
+            if hex_b == "fd 80 02":
+                op = "i8x16.relaxed_swizzle"
+            elif hex_b == "fd 89 02":
+                op = "i8x16.relaxed_laneselect"
         ops.append(op)
         if WASM_SIMD128_OP_RE.match(op):
             simd_count += 1
@@ -1562,6 +1599,10 @@ def audit_compile_commands(
             errors.append(f"{f}: forbidden host-dependent flag {native_flags} (breaks per-TU ISA isolation)")
 
         tier = classify_tu_tier(Path(f).name)
+        if tier == "SVE2":
+            march = [t for t in tokens if t.startswith(("-march=", "-mcpu="))]
+            if march != ["-march=armv8-a+sve2+sha3+sve2-aes+sve2-bitperm"] or "-msve-vector-bits=scalable" not in tokens:
+                errors.append(f"{f}: SVE2 leaf needs exact extension flags and scalable vectors")
         if tier in ("BASELINE", "SCALAR"):
             bad_isa_flags = [
                 t for t in tokens
@@ -1995,6 +2036,11 @@ def audit_objects(
             )
         )
 
+        if tier == "SVE2":
+            errors.extend(audit_obj_hygiene(obj, use_llvm=True))
+            errors.extend(audit_sve2_leaf(obj))
+            continue
+
         raw_magic = obj.read_bytes()[:4]
         if raw_magic == b"\x00asm" or tier == "WASM_SIMD128":
             errors.extend(
@@ -2220,6 +2266,9 @@ def audit_arm64_linked_disassembly(
         if tier == "NEON_V80" and mnemonics:
             seen_neon = True
         count += len(mnemonics)
+        if tier == "SVE2" and not macho:
+            errors.extend(check_sve2_disassembly(f"{label}: <{sym}>", asm, whole_object=False))
+            continue
         errors.extend(check_arm64_disassembly_rules(
             f"{label}: <{sym}>", mnemonics, asm,
             allow_crypto_pmull_aes=tier in ("NEON_PMULL", "NEON_DOTPROD", "NEON_SHA3"),
@@ -2425,6 +2474,17 @@ def run_selftest() -> None:
     expect(count == 3 and not arm_errors, f"bad ARM64 symbol ownership: {arm_errors}")
     audit_arm64_linked_disassembly("linked", linked, {"f": "SCALAR"}, arm_errors, is_library_so=False)
     expect(len(arm_errors) == 1 and "<f>" in arm_errors[0], "linked ARM64 scalar SIMD leak missed")
+
+    sve = "00000000 <leaf>:\n   0:\t04a13000\teor\tz0.d, z0.d, z1.d\n"
+    for tier in ("SVE2", "NEON_V80", "SCALAR"):
+        arm_errors = []
+        audit_arm64_linked_disassembly("linked", sve, {"leaf": tier}, arm_errors, is_library_so=True)
+        expect(bool(arm_errors) == (tier != "SVE2"), f"bad linked SVE2 ownership for {tier}")
+    for bad in ("str\tq0, [sp]", "bl\t8 <other>", "smstart"):
+        arm_errors = []
+        audit_arm64_linked_disassembly(
+            "linked", sve + f"   4:\t00000000\t{bad}\n", {"leaf": "SVE2"}, arm_errors, is_library_so=True)
+        expect(bool(arm_errors), f"missed forbidden linked SVE2 instruction: {bad}")
 
     # The Mach-O symbol map uses raw names, including the external prefix.
     mo_dis = ("00000000 <_core>:\n  0:\td65f03c0\tret\n"
@@ -2651,8 +2711,16 @@ def run_selftest() -> None:
     expect(not check_wasm_simd128_disassembly_rules("relaxed_on", relaxed_wasm, require_simd_ops=True, allow_relaxed_simd=True),
            "WASM relaxed_swizzle falsely rejected when allow_relaxed_simd=True")
     unk_wasm = "00000001 <f>:\n   2: fd 99 02 \t<unknown>\n   8: 0b \tend\n"
-    expect(bool(check_wasm_simd128_disassembly_rules("unk_wasm", unk_wasm, require_simd_ops=False, allow_relaxed_simd=True)),
-           "WASM <unknown> opcode not rejected")
+    for encoded, name in (("fd 80 02", "i8x16.relaxed_swizzle"), ("fd 89 02", "i8x16.relaxed_laneselect")):
+        stripped = unk_wasm.replace("fd 99 02", encoded)
+        strict = check_wasm_simd128_disassembly_rules("strict", stripped)
+        expect(len(strict) == 1 and name in strict[0], f"stripped {name} escaped strict WASM policy")
+        expect(not check_wasm_simd128_disassembly_rules("opt_in", stripped, allow_relaxed_simd=True),
+               f"stripped {name} rejected in opt-in WASM")
+        expect(bool(check_wasm_simd128_disassembly_rules("scalar", stripped, require_simd_ops=False, allow_relaxed_simd=True)),
+               f"stripped {name} accepted in scalar WASM")
+    unknown_errors = check_wasm_simd128_disassembly_rules("unknown", unk_wasm, allow_relaxed_simd=True)
+    expect(any("undecoded <unknown>" in e for e in unknown_errors), "WASM <unknown> opcode not rejected")
 
     # 5. Stack-usage (.su) parser fixtures (fail-closed on empty/missing/dynamic,unbounded)
     expect(not parse_su_text("ok.su", "src/a.cpp:10:1:void f()\t4096\tstatic\n", 12288), "4096 B .su falsely rejected")

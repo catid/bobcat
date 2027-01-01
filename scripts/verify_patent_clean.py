@@ -384,7 +384,8 @@ def scan_elf_artifact(
 
     nm_bin = shutil.which("nm") or shutil.which("llvm-nm-20") or shutil.which("llvm-nm")
     readelf_bin = shutil.which("readelf")
-    raw_head = elf_path.read_bytes()[:8]
+    raw = elf_path.read_bytes()
+    raw_head = raw[:8]
     is_archive = (raw_head == b"!<arch>\n")
     is_elf = (raw_head[:4] == b"\x7fELF")
     is_macho = raw_head[:4] == MACHO64_LE
@@ -427,42 +428,36 @@ def scan_elf_artifact(
 
     if is_elf:
         sec_out = subprocess.run([readelf_bin, "-SW", str(elf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if sec_out.returncode != 0 or not sec_out.stdout.strip():
+        if sec_out.returncode != 0 or not re.search(r"(?m)^\s*\[\s*\d+\]\s+\S+\s+\S+\s+[0-9a-fA-F]+\s+", sec_out.stdout):
             return [f"{elf_path}: readelf -SW failed"]
-        target_secs: List[str] = []
         for sln in sec_out.stdout.splitlines():
             sm = re.search(r"\[\s*\d+\]\s+(\S+)\s+(PROGBITS|NOTE)\b", sln)
             if not sm:
                 continue
             sname = sm.group(1)
-            if sname.startswith((".rodata", ".data", ".comment", ".sdata", ".lrodata")):
-                if sname not in target_secs:
-                    target_secs.append(sname)
-        if target_secs:
-            p_cmd: List[str] = [readelf_bin]
-            for sname in target_secs:
-                p_cmd.extend(["-p", sname])
-            p_cmd.append(str(elf_path))
-            p_out = subprocess.run(p_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if p_out.returncode != 0:
-                return [f"{elf_path}: readelf -p failed ({p_out.returncode}): {p_out.stderr.strip()}"]
-            cur_sec = target_secs[0]
-            for ln in p_out.stdout.splitlines():
-                hdr_m = re.match(r"String dump of section '([^']+)'", ln.strip())
-                if hdr_m:
-                    cur_sec = hdr_m.group(1)
-                    continue
-                for m in WORD_SPAN_RE.finditer(ln):
-                    fam = classify_subtokens(
-                        split_subtokens(m.group(0)),
-                        is_prose_outside_code=False,
-                        sentence_folded_words=set(),
-                        disambiguated_subtokens=disambiguated_subtokens,
-                    )
-                    if fam is not None:
-                        errors.append(f"{elf_path.name}({cur_sec}): forbidden {fam} string '{m.group(0)}'")
-                        if len(errors) >= 10:
-                            return errors
+            if not sname.startswith((".rodata", ".data", ".comment", ".sdata", ".lrodata")):
+                continue
+            # readelf -p renders control bytes as printable caret sequences,
+            # which can invent tokens next to relocation addends. Use the
+            # address, file offset and size columns of -SW to locate raw data.
+            layout = re.match(r"\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)(?=\s|$)", sln[sm.end():])
+            if not layout:
+                return [f"{elf_path}({sname}): malformed readelf section layout"]
+            offset, size = (int(field, 16) for field in layout.groups())
+            if offset + size > len(raw):
+                return [f"{elf_path}({sname}): section exceeds file bounds"]
+            data = raw[offset:offset + size].decode("utf-8", errors="replace")
+            for m in WORD_SPAN_RE.finditer(data):
+                fam = classify_subtokens(
+                    split_subtokens(m.group(0)),
+                    is_prose_outside_code=False,
+                    sentence_folded_words=set(),
+                    disambiguated_subtokens=disambiguated_subtokens,
+                )
+                if fam is not None:
+                    errors.append(f"{elf_path.name}({sname}): forbidden {fam} string '{m.group(0)}'")
+                    if len(errors) >= 10:
+                        return errors
 
     return errors
 
@@ -765,6 +760,21 @@ def run_selftest() -> None:
             subprocess.run([cxx, "-O2", "-c", str(bad_cpp), "-o", str(bad_obj)], check=True)
             elf_errs = scan_elf_artifact(bad_obj)
             expect(any("forbidden" in err for err in elf_errs), "Denied template symbol was not detected!")
+
+            if bad_obj.read_bytes().startswith(b"\x7fELF"):
+                # A control byte followed by a pointer in an AArch64 table
+                # must not match the literal text in the positive fixture.
+                for prefix, denied in ((0x02, False), (0x42, True)):
+                    source = ('__attribute__((section(".data.rel.ro"),used)) '
+                              f'const unsigned char record[] = {{32,24,8,{prefix},248,71,49,0}};')
+                    subprocess.run([cxx, "-x", "c++", "-c", "-", "-o", str(bad_obj)],
+                                   input=source, text=True, check=True)
+                    hits = scan_elf_artifact(bad_obj)
+                    if denied:
+                        expect(any("(.data.rel.ro): forbidden SEP_EXCLUDED string" in e for e in hits),
+                               "Literal denied string in relocation data was missed")
+                    else:
+                        expect(not hits, f"Control bytes generated a spurious string: {hits}")
 
         # Exercise Mach-O symbols and literal data on Linux too, when
         # the local Clang and LLVM tools support the cross target.

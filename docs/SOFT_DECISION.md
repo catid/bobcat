@@ -170,4 +170,4 @@ Query `bobcat_vara_hf_state_bytes` and `bobcat_vara_hf_workspace_bytes` separate
 3. Decode from the accumulated state. A rejected decode leaves a successful combine intact. Duplicate and out-of-order requests preserve state.
 4. Request an ACK only with an independently trusted payload. `bobcat_vara_hf_ack` checks the decoded bytes against it before writing the ACK.
 
-[Python](../bindings/python/README.md) · [Rust](../bindings/rust/README.md) · [Go](../bindings/go/README.md) · [WebAssembly loader](../bindings/wasm/bobcat.mjs) · [71 Lean statements](../proofs/bobcat_bounds/README.md)
+[Python](../bindings/python/README.md) · [Rust](../bindings/rust/README.md) · [Go](../bindings/go/README.md) · [WebAssembly loader](../bindings/wasm/bobcat.mjs) · [95 Lean statements](../proofs/bobcat_bounds/README.md)

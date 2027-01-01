@@ -3,7 +3,7 @@
  * Bobcat 1.0.0 WebAssembly SIMD128 vs Scalar Verification & Node V8 Benchmark Suite.
  *
  * Verifies:
- *   1. Primary `bobcat_{simd128,scalar}.wasm`: 0 WASM imports, exact 18/18 `BOBCAT_1.0` C99 ABI
+ *   1. Primary `bobcat_{simd128,scalar}.wasm`: 0 WASM imports, exact 23/23 `BOBCAT_1.0` C99 ABI
  *      exports (`abi/exports.txt`), all 5 arbitrary-(n, k) Bit-FEC regimes (1..65,536 bits),
  *      all 4 efforts, `LOW_RAM_32K`, `knownMask`, multi-candidate `sip40` & JS `verifyFn`
  *      Chase/list escalation, fail-closed non-mutation, and Layer-2 `boxplus` (65,536-pair
@@ -78,7 +78,7 @@ for (const p of [fecSimdPath, fecScalarPath, simdPath, scalarPath]) {
 const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 
 // ============================================================================
-// 0. Primary BOBCAT_1.0 (18-symbol Arbitrary-(n, k) Bit-FEC & Layer-2) Suite
+// 0. Primary BOBCAT_1.0 (23-symbol Arbitrary-(n, k) Bit-FEC & Layer-2) Suite
 // ============================================================================
 {
   const fecSimdBytes = fs.readFileSync(fecSimdPath);
@@ -104,7 +104,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
     .sort();
-  assert.equal(fecManifestSyms.length, 18, "abi/exports.txt must contain exact 18 BOBCAT_1.0 symbols");
+  assert.equal(fecManifestSyms.length, 23, "abi/exports.txt must contain exact 23 BOBCAT_1.0 symbols");
   const fecWasmSyms = fecSimdFnExports.filter((n) => n.startsWith("bobcat_")).sort();
   assert.deepEqual(fecWasmSyms, fecManifestSyms, "bobcat_simd128.wasm bobcat_* exports must match abi/exports.txt 1:1");
   assert.ok(fecSimdFnExports.includes("malloc") && fecSimdFnExports.includes("free"));
@@ -129,7 +129,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
 
   console.log(
     `[Bobcat 1.0 FEC WASM] Loaded zero-import reactor modules: bobcat_simd128.wasm (${fecSimdBytes.length.toLocaleString()} B, ISA=${fecSimd.detectedIsa} ${fecSimd.isaName(fecSimd.detectedIsa)}) ` +
-    `& bobcat_scalar.wasm (${fecScalarBytes.length.toLocaleString()} B, ISA=${fecScalar.detectedIsa} ${fecScalar.isaName(fecScalar.detectedIsa)}), exports=${fecWasmSyms.length}/18 BOBCAT_1.0`
+    `& bobcat_scalar.wasm (${fecScalarBytes.length.toLocaleString()} B, ISA=${fecScalar.detectedIsa} ${fecScalar.isaName(fecScalar.detectedIsa)}), exports=${fecWasmSyms.length}/23 BOBCAT_1.0`
   );
 
   // Exhaustive 65,536-pair boxplusQ4I8 & boxplusQ4Array KAT + SIMD128 == Scalar parity
@@ -387,7 +387,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
 
   sWsL1.free(); cWsL1.free(); sWsL2.free(); cWsL2.free();
   fecSimd.dispose(); fecScalar.dispose();
-  console.log("[Bobcat 1.0 FEC WASM] Primary 18-export Bit-FEC & Layer-2 Suite: ALL PASS!");
+  console.log("[Bobcat 1.0 FEC WASM] Primary 23-export Bit-FEC & Layer-2 Suite: ALL PASS!");
 }
 
 // ============================================================================

@@ -19,7 +19,7 @@ Use this page to go from a quantity, a wire format or a C function to its defini
 | Can I cover a whole codebook, or use its most reliable independent bits? | [3. Short codes and ordered statistics](docs/math/03-short-block-and-osd.md) |
 | Which paths share a state, and which must close a circle? | [4. Viterbi, WAVA and line codes](docs/math/04-viterbi-wava-and-mlse.md) |
 | How do parity checks, pilots and repeat transmissions help? | [5. LDPC, HF combining and wireless adapters](docs/math/05-ldpc-and-harq.md) |
-| Which conclusions depend on a model or an explicit premise? | [6. Scope of the 71 Lean statements](docs/math/06-formal-proofs-map.md) |
+| Which conclusions depend on a model or an explicit premise? | [6. Scope of the 95 Lean statements](docs/math/06-formal-proofs-map.md) |
 | How do row and column decisions or several RS blocks give one result? | [7. Turbo product codes and QR Model 2](docs/math/07-tpc-and-qr-model2.md) |
 | How do I choose any message and wire sizes? | [8. Bit FEC, tail biting, erasures and sparse checks](docs/math/08-general-bit-fec-and-list-search.md) |
 
@@ -100,6 +100,8 @@ For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**23** e
 
 The [shortened graph decoder](docs/math/08-general-bit-fec-and-list-search.md#shortened-graphs-and-erasures) packs 16 table indices at a time on SSSE3, AVX2, NEON and WebAssembly SIMD, combining the low and high bytes of each lookup before accumulating 16-bit costs. The 35-position decoder saves one copy of each active column and edge across progressive retries and restores the mirrored column suffixes to keep rotations contiguous.
 
+For high-rate checks with 4, 8 or 16 lanes, the [sum-product kernel](src/fec/detail/thin/bp.hpp) rotates beliefs into check order and packs the outgoing signs. The [array XOR kernel](src/fec/detail/fec_layer2_kernels.inl) uses six 16-byte threshold rows on 128-bit SIMD targets. The trellis-only AirGap build uses the same scalar rule without the rows.
+
 For the companion classical standards suite, the [C99 header](include/bobcat/soft_decision.h), [export list](abi/soft_decision_exports.txt) and [ELF symbol map](src/soft_decision/bobcat_soft_decision.map) describe **67 exported functions** ([`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)). The default ELF symbol suffix is `@@BOBCAT_SOFT_DECISION_1.0`.
 
 [The layout file](abi/layout.json) lists 31 public structures on LP64. Plans and HF states use opaque handles.
@@ -148,7 +150,7 @@ The suffix `decode` alone does not identify a hard decoder. Look for `bobcat_har
 
 ## 5. Where do the methods come from?
 
-The [proof ledger](proofs/bobcat_bounds/README.md) gives the exact Lean statements, the [general bit-FEC technical paper](docs/papers/05_cleanroom_general_bit_fec.pdf) ([Zenodo `10.5281/zenodo.25764168`](https://doi.org/10.5281/zenodo.25764168)) documents `libbobcat`, and the [wireless radio technical paper](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([Zenodo `10.5281/zenodo.25472467`](https://doi.org/10.5281/zenodo.25472467)) documents `libbobcat_soft_decision`. Jeff Reid shared insights on self-reciprocal CCSDS Reed–Solomon kernels, including constant sharing and register layouts.
+The [proof ledger](proofs/bobcat_bounds/README.md) gives the exact Lean statements, the [general bit-FEC technical paper](docs/papers/05_cleanroom_general_bit_fec.pdf) ([TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) · [Zenodo `10.5281/zenodo.25764168`](https://doi.org/10.5281/zenodo.25764168)) documents `libbobcat`, and the [wireless radio technical paper](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([Zenodo `10.5281/zenodo.25472467`](https://doi.org/10.5281/zenodo.25472467)) documents `libbobcat_soft_decision`. The December 2026 portfolio addendum ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)) covers rectangular product codes. Jeff Reid shared insights on self-reciprocal CCSDS Reed–Solomon kernels, including constant sharing and register layouts.
 
 <details>
 <summary>Hypothesis tests, erasure decisions and confidence intervals</summary>

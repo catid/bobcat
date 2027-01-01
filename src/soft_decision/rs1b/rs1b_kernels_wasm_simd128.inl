@@ -73,7 +73,8 @@ struct Backend {
     static inline Vec adds_u8(Vec a, Vec b) noexcept { return wasm_u8x16_add_sat(a, b); }
     static inline Vec min_u8(Vec a, Vec b) noexcept { return wasm_u8x16_min(a, b); }
     static inline Vec srli4_nib(Vec x, Vec m0f) noexcept { return wasm_v128_and(wasm_u16x8_shr(x, 4), m0f); }
-    static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept { return swizzle_nib(loadu(tbl16), idx); }
+    // The tower log table uses out-of-range zeroing sentinels.
+    static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept { return wasm_i8x16_swizzle(loadu(tbl16), idx); }
     using MulPrep = TowerMulPrep<Backend>;
     static inline MulPrep prep_mul_var(Vec b) noexcept { return tower_prep_mul<Backend>(b); }
     static inline Vec mul_var_prepped(Vec a, const MulPrep &pb) noexcept { return tower_mul_prepped<Backend>(a, pb); }

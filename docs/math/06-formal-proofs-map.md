@@ -1,6 +1,6 @@
 # Which claims can I check in Lean?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 71 statements and proofs](../../proofs/bobcat_bounds/README.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 95 statements and proofs](../../proofs/bobcat_bounds/README.md)
 
 A hard M17 decoder can correct any three errors. In the [worked example](../../codec_details.md), it changes three bits and delivers the wrong message. Is that a contradiction?
 
@@ -8,7 +8,7 @@ A hard M17 decoder can correct any three errors. In the [worked example](../../c
 
 The hypothesis in [`golay_bdd_exact`](../../proofs/bobcat_bounds/Challenge.lean#L322) fails for the sent word.
 
-Lean checks 71 statements across ten proof modules. Each applies to the definitions and premises in [Challenge.lean](../../proofs/bobcat_bounds/Challenge.lean). The [proof README](../../proofs/bobcat_bounds/README.md) links each statement to the corresponding theorem and gives the commands for replaying them.
+Lean checks 95 statements across eleven proof modules. Each applies to the definitions and premises in [Challenge.lean](../../proofs/bobcat_bounds/Challenge.lean). The [proof README](../../proofs/bobcat_bounds/README.md) links each statement to the corresponding theorem and gives the commands for replaying them.
 
 ## 1. Where should I start?
 
@@ -24,6 +24,7 @@ Lean checks 71 statements across ten proof modules. Each applies to the definiti
 | Can repeated readings be combined exactly? | [HF](../../proofs/bobcat_bounds/BobcatBounds/HF.lean) 54–61 | [HARQ](05-ldpc-and-harq.md) |
 | When may the receiver write data or an ACK? | [Commit](../../proofs/bobcat_bounds/BobcatBounds/Commit.lean) 62–64 | [Output contract](../SOFT_DECISION.md) |
 | What does product distance imply? How do QR blocks interleave? | [TPC](../../proofs/bobcat_bounds/BobcatBounds/TPC.lean) 67–71 | [TPC and QR](07-tpc-and-qr-model2.md) |
+| How do dispatch, workspace limits, cyclic parity, fixed-point tables and whitening work? | [Unified](../../proofs/bobcat_bounds/BobcatBounds/Unified.lean) 72–95 | [Model and scope](../../proofs/bobcat_bounds/README.md#which-unified-codec-properties-are-checked) |
 
 ## 2. What does a decoding theorem establish?
 

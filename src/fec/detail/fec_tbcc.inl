@@ -277,6 +277,12 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
     [[maybe_unused]] u64 *bitmap = t.bits;
     [[maybe_unused]] int col = t.col, bound = t.bound;
     const int h = t.h;
+#if defined(BOBCAT_SVE2)
+    if constexpr (!back) {
+        if (h >= 128 && bobcat_sve2::available())
+            return bobcat_sve2::forward(a, z, sym, o.tab, static_cast<int8_t>(-o.mag), h);
+    }
+#endif
 #ifdef __AVX512BW__
     const Z tab = _mm512_broadcast_i32x4(_mm_load_si128((const __m128i *)o.tab));
     const Z mag = _mm512_set1_epi8(o.mag);
@@ -398,7 +404,7 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                 l = wasm_v128_load(a + j);
                 r = wasm_v128_load(a + h + j);
             }
-            auto x = wasm_i8x16_swizzle(tab, wasm_v128_load(sym + j)), y = wasm_i8x16_sub(mag, x);
+            auto x = nibble_lookup(tab, wasm_v128_load(sym + j)), y = wasm_i8x16_sub(mag, x);
             auto p = wasm_i8x16_sub_sat(l, x), q = wasm_i8x16_sub_sat(r, y);
             auto d = wasm_i8x16_sub_sat(l, y), e = wasm_i8x16_sub_sat(r, x);
             auto u = wasm_i8x16_min(p, q), v = wasm_i8x16_min(d, e);
@@ -431,8 +437,8 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                         auto od = wasm_u8x16_narrow_i16x8(wasm_u16x8_shr(a0, 8), wasm_u16x8_shr(a1, 8));
                         if (k)
                             od = wasm_v128_xor(od, wasm_i8x16_splat(col << 4));
-                        wasm_v128_store((u8 *)out + j + k * 2 * h, wasm_v128_bitselect(od, ev, m));
-                        wasm_v128_store((u8 *)out + j + h + k * 2 * h, wasm_v128_bitselect(od, ev, n));
+                        wasm_v128_store((u8 *)out + j + k * 2 * h, byte_select(od, ev, m));
+                        wasm_v128_store((u8 *)out + j + h + k * 2 * h, byte_select(od, ev, n));
                     }
                 }
             }
@@ -604,8 +610,9 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
     int off = 128 + vminvq_s8(m);
     if (off)
         for (int i = 0; i < n; i += 16) {
-            auto x = vld1q_s8((i8 *)a + i);
-            vst1q_s8((i8 *)a + i, vbslq_s8(vceqq_s8(x, vdupq_n_s8(127)), x, vsubq_s8(x, vdupq_n_s8(off))));
+            const auto x = vld1q_u8(a + i);
+            const auto shifted = vsubq_u8(x, vdupq_n_u8(static_cast<u8>(off)));
+            vst1q_u8(a + i, vbslq_u8(vceqq_u8(x, vdupq_n_u8(127)), x, shifted));
         }
 #elif defined(__wasm_simd128__)
     // State counts are multiples of 64. Keep four independent minima
@@ -627,7 +634,7 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
     if (off)
         for (int i = 0; i < n; i += 16) {
             auto x = wasm_v128_load(a + i);
-            wasm_v128_store(a + i, wasm_v128_bitselect(x, wasm_i8x16_sub(x, wasm_i8x16_splat(off)),
+            wasm_v128_store(a + i, byte_select(x, wasm_i8x16_sub(x, wasm_i8x16_splat(off)),
                                                        wasm_i8x16_eq(x, wasm_i8x16_splat(127))));
         }
 #elif defined(__SSSE3__)
@@ -2039,7 +2046,7 @@ sweep(const Row &t, const Branch &o, const u8 *__restrict a, u8 *__restrict z) {
                 l = wasm_v128_load(a + j);
                 r = wasm_v128_load(a + h + j);
             }
-            auto x = wasm_i8x16_swizzle(tab, t.labels[j / 16]), y = wasm_i8x16_sub(mag, x);
+            auto x = nibble_lookup(tab, t.labels[j / 16]), y = wasm_i8x16_sub(mag, x);
             auto p = wasm_i8x16_sub_sat(l, x), q = wasm_i8x16_sub_sat(r, y);
             auto d = wasm_i8x16_sub_sat(l, y), e = wasm_i8x16_sub_sat(r, x);
             auto u = wasm_i8x16_min(p, q), v = wasm_i8x16_min(d, e);

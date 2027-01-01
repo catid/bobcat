@@ -268,6 +268,9 @@ QC_RATE_KERNEL void sweep(const Plan &g, BP &a) {
     }
 }
 template <int Z> QC_RATE_KERNEL void decide(const Plan &g, const BP &a, W *x) {
+#if defined(BOBCAT_SVE2) && !defined(__AARCH64EB__)
+    if (bobcat_sve2::available()) return bobcat_sve2::decide(a.x, x, g.rotation, g.nc(), Z);
+#endif
     for (int c = 0; c < g.nc(); ++c) {
         const S *p = a.x + 2 * Z * c;
         W m = 0;

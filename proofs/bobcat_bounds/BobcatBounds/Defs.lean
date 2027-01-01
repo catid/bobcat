@@ -3220,4 +3220,110 @@ def qrModel2AtomicCommit
     let consumedSlots := allBlocks.map (fun b => { b.ticketSlot with consumed := true })
     (OpStatus.ok, committed, consumedSlots)
 
+
+/-! ### Unified codec, full build. Dispatch tags follow the wire fingerprint branches.
+    Rank is zero based. Native profile state sizes exclude the staged message/history. -/
+
+def shapeOK (n k : Nat) := 1 ≤ k ∧ k ≤ n ∧ n ≤ 65536
+
+def wireFamily (n k : Nat) : Nat :=
+  if k = n then 0 else if k = 1 then 1 else if k+1 = n then 2
+  else if n ≤ 96 then 3 else if n ≤ 640 then 4
+  else if n ≤ 2048 ∧ k ≤ 256 then 5 else 6
+
+def wireRegion (n k f : Nat) : Prop :=
+  (k = n ∧ f = 0) ∨ (k < n ∧ k = 1 ∧ f = 1) ∨
+  (1 < k ∧ k+1 = n ∧ f = 2) ∨
+  (1 < k ∧ k+1 < n ∧ ((n ≤ 96 ∧ f = 3) ∨ (96 < n ∧ n ≤ 640 ∧ f = 4) ∨
+   (640 < n ∧ n ≤ 2048 ∧ k ≤ 256 ∧ f = 5) ∨
+   (640 < n ∧ (2048 < n ∨ 256 < k) ∧ f = 6)))
+
+def totalShapes (n : Nat) := n * (n+1) / 2
+def shapeIndex (n k : Nat) := totalShapes (n-1) + (k-1)
+
+def nativeBytes (regular deep block effort : Nat) :=
+  (if effort = 3 then deep else regular) + (effort+3)*block
+
+def scratchRequest (n k effort : Nat) (low greedy : Bool) : Nat :=
+  if greedy ∨ k = 1 ∨ k = n ∨ k+1 = n then 8192
+  else if low ∨ n ≤ 96 then 32768
+  else if n = 16384 ∧ k = 8192 then nativeBytes 86272 170496 1024 effort
+  else if n = 32768 ∧ k = 16384 then nativeBytes 172544 340992 2048 effort
+  else if n = 65536 ∧ k = 32768 then nativeBytes 345088 458112 4096 effort
+  else 524288
+
+/-- Periodic binary streams represent elements of the cyclic polynomial quotient.
+    Tap repetition cancels. A stride of two evaluates the squared polynomial. -/
+def cyclicWord (z : Nat) (x : Nat → Bool) := ∀ i, x (i+z) = x i
+
+def cyclicMul (s : Nat) (x : Nat → Bool) : List Nat → Nat → Bool
+  | [], _ => false
+  | a :: as, i => x (i + s*a) ^^ cyclicMul s x as i
+
+def cyclicSolve (p : List Nat) (x : Nat → Bool) : Nat → Nat → Nat → Bool
+  | 0, _ => x
+  | m+1, s => cyclicMul s (cyclicSolve p x m (2*s)) p
+
+def qcEncode (p : List Nat) (m : Nat) (rhs msg : Nat → Bool) :=
+  (msg, cyclicSolve p rhs m 1)
+
+def bitPattern (i : Nat) : Bool := i % 4 == 1
+
+/-! The tables shared by half_z64 and rate. -/
+def z64Phi : List Nat := [
+    2048, 1420, 1067, 863, 720, 612, 525, 455, 395, 345, 302, 265, 232, 204, 180, 158,
+    139,  123,  108,  96,  84,  74,  66,  58,  51,  45,  40,  35,  31,  27,  24,  21,
+    19,   17,   15,   13,  11,  10,  9,   8,   7,   6,   5,   5,   4,   4,   3,   3,
+    3,    2,    2,    2,   2,   1,   1,   1,   1,   1,   1,   1,   1,   0,   0,   0
+]
+def z64Hi : List Nat := [
+    63, 55, 50, 47, 44, 43, 41, 40, 39, 38, 37, 36, 36, 35, 33, 31, 30, 29, 28, 27, 26, 25,
+    24, 24, 23, 22, 20, 19, 18, 17, 16, 15, 14, 13, 13, 12, 12, 11, 11, 10, 10, 10, 9,  8,
+    7,  6,  5,  5,  4,  4,  3,  3,  2,  2,  2,  2,  1,  1,  1,  1,  1,  1,  1,  1
+]
+def z64Cut : List Nat := [
+    32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767, 32767,
+    14,    18,    23,    26,    30,    33,    38,    43,    32767, 32767, 55,    62,    70,
+    90,    102,   116,   131,   149,   169,   32767, 32767, 218,   32767, 248,   32767, 283,
+    32767, 32767, 323,   370,   424,   489,   567,   32767, 663,   32767, 787,   32767, 955,
+    32767, 32767, 32767, 1214,  32767, 32767, 32767, 32767, 32767, 32767, 32767, 1775
+]
+
+def phiQ (a : Nat) := z64Phi[min 63 a]?.getD 0
+def binQ (t : Nat) := min (min t 63) (min (10+t/4) (min (21+t/16) (37+t/64)))
+def topQ (t : Nat) := z64Hi[binQ t]?.getD 0
+def invQ (t : Nat) := topQ t - if z64Cut[binQ t]?.getD 0 ≤ t then 1 else 0
+
+/-- Length and little-endian counter suffix after the 12-byte AG4W prefix. -/
+def counterW (w : Nat) : List Nat :=
+  if w < 256 then [w] else [w%256, (w/256)%256, (w/65536)%256, w/16777216]
+
+def decodeW (bs : List Nat) : Nat :=
+  bs[0]?.getD 0 + 256 * bs[1]?.getD 0 + 65536 * bs[2]?.getD 0 + 16777216 * bs[3]?.getD 0
+
+/-- The two fixed headers and keys are captured by the supplied functions.
+    BitVec discards unused high padding bits. -/
+def whiteningMask (k : Nat) (stream : List Nat → BitVec 64) : BitVec k :=
+  BitVec.ofBoolListLE ((List.range k).map fun i =>
+    (stream (counterW (i/64))).getLsbD (i%64)) |>.setWidth k
+
+def whitenK (k : Nat) (stream : List Nat → BitVec 64) (x : BitVec k) :=
+  x ^^^ whiteningMask k stream
+
+def sealK {b : Nat} (mac : BitVec b → BitVec 40) (stream : List Nat → BitVec 64)
+    (payload : BitVec b) := whitenK (40+b) stream (mac payload ++ payload)
+
+def openK {b : Nat} (mac : BitVec b → BitVec 40) (stream : List Nat → BitVec 64)
+    (wire : BitVec (40+b)) : Option (BitVec b) :=
+  let x := whitenK (40+b) stream wire
+  let payload := x.extractLsb' 0 b
+  if x.extractLsb' b 40 = mac payload then some payload else none
+
+/-- Counts over a finite uniform sample list. Repetitions can model integer weights.
+    The individual per-candidate rate is a hypothesis, independent of the union argument. -/
+def falseCount (samples : List Nat) (events : List (Nat → Bool)) :=
+  (samples.filter fun x => events.any fun e => e x).length
+
+def demoStream (counter : List Nat) : BitVec 64 := BitVec.ofNat 64 (decodeW counter + 5)
+def demoEvent (n : Nat) : Bool := n == 7
 end BobcatBounds

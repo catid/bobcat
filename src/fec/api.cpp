@@ -1580,21 +1580,11 @@ bobcat_status_t bobcat_sip40_open(
     }
 
     if (payload_out != nullptr) {
-        /* Support in-place `payload_out == framed_msg_bytes` safely via 8-byte staging */
-        size_t i = 0u;
-        while (i < p_bytes) {
-            uint8_t chunk[8];
-            const size_t rem = ((p_bytes - i) < 8u) ? (p_bytes - i) : 8u;
-            for (size_t j = 0u; j < rem; ++j) {
-                uint8_t b = unwhitened_byte(i + j);
-                if (i + j + 1u == p_bytes) {
-                    b &= bobcat::fec_detail::tail_byte_mask(p_bits);
-                }
-                chunk[j] = b;
-            }
-            memcpy(payload_out + i, chunk, rem);
-            i += rem;
-        }
+        // Commit only after verification. Moving the prefix first permits either
+        // direction of overlap. The 40-bit tag leaves the payload tail mask unchanged.
+        memmove(payload_out, framed_msg_bytes, p_bytes);
+        bobcat::fec_detail::sip40_fill_whitening_byte_stream(
+            n_bits, k_bits, frame_id, whiten_key, payload_out, p_bytes);
     }
     return BOBCAT_OK;
 }

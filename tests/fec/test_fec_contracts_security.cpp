@@ -375,6 +375,33 @@ static void test_layer2_boundaries() {
     printf("  [OK] Layer-2 boundary & domain-separation checks verified\n");
 }
 
+static void test_sip40_overlap() {
+    const uint8_t mk[16] = {1}, wk[16] = {2};
+    const uint32_t lengths[] = {1024, 1025, 1032, 1047, 16501, 65536};
+    uint8_t payload[8192], storage[8192 + 64], expected[sizeof storage];
+    for (uint32_t k : lengths) {
+        const uint32_t bits = k - BOBCAT_SIP40_TAG_BITS;
+        const size_t bytes = bobcat_packed_bytes(bits);
+        for (size_t i = 0; i < bytes; ++i)
+            payload[i] = uint8_t(13 + 37 * i);
+        if (bits % 8)
+            payload[bytes - 1] &= uint8_t((1u << (bits % 8)) - 1);
+        for (int shift = -17; shift <= 17; ++shift) {
+            uint8_t *frame = storage + 32;
+            uint8_t *out = frame + shift;
+            memset(storage, 0xa5, sizeof storage);
+            CHECK(bobcat_sip40_seal(65536, k, 7, mk, wk, payload, frame) == BOBCAT_OK);
+            memcpy(expected, storage, sizeof storage);
+            CHECK(bobcat_sip40_open(65536, k, 7, mk, wk, frame, nullptr) == BOBCAT_OK);
+            CHECK(bobcat_sip40_open(65536, k, 8, mk, wk, frame, out) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            CHECK(memcmp(storage, expected, sizeof storage) == 0);
+            memcpy(expected + 32 + shift, payload, bytes);
+            CHECK(bobcat_sip40_open(65536, k, 7, mk, wk, frame, out) == BOBCAT_OK);
+            CHECK(memcmp(storage, expected, sizeof storage) == 0);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -383,6 +410,7 @@ int main() {
     test_known_mask_pinning_0_to_64();
     test_sip40_100k_false_accept_sanity();
     test_layer2_boundaries();
+    test_sip40_overlap();
     printf("PASS: test_fec_contracts_security\n");
     return 0;
 }

@@ -9,19 +9,20 @@
 | 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
 | 641 through 2,048 with `k ≤ 256` | Extended tail-biting convolutional code with four or eight outputs |
 | 641 through 2,048 with `k > 256` | Quasi-cyclic checks or a short-parity algebraic code |
-| 2,049 through 65,536 | Systematic quasi-cyclic parity checks with shortening, puncturing or repetition |
+| 2,049 through 65,536 with `2 ≤ k ≤ 160` | Folded linear code through 16 bits, then a terminated memory-10 trellis |
+| 2,049 through 65,536 with larger dimensions | Quasi-cyclic checks or short-parity codes |
 
 The [encoder](src/fec/detail/fec_encoder.inl) selects the route once per word. For the two shortest dimensions that coincide, a one-bit identity and a one-bit repetition are equivalent. The [receiver](src/fec/api.cpp) uses the same dimensions and keeps verification state local to one call. See [the implementation index](CODE_MANIFEST.md) for source locations and test coverage.
 
 ### Layer-2 soft-algebra primitives, `Sip40` framing, and companion `libbobcat_soft_decision`
 
-- **Layer-2 Q4 Soft-Algebra & Optical Conditioning (`libbobcat`, [`api.cpp#L1720-L2003`](src/fec/api.cpp#L1720-L2003), [`fec_layer2_kernels.inl`](src/fec/detail/fec_layer2_kernels.inl#L1-L1874)):**
-  - **Exact integer Jacobian box-plus (`bobcat_boxplus_q4_i8`, `bobcat_boxplus_q4_array`, [`fec_layer2_kernels.inl#L201-L279`](src/fec/detail/fec_layer2_kernels.inl#L201-L279)):** Zero-table `Q4` check-node algebra `sign(a)·sign(b)·min(|a|,|b|) + J(|a+b|) − J(|a−b|)` using a 5-threshold piecewise-constant `J` correction (`64` pairs/vector on AVX-512BW, bit-exact across 6 ISAs).
-  - **Partner-known XOR soft combining (`bobcat_combine_xor_q4`, [`fec_layer2_kernels.inl#L281-L316`](src/fec/detail/fec_layer2_kernels.inl#L281-L316)):** Combines `rx_target` with an already-decoded fountain/relay XOR partner `rx_xor` via `rx_target + (−1)^partner · rx_xor` using a `±60` extrinsic cap to bound burst-glare propagation before `[-127, +127]` `Q4` clamping.
-  - **1D & Spatial `2×2`-Quad Optical Glare Conditioners (`bobcat_glare_filter_q4`, [`fec_layer2_kernels.inl#L11-L199`](src/fec/detail/fec_layer2_kernels.inl#L11-L199); `bobcat_glare_filter_quads224_q4`, [`fec_layer2_kernels.inl#L319-L1872`](src/fec/detail/fec_layer2_kernels.inl#L319-L1872)):** `glare_filter_q4` maps raw `Q3` optical samples + saturation masks through a Huber/Tukey biweight attenuator into `Q4` LLRs; `glare_filter_quads224_q4` conditions `56` `2×2`-differential optical quads (`224` channel bits) using `14×8` Batcher (1968) odd-even merge sort order statistics, a Box–Tiao (1968) two-component Gaussian/Cauchy Bayesian mixture LUT, `2×2`-quad halo pedestal subtraction and steep-slope blanking, and symmetric `Q5 → Q4` compression (`0` floats, `0` hardware divisions, 6-ISA bit-exact).
-  - **`Sip40` Authenticated Whitening (`bobcat_sip40_seal`, `bobcat_sip40_open`, [`api.cpp#L403-L548`](src/fec/api.cpp#L403-L548), [`#L1805-L2003`](src/fec/api.cpp#L1805-L2003)):** Appends a 40-bit `SipHash-2-4` tag keyed by `"AG4M"` over `(n_bits, k_bits, frame_id, payload)` and XOR-whitens all `k_bits` with an `"AG4W"` counter stream, breaking systematic all-zero codewords and enforcing a `2⁻⁴⁰` false-accept floor (`payload_out == NULL` verifies candidates in place inside `verify_cb`).
+- **Layer-2 Q4 Soft-Algebra & Optical Conditioning (`libbobcat`, [`api.cpp#L1312-L1590`](src/fec/api.cpp#L1312-L1590), [`fec_layer2_kernels.inl`](src/fec/detail/fec_layer2_kernels.inl#L1-L1932)):**
+  - **Exact integer Jacobian box-plus (`bobcat_boxplus_q4_i8`, `bobcat_boxplus_q4_array`, [`fec_layer2_kernels.inl#L200-L325`](src/fec/detail/fec_layer2_kernels.inl#L200-L325)):** The [scalar rule](src/fec/internal.hpp#L112-L142) subtracts a correction from the smaller magnitude and applies the sign of the product. For example, `(8, 8)` gives `3` and `(-8, 8)` gives `-3`. The 128-bit shuffle implementation uses six 16-byte rows. The minimal AirGap build uses the same scalar rule without those rows.
+  - **Partner-known XOR soft combining (`bobcat_combine_xor_q4`, [`fec_layer2_kernels.inl#L327-L362`](src/fec/detail/fec_layer2_kernels.inl#L327-L362)):** For each bit, add the XOR observation to the target observation when the known partner bit is zero and subtract it when the bit is one. If the largest absolute sum exceeds 60, rescale the entire array to a peak of 60, rounding each result to the nearest integer.
+  - **Optical glare filters.** [`bobcat_glare_filter_q4`](src/fec/detail/fec_layer2_kernels.inl#L10-L198) converts Q3 samples and a saturation mask into Q4 readings. [`bobcat_glare_filter_quads224_q4`](src/fec/detail/fec_layer2_kernels.inl#L365-L1930) accepts 1 to 56 complete 2×2 quads. For shorter inputs it repeats the samples and saturation flags cyclically to fill 224 positions, then returns only the requested readings.
+  - **`Sip40` Authenticated Whitening (`bobcat_sip40_seal`, `bobcat_sip40_open`, [`api.cpp#L491-L636`](src/fec/api.cpp#L491-L636), [`#L1397-L1590`](src/fec/api.cpp#L1397-L1590)):** The encoder appends a 40-bit `SipHash-2-4` tag using the `AG4M` prefix, then XORs all `k_bits` with the `AG4W` counter stream. Pass `payload_out == NULL` to verify a frame without copying the payload. Otherwise the output may overlap the frame in either direction. A rejected frame leaves the output unchanged.
 - **Companion `libbobcat_soft_decision` (`BOBCAT_SOFT_DECISION_1.0`, [`include/bobcat/soft_decision.h`](include/bobcat/soft_decision.h), [`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)):**
-  - **Unified Outward-Rounded Bayesian VTC / `H0` Gate ([`posterior.cpp#L277-L507`](src/soft_decision/verify/posterior.cpp#L277-L507)):** Every standard decoder scores candidate codewords in exact `Q8` log-likelihood units against the original input readings and requires [`evaluate_candidates`](src/soft_decision/verify/posterior.cpp#L277-L505) to certify both (1) posterior log-odds `≥ odds_bits` over all competing codewords (bounding unvisited words conservatively via `rival_hi`) and (2) conditional sign-symmetry Neyman–Pearson rejection of pure noise (`H0`), incorporating codebook size, independent sync observations ([`stream_score_reference_q8`](src/soft_decision/verify/posterior.cpp#L146-L216)), and multi-alignment `looks`.
+  - **Unified Outward-Rounded Bayesian VTC / `H0` Gate ([`posterior.cpp#L286-L514`](src/soft_decision/verify/posterior.cpp#L286-L514)):** Every standard decoder scores candidate codewords in exact `Q8` log-likelihood units against the original input readings and requires [`evaluate_candidates`](src/soft_decision/verify/posterior.cpp#L286-L514) to certify both (1) posterior log-odds `≥ odds_bits` over all competing codewords (bounding unvisited words conservatively via `rival_hi`) and (2) conditional sign-symmetry Neyman–Pearson rejection of pure noise (`H0`), incorporating codebook size, independent sync observations ([`stream_score_reference_q8`](src/soft_decision/verify/posterior.cpp#L155-L225)), and multi-alignment `looks`.
   - **Nine Vectorized Decoder Subsystems (`48` kernel slots across `9` tables, [`code_math.md`](code_math.md#3-where-is-each-operation-implemented)):**
     1. **RS-1B ([`rs1b/engine.cpp`](src/soft_decision/rs1b/engine.cpp), [`rs1b/soft.cpp`](src/soft_decision/rs1b/soft.cpp)):** `GF(2⁸)` Reed–Solomon over `0x11d` / `0x187` / CCSDS dual basis via `GFNI` linear basis isomorphism (`0x11b`), 64-word cache-aligned matrix transpose, Cantor-basis additive FFT evaluation, 64-hypothesis GMD + Chase soft list decoding, and `1..192`-bit `GF(2)` bit-erasure Gaussian elimination for `RS(155, 125)`.
     2. **Golay, Short BCH & QR Headers ([`golay/turyn.cpp`](src/soft_decision/golay/turyn.cpp), [`golay/syndrome.cpp`](src/soft_decision/golay/syndrome.cpp)):** 512-family Turyn `3×8` Walsh-Hadamard ML correlation (`(24, 12)` / `(23, 12)`), exact syndrome trellises (POCSAG, P25, D-STAR), and dual-copy QR format/version ML.
@@ -44,11 +45,11 @@ With [`libbobcat`](docs/USAGE.md), start with the number of message bits and the
 
 ### A six-bit message in thirteen positions
 
-Encode `n = 13` and `k = 6` with message byte `35` in hex. Its chronological bits are `1 0 1 0 1 1`. The compiled [encoder](src/fec/api.cpp#L1663-L1686) produces **`e5 15`**, whose chronological bits are `1 0 1 0 0 1 1 1 1 0 1 0 1`. The top three bits of the last byte are padding.
+Encode `n = 13` and `k = 6` with message byte `35` in hex. Its chronological bits are `1 0 1 0 1 1`. The compiled [encoder](src/fec/api.cpp#L1261-L1278) produces **`f5 08`**, whose chronological bits are `1 0 1 0 1 1 1 1 0 0 0 1 0`. The top three bits of the last byte are padding.
 
-The sender builds seven independent binary checks. Row reduction identifies the seven parity positions, and the six nonpivot positions carry the message. The stride is nine modulo thirteen. Reading the low six bits of the first wire byte would therefore give the wrong answer.
+For these dimensions the [generator](src/fec/fec_short_wire.hpp#L882-L933) is systematic. The low six bits carry the message. The set bits at positions 0, 2, 4 and 5 select four [parity rows](src/fec/fec_short_wire.hpp#L960-L975). In hexadecimal their XOR is `2e ^ 65 ^ 1a ^ 72 = 23`. Packing those seven parity bits above the message gives `(0x23 << 6) | 0x35 = 0x08f5`.
 
-For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1-L17) can test the check equations immediately. Six free bits also permit a complete 64-word search. Larger short codes use a reliable basis and Box-and-Match. The receiver still needs a way to tell the right message from other valid words.
+For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1706-L1750) can test the check equations immediately. Six free bits also permit a complete 64-word search. Larger short codes use a reliable basis and Box-and-Match. The receiver still needs a way to tell the right message from other valid words.
 
 ### A punctured 512-bit frame
 
@@ -60,9 +61,9 @@ For `(2049, 1024)`, the encoder sends the message and 1,025 parity bits. The dec
 
 ### Optional Sip40 framing
 
-The [framing helpers](src/fec/api.cpp#L1805-L2003) use two 16-byte keys and a 32-bit frame identifier. For k message bits, pack k − 40 payload bits and clear unused high bits before computing the tag. Append the low 40 bits of the result, least significant bit first, and whiten the complete message. This applies even when the payload ends in the middle of a byte.
+The [framing helpers](src/fec/api.cpp#L1397-L1590) use two 16-byte keys and a 32-bit frame identifier. For k message bits, pack k − 40 payload bits and clear unused high bits before computing the tag. Append the low 40 bits of the result, least significant bit first, and whiten the complete message. This applies even when the payload ends in the middle of a byte.
 
-For interoperability, the [tag prefix](src/fec/api.cpp#L472-L548) is 20 bytes initialized to zero. All multibyte integers below are little-endian.
+For interoperability, the [tag prefix](src/fec/api.cpp#L560-L636) is 20 bytes initialized to zero. All multibyte integers below are little-endian.
 
 | Byte offsets | Value |
 | --- | --- |
@@ -73,7 +74,7 @@ For interoperability, the [tag prefix](src/fec/api.cpp#L472-L548) is 20 bytes in
 | 12, 15 | Low and next byte of k respectively |
 | 16–19 | Frame ID |
 
-SipHash-2-4 processes that prefix and the padded payload. [Whitening](src/fec/api.cpp#L403-L470) uses `AG4W`, the low 16 bits each of n and k, the frame ID and a zero-based word counter. Encode counters below 256 in one byte, larger ones in four bytes. XOR each successive eight-byte result into the message and clear the final padding.
+SipHash-2-4 processes that prefix and the padded payload. [Whitening](src/fec/api.cpp#L491-L558) uses `AG4W`, the low 16 bits each of n and k, the frame ID and a zero-based word counter. Encode counters below 256 in one byte, larger ones in four bytes. XOR each successive eight-byte result into the message and clear the final padding.
 
 The [C99 example](docs/USAGE.md#c99-quick-start) uses a null output pointer to check candidates first. Open the accepted frame again to recover the payload.
 

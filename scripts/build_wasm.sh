@@ -6,6 +6,7 @@
 # <out_dir>/bobcat_soft_decision_scalar.wasm  (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, Scalar)
 #
 # Usage: scripts/build_wasm.sh [out_dir]
+# Set WASM_RELAXED_SIMD=ON for an additional *_relaxed_simd128.wasm.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -141,7 +142,7 @@ build_one() {
         -DWASI_SYSROOT="${WASI_SYSROOT}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DBOBCAT_WASM_SIMD128="${simd_opt}" \
-        -DBOBCAT_WASM_RELAXED_SIMD="${BOBCAT_WASM_RELAXED_SIMD:-OFF}" \
+        -DBOBCAT_WASM_RELAXED_SIMD="${3:-OFF}" \
         -DBOBCAT_BUILD_SHARED=OFF \
         -DBOBCAT_BUILD_SOFT_DECISION=ON \
         -DBOBCAT_BUILD_TESTS=OFF \
@@ -181,3 +182,7 @@ build_one() {
 
 build_one simd128 ON
 build_one scalar  OFF
+
+if [[ "${WASM_RELAXED_SIMD:-${BOBCAT_WASM_RELAXED_SIMD:-OFF}}" == ON ]]; then
+    build_one relaxed_simd128 ON ON
+fi
