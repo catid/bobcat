@@ -110,24 +110,31 @@ inline int least(Vec a) {
 #endif
 }
 #endif
-inline int normalize_row(u8 *x, int s) {
+inline int normalize_row(u8 *x, int s, int known = -1) {
     int off = 255;
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON) ||               \
     defined(__wasm_simd128__)
-    Vec a = splat(255), b = a;
-    for (int j = 0; j < s; j += 2 * width) {
-        a = mn(a, load(x + j));
-        b = mn(b, load(x + j + width));
+    if (known >= 0)
+        off = known;
+    else {
+        Vec a = splat(255), b = a;
+        for (int j = 0; j < s; j += 2 * width) {
+            a = mn(a, load(x + j));
+            b = mn(b, load(x + j + width));
+        }
+        off = least(mn(a, b));
     }
-    off = least(mn(a, b));
     if (off)
         for (int j = 0; j < s; j += width) {
             Vec v = load(x + j);
             put(x + j, v - ((Vec)(v != splat(255)) & splat(off)));
         }
 #else
-    for (int j = 0; j < s; j++)
-        off = min2(off, x[j]);
+    if (known >= 0)
+        off = known;
+    else
+        for (int j = 0; j < s; j++)
+            off = min2(off, x[j]);
     for (int j = 0; j < s; j++)
         if (x[j] != 255)
             x[j] -= off;
@@ -306,6 +313,7 @@ struct Search {
     int *rank = nullptr, *offset = nullptr;
     Event *events = nullptr;
     int count = 0, threshold = 0;
+    bool rescore = false;
     static constexpr int capacity = 2048;
     static constexpr u32 invalid = 0xffffffffu;
     int index(int i) const {
@@ -436,8 +444,13 @@ struct Search {
         clear(x, s);
         for (int i = -warm; i < t + warm; i++) {
             int u = i < 0 ? t + i : i < t ? i : i - t;
-            row.plane = i < 0 ? extra : i < t ? plane(i) : extra + u * (s / 8);
-            row.step<false, true>(obs[u], x, y, w.m);
+            // Warm-up decisions are never read during traceback.
+            if (i < 0)
+                row.step<false>(obs[u], x, y, w.m);
+            else {
+                row.plane = i < t ? plane(i) : extra + u * (s / 8);
+                row.step<false, true>(obs[u], x, y, w.m);
+            }
             swap_values(x, y);
             if (((i + 1) & (w.period < w.n ? 3 : 7)) == 0 && normalize_row(x, s) == 255)
                 return false;
@@ -620,8 +633,9 @@ struct Search {
             for (int i = start; i + 1 < top; i++) {
                 auto src = bank + (i - start) * s;
                 row.step<false>(at(i), src, src + s, w.m);
+                // The prefix pass already found this exact minimum.
                 if ((i & 3) == 3)
-                    normalize_row(src + s, s);
+                    normalize_row(src + s, s, offset[i + 1] - offset[i]);
             }
             for (int i = top - 1; i >= start; i--) {
                 if (count >= 1900)
@@ -722,6 +736,39 @@ struct Search {
 #endif
         }
     }
+    // Repeated rings use a common scale for byte metrics. Compare close
+    // closed paths on the original Q4 observations, counting only positions
+    // where their transmitted symbols differ. Keep the first path on ties.
+    __attribute__((noinline)) int best_closed(const Choice *choices, const int *order, int used) const {
+        u8 first[ticks];
+        int best = 0, low = 0;
+        for (int j = 0; j < min2(used, 8); ++j) {
+            const Choice &c = choices[order[j]];
+            if (c.metric > choices[order[0]].metric + 12)
+                break;
+            int x = c.state, delta = 0;
+            for (int i = 0; i < t; ++i) {
+                int b = bit(plane(i), x) ^ bit(c.toggle, i);
+                int sym = row.sym[x & (s / 2 - 1)] ^ (255 * (b ^ (x >> (w.v - 1))));
+                x = (2 * x + b) & (s - 1);
+                if (!j) {
+                    first[i] = u8(sym);
+                    continue;
+                }
+                for (unsigned d = sym ^ first[i]; d; d &= d - 1) {
+                    int h = first_set32(d);
+                    int sign = (sym >> h & 1) ? 1 : -1;
+                    for (int z = 8 * index(i) + h; z < w.n; z += w.period)
+                        delta += sign * q[w.position(z)];
+                }
+            }
+            if (delta < low) {
+                best = j;
+                low = delta;
+            }
+        }
+        return best;
+    }
     __attribute__((noinline)) bool select(Arena a, const u32 *roots, const int *cost) {
         auto dp = a.take<u8>(count * 64);
         prepare(dp);
@@ -785,6 +832,8 @@ struct Search {
             }
             prev = band;
         }
+        if (rescore && used > 1 && choices[order[1]].metric <= choices[order[0]].metric + 12)
+            swap_values(order[0], order[best_closed(choices, order, used)]);
         for (int j = 0; j < used && delivery.calls < 64; j++) {
             const Choice &c = choices[order[j]];
             u8 msg[64] = {};
@@ -1264,7 +1313,10 @@ inline bool decode(const Plan &w, const i8 *q, int tier, u8 *mem, int bytes, u8 
     if (tier == LOW_RAM_32K)
         return compact(w, q, {mem, min2(bytes, 32768)}, d, effort, stage);
     const bool reuse = tier > 0 && ctx && ctx->opts.verify_cb;
-    if (Search{w, q, d, tier}.run({mem, bytes}, reuse))
+    Search search{w, q, d, tier};
+    search.rescore = tier == DEEP && ctx && !ctx->opts.verify_cb && !ctx->opts.known_mask &&
+                     w.k > 40 && w.m == 8 && w.period < w.n;
+    if (search.run({mem, bytes}, reuse))
         return true;
     if (tier != DEEP || w.k > 24 || !ctx || !ctx->opts.verify_cb)
         return false;

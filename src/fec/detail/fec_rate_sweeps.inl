@@ -29,10 +29,44 @@
         return (V)_mm512_subs_epu16((__m512i)a, (__m512i)(correct(b-a) - correct(a+b)));
     }
 
+#elif defined(BOBCAT_HAS_RATE_SWEEPS)
+    static inline V expand_edge(V code) {
+        using K = Kernel;
+        V bias = (code >> 15) ^ K::val(90);
+        bias -= code >> 15;
+        return magnitude(code) > K::val(96) ? (code - bias) * 16 : code;
+    }
+
+    static inline V merge_pair(V a, V b) {
+#if BOBCAT_FEC_TU_ISA == 4
+        // Both correction curves change only after even arguments.
+        // Index ceil(x/2) for the gap and sum in one table lookup.
+        alignas(16) static constexpr Byte table[32] = {
+            11,9,9,8,8,6,6,5,5,3,3,3,3,2,2,2,2,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0};
+        auto lo = vqrshrn_n_u16((uint16x8_t)(b - a), 1);
+        auto ix = vqrshrn_high_n_u16(lo, (uint16x8_t)(a + b), 1);
+        auto vals = vqtbl2q_u8(vld1q_u8_x2(table), ix);
+        auto delta = vsubl_u8(vget_low_u8(vals), vget_high_u8(vals));
+        return (V)vqsubq_u16((uint16x8_t)a, delta);
+#else
+        auto correct = [](V x) {
+            auto diff = [&](int n) { return (V)wasm_u16x8_sub_sat(wasm_i16x8_splat(n), (v128_t)x); };
+            return (diff(20) >> 2) + (diff(48) >> 3);
+        };
+        return (V)wasm_u16x8_sub_sat((v128_t)a, (v128_t)(correct(b - a) - correct(a + b)));
+#endif
+    }
+#endif
+
+#ifdef BOBCAT_HAS_RATE_SWEEPS
     // Preserve the four order statistics and the order of all box
     // corrections. The wrap offsets serve both halves of the update.
-    template <bool words>
-    __attribute__((noinline)) void packed_row(int first, int degree, const uint32_t *index, Llr *memory, T *temp) const {
+    template <bool words, bool variable = false>
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#endif
+    __attribute__((noinline)) void packed_row(int first, int degree, const uint32_t *index,
+                                              Llr *memory, T *temp, int damping = 1) const {
         using K = Kernel;
         const int size = z;
         auto *base = x;
@@ -42,7 +76,11 @@
             if constexpr (words)
                 return K::load(q);
             else
+#ifdef WIDE
                 return (V)_mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)q));
+#else
+                return extend(q);
+#endif
         };
         for (int l = 0; l < size; l += lanes) {
             auto *off = index + l / lanes * degree;
@@ -113,6 +151,7 @@
                     auto *q = m + j * lanes;
                     V v = K::load(temp + j * lanes), w = magnitude(v);
                     V h = w == a ? ma : (w == b2 ? mb : (w == c ? mc : (w == d ? md : rest)));
+#ifdef WIDE
                     auto zero = _mm512_setzero_si512();
                     auto dir = (__m512i)(sign ^ v);
                     auto prev = (__m512i)old(q);
@@ -121,7 +160,10 @@
                     auto neg = _mm512_movepi16_mask(dir);
                     if constexpr (!central)
                         h = K::lo(h, K::val(511));
-                    h = (V)_mm512_mask_avg_epu16((__m512i)h, change, (__m512i)h, zero);
+                    if constexpr (variable)
+                        h = (V)_mm512_mask_sub_epi16((__m512i)h, change, (__m512i)h, (__m512i)K::shr(h, damping));
+                    else
+                        h = (V)_mm512_mask_avg_epu16((__m512i)h, change, (__m512i)h, zero);
                     // 1448 = 96*16 - 88. The signed byte code and the
                     // decoded word include the same 511 to 512 rounding.
                     V code = central ? h : K::lo(h, K::shr(h + K::val(1448), 4));
@@ -133,10 +175,30 @@
                     else
                         _mm512_mask_cvtepi16_storeu_epi8(
                             q, ~0u, _mm512_mask_sub_epi16((__m512i)code, neg, zero, (__m512i)code));
+#else
+                    V neg = (sign ^ v) >> 15;
+                    V prev = old(q);
+                    if constexpr (!central)
+                        h = K::lo(h, K::val(511));
+                    h -= ((prev ^ neg) < neg) ? K::shr(h, variable ? damping : 1) : K::val(0);
+                    if constexpr (!words) {
+                        V code = central ? h : K::lo(h, (h + K::val(1448)) >> 4);
+                        store(q, (code ^ neg) - neg);
+                    }
+                    if constexpr (!central)
+                        h = h > K::val(96) ? (h + K::val(8)) & K::val(-16) : h;
+                    V value = (h ^ neg) - neg;
+                    if constexpr (words)
+                        K::put(q, value);
+#endif
                     K::put(base + off[j], v + value);
                 }
             };
+#ifdef WIDE
             if (!_mm512_cmpgt_epi16_mask((__m512i)b2, _mm512_set1_epi16(96)))
+#else
+            if (!negative(K::val(96) - b2))
+#endif
                 write.template operator()<true>();
             else
                 write.template operator()<false>();
@@ -144,9 +206,11 @@
         mirror(first, degree);
     }
 
-    // Reuse column offsets across forward sweeps. Only the first,
-    // unbranched interval borrows the tail of the caller's arena.
-    __attribute__((noinline)) void packed_sweeps(int sweeps, int available) const {
+    // Recompute strip offsets once per pass. When a checkpoint is live,
+    // both posterior and edge messages must stay within the saved count.
+    template <bool retain = false>
+    __attribute__((noinline)) bool packed_sweeps(int sweeps, int available, bool backward = false,
+                                                bool alternate = false, int damping = 1) const {
         auto *data = reinterpret_cast<Byte *>(x) + ((available - 4 * (z / lanes) * b.size()) & -64);
         auto *index = reinterpret_cast<uint32_t *>(data);
         auto *temp = reinterpret_cast<T *>(data - work);
@@ -162,7 +226,10 @@
                 }
             }
         }
-        int spare = int(data - reinterpret_cast<Byte *>(x)) - count - work;
+        // Replays can only use the bytes cleared by reset. If the table
+        // would overlap the expanded edges, store fewer rows as words.
+        const int room = int(data - reinterpret_cast<Byte *>(x)) - work;
+        const int spare = retain ? smaller(count, room) - space(b, z) : room - count;
         int split = 0;
         while (split < b.rows() && b.start[split + 1] * z <= spare)
             ++split;
@@ -171,19 +238,33 @@
         // Only the additional bytes beyond the reset area need clearing.
         int limit = b.start[split] * z;
         auto *wide = msg + (b.size() - b.start[split]) * z;
-        memset(buf, 0, limit);
+        if constexpr (!retain)
+            memset(buf, 0, limit);
         for (int step = 0; step < sweeps; ++step) {
-            for (int r = 0; r < b.rows(); ++r) {
+            bool reverse = retain && (backward || (alternate && !(step & 1)));
+            for (int j = 0; j < b.rows(); ++j) {
+                int r = reverse ? b.rows() - 1 - j : j;
                 int first = b.start[r];
                 int degree = b.start[r + 1] - first;
-                if (r < split)
-                    packed_row<true>(first, degree, index + first * strips, wide + 2 * first * z, temp);
-                else
-                    packed_row<false>(first, degree, index + first * strips, msg + (first * z - limit), temp);
+                auto *at = index + first * strips;
+                if (r < split) {
+                    auto *q = wide + 2 * first * z;
+                    if (retain && damping != 1)
+                        packed_row<true, true>(first, degree, at, q, temp, damping);
+                    else
+                        packed_row<true>(first, degree, at, q, temp);
+                } else {
+                    auto *q = msg + (first * z - limit);
+                    if (retain && damping != 1)
+                        packed_row<false, true>(first, degree, at, q, temp, damping);
+                    else
+                        packed_row<false>(first, degree, at, q, temp);
+                }
             }
             if (!residual())
-                return;
+                return true;
         }
+        return false;
     }
 #endif
 
@@ -919,7 +1000,7 @@
 
     __attribute__((noinline)) void byte_row(int pos, int degree, const Params &t) const {
 #ifdef WIDE
-        if (in.n >= 32768 && 10 * in.k >= 7 * in.n && !b.E && t.gap && t.damp == 1 && degree > 3) {
+        if (!b.E && t.gap && t.damp == 1 && degree > 3) {
             int j = 0;
             for (; j < degree; ++j) {
                 int c = b.edge[pos + j].col;
@@ -2218,7 +2299,17 @@
         return done(single && gate.offer(out));
     }
 
-#ifdef WIDE
+#ifdef BOBCAT_HAS_RATE_SWEEPS
+    bool long_lift() const {
+#ifndef WIDE
+        // SIMD128 uses eight strips at z=64. Build their offsets from
+        // the rotations instead of assuming the two AVX-512 strips.
+        if (in.mid_lift())
+            return true;
+#endif
+        return in.n > 8192 || (in.n > 4096 && z >= 128);
+    }
+
     // Write a whole column in its natural order. Two copies at the
     // cut give the rolling layout without per-lane rotation arithmetic.
     __attribute__((noinline)) void long_reset(int scale) const {
@@ -2226,6 +2317,7 @@
         memset(x, 0, count);
         const int parity = in.length - in.k;
         auto fix = [&](const Llr *q) {
+#ifdef WIDE
 #ifdef __clang__
             // Broadcast at the use site. Otherwise the vector may
             // be saved across the scalar repeat-handling loop.
@@ -2240,6 +2332,19 @@
             };
             auto lo = half(_mm512_castsi512_si256(a)), hi = half(_mm512_extracti64x4_epi64(a, 1));
             return (V)_mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+#else
+            using W = BP<int16_t>;
+            auto half = [&](const Llr *src) {
+                auto v = W::hi(Decoder<int16_t>::extend(src), W::val(-127));
+                return (v * W::val(scale) + W::val(8) + (v >> 15)) >> 4;
+            };
+            auto lo = half(q), hi = half(q + W::L);
+#if BOBCAT_FEC_TU_ISA == 4
+            return (V)vcombine_s8(vmovn_s16(lo), vmovn_s16(hi));
+#else
+            return (V)wasm_i8x16_narrow_i16x8(lo, hi);
+#endif
+#endif
         };
         auto value = [&](int i) {
             int a = in.value(i);
@@ -2259,11 +2364,10 @@
                     K::put(dst + i, fix(in.y.soft + off + i));
             for (; i < len; ++i)
                 dst[i] = value(off + i);
-            for (int j = len; j < z; j += lanes) {
-                int left = z - j;
-                auto mask = left >= lanes ? ~0ULL : (1ULL << left) - 1;
-                _mm512_mask_storeu_epi8(dst + j, mask, _mm512_set1_epi8(-128));
-            }
+            // A partial last store can extend into the second copy.
+            // The cut loop below refreshes the prefix before reading it.
+            for (int j = len; j < z; j += lanes)
+                K::put(dst + j, K::val(-128));
         }
         if (!full_parity) {
             // Advance in parity order within each residue class.
@@ -2303,6 +2407,9 @@
     // value is 16 * (code - sign(code) * 90). Decode with one masked
     // shift and keep the original byte for sign-reversal damping.
     template <int D>
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#endif
     __attribute__((noinline)) void long_word(int first, int degree, int damping) const {
         using K = Kernel;
         const int d = D ? D : degree;
@@ -2315,9 +2422,13 @@
             for (int j = 0; j < d; ++j) {
                 at[j] = start[j] + l - (p.rotation[first + j] + l >= z ? z : 0);
                 V code = extend(m + j * z);
+#ifdef WIDE
                 auto large = _mm512_cmpgt_epi16_mask((__m512i)K::mag(code), _mm512_set1_epi16(96));
                 V bias = code < K::val(0) ? K::val(-90) : K::val(90);
                 V prev = (V)_mm512_mask_slli_epi16((__m512i)code, large, (__m512i)(code - bias), 4);
+#else
+                V prev = expand_edge(code);
+#endif
                 V q = K::load(x + at[j]) - prev;
                 K::put(buf + j * lanes, q);
                 sign ^= q;
@@ -2327,21 +2438,35 @@
                 u = K::lo(u, y);
                 a = K::lo(a, h);
             }
-            V au = combine(a, u), ma = combine(combine(u, v), w), mu = combine(combine(a, v), w);
-            V mv = combine(au, w), mw = combine(au, v), vw = combine(v, w);
-            V other = D == 4 ? mw : combine(K::lo(au, vw), K::hi(au, vw));
-            for (int j = 0; j < d; ++j) {
-                V q = K::load(buf + j * lanes), h = K::mag(q);
-                V r = h == a ? ma : h == u ? mu : h == v ? mv : h == w ? mw : other;
-                r = K::lo(r, K::val(511));
-                V neg = K::shr(sign ^ q, 15);
-                V old = extend(m + j * z);
-                r -= ((old ^ neg) < neg) ? K::shr(r, damping) : K::val(0);
-                V code = K::lo(r, K::shr(r + K::val(1448), 4));
-                V rounded = r > K::val(96) ? (r + K::val(8)) & K::val(-16) : r;
-                store(m + j * z, (code ^ neg) - neg);
-                K::put(x + at[j], q + ((rounded ^ neg) - neg));
-            }
+            auto pair = [](V left, V right) {
+#ifdef WIDE
+                return combine<true>(left, right);
+#else
+                return merge_pair(left, right);
+#endif
+            };
+            V au = pair(a, u), ma = pair(pair(u, v), w), mu = pair(pair(a, v), w);
+            V mv = pair(au, w), mw = pair(au, v), vw = pair(v, w);
+            V other = D == 4 ? mw : pair(K::lo(au, vw), K::hi(au, vw));
+            auto update = [&]<bool central>() {
+                for (int j = 0; j < d; ++j) {
+                    V q = K::load(buf + j * lanes), h = magnitude(q);
+                    V r = h == a ? ma : h == u ? mu : h == v ? mv : h == w ? mw : other;
+                    if constexpr (!central)
+                        r = K::lo(r, K::val(511));
+                    V neg = K::shr(sign ^ q, 15);
+                    V old = extend(m + j * z);
+                    r -= ((old ^ neg) < neg) ? K::shr(r, damping) : K::val(0);
+                    V code = central ? r : K::lo(r, K::shr(r + K::val(1448), 4));
+                    V rounded = central ? r : (r > K::val(96) ? (r + K::val(8)) & K::val(-16) : r);
+                    store(m + j * z, (code ^ neg) - neg);
+                    K::put(x + at[j], q + ((rounded ^ neg) - neg));
+                }
+            };
+            if (!negative(K::val(96) - u))
+                update.template operator()<true>();
+            else
+                update.template operator()<false>();
         }
         mirror(first, d);
     }
@@ -2349,8 +2474,10 @@
     // A rolling row that sees no shortened data never carries the -128
     // sentinel. Punctures and auxiliary columns start at zero.
     __attribute__((noinline)) void long_byte(int first, int d, const Params &t) const {
-        if (in.n >= 32768 && 10 * in.k >= 7 * in.n)
+#ifdef WIDE
+        if (b.K > b.P)
             return byte_row(first, d, t);
+#endif
         for (int j = first; j < first + d; ++j) {
             int col = b.edge[j].col;
             if (col < b.K && (col < in.first || (col - in.first + 1) * z > in.k)) {
@@ -2358,17 +2485,32 @@
                 return;
             }
         }
+#ifdef WIDE
         switch (d) {
         case 3: return quick<3>(first, t);
         case 4: return quick<4>(first, t);
         case 5: return quick<5>(first, t);
         case 6: return quick<6>(first, t);
-        default:
-            Kernel::template row<0, 0, Address, true>(x, msg + first * z, buf, map.link + first, d, z, t);
+        default: break;
         }
+#endif
+        Kernel::template row<0, 0, Address, true>(x, msg + first * z, buf, map.link + first, d, z, t);
     }
 
     __attribute__((noinline)) bool long_pass(const Params &t, int steps, bool backward, bool alternate, int damping) const {
+        if constexpr (!small) {
+            if (b.K > b.P && !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)) {
+                // Above 61440 lifted edges no branch checkpoint exists.
+                // Otherwise reserve both copies and the work area between
+                // them, even before sign probes start. The layout must
+                // be identical across tiers and damping changes.
+                const int available = BOBCAT_SCRATCH_MAX_DEFAULT_BYTES - stateOffset(in.k);
+                const int edges = b.size() * z;
+                const int state = edges > 61440 ? space(b, z) : 2 * count + work;
+                if (state + work + 4 * (edges / lanes) + 64 <= available)
+                    return packed_sweeps<true>(steps, available, backward, alternate, damping);
+            }
+        }
         bool words = !small && count > space(b, z);
         for (int i = 0; i < steps; ++i) {
             bool reverse = !small && (backward || (alternate && !(i & 1)));

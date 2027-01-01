@@ -560,6 +560,14 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
     for (int j = 0; j < h; j++) {
         int l = a[back ? 2 * j : j], r = a[back ? 2 * j + 1 : j + h];
         int c = o.tab[t.sym[j]];
+        if constexpr (!emit) {
+            // Saturation commutes with min. Only the winning costs are
+            // needed on these passes. Both branches share the complement.
+            int d = o.mag - c;
+            z[back ? j : 2 * j] = smaller(255, smaller(l + c, r + d));
+            z[back ? j + h : 2 * j + 1] = smaller(255, smaller(l + d, r + c));
+            continue;
+        }
         for (int k = 0; k < 2; k++) {
             int p = smaller(255, l + c), q = smaller(255, r + o.mag - c);
             int i = back ? j + k * h : 2 * j + k;
@@ -650,9 +658,15 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
             _mm_store_si128((__m128i *)(a + j), _mm_sub_epi8(u, shift));
         }
 #else
-    int off = 255;
-    for (int i = 0; i < n; i++)
-        off = smaller(off, int(a[i]));
+    // All state counts are multiples of four.
+    int p = 255, q = 255, r = 255, t = 255;
+    for (int i = 0; i < n; i += 4) {
+        p = smaller(p, int(a[i]));
+        q = smaller(q, int(a[i + 1]));
+        r = smaller(r, int(a[i + 2]));
+        t = smaller(t, int(a[i + 3]));
+    }
+    int off = smaller(smaller(p, q), smaller(r, t));
     if (off)
         for (int i = 0; i < n; i++)
             if (a[i] != 255)
@@ -1130,7 +1144,14 @@ struct Engine {
                 return -1;
             offset[i + 1] = offset[i] + off;
         }
-        if (cap <= 20 && quick(x, bank)) {
+        bool replay_endpoint = cap <= 20;
+#ifdef __AVX512BW__
+        // For a checked ring in Best mode quick only traces the first
+        // endpoint. The survivor already traced that same strict winner.
+        if (check.policy == Policy::Best && w.r && w.n > 256 && w.scale_repeats() && w.k > 32)
+            replay_endpoint = false;
+#endif
+        if (replay_endpoint && quick(x, bank)) {
             early = true;
             return -1;
         }
@@ -1393,6 +1414,60 @@ struct Engine {
         }
         return true;
     }
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+    // A second, bounded walk on the same graph leaves the incumbent
+    // and the arena allocation unchanged. Compare only closed paths on
+    // the repeated four-output ring, before rounding the observations.
+    __attribute__((noinline)) void compare_closed() {
+        Candidate *original = list;
+        const Candidate *best = original;
+        Candidate extra[3];
+        int work = 3000, next = g.high + 1;
+        list = extra;
+        count = 0;
+        cap = 3;
+        select(work, 0, smaller(g.high, best->d + 8), next);
+        u8 first[T];
+        int delta = 0;
+        for (int j = -1; j < count; ++j) {
+            const Candidate &c = j < 0 ? *original : extra[order[j]];
+            if (j >= 0 && c.state == original->state &&
+                !__builtin_memcmp(c.toggle, original->toggle, (len + 7) / 8))
+                continue;
+            int x = c.state, cost = 0;
+            for (int i = 0; i < len; ++i) {
+#ifdef __ARM_NEON
+                int u = ((plane(i)[x] >> (i & 7)) & 1) ^ bit(c.toggle, i);
+#else
+                int u = bit(plane(i), x) ^ bit(c.toggle, i);
+#endif
+                int y = w.symbol(2 * x + u);
+                x = (2 * x + u) & w.mask;
+                if (j < 0) {
+                    first[i] = u8(y);
+                    continue;
+                }
+                for (unsigned d = first[i] ^ y; d; d &= d - 1) {
+                    int h = first_set32(d);
+                    for (int z = 4 * index(i) + h; z < w.n; z += w.period)
+                        cost += (y >> h & 1) ? q[z * w.stride % w.n] : -q[z * w.stride % w.n];
+                }
+            }
+            if (cost < delta) {
+                delta = cost;
+                best = &c;
+            }
+        }
+        list = original;
+        if (best != original) {
+            list->state = list->target = best->state;
+            list->d = best->d;
+            __builtin_memcpy(list->toggle, best->toggle, (len + 7) / 8);
+        }
+        order[0] = 0;
+        cap = count = 1;
+    }
+#endif
     __attribute__((noinline)) CONTROL bool replay() {
         for (int l = 0; l < count; l += 4) {
             Candidate *group[4];
@@ -1585,6 +1660,11 @@ struct Engine {
             int next = g.high + 1;
             if (!select(work, lo, hi, next))
                 return false;
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+            if (count && mode == DEEP && check.policy == Policy::Best && w.n > 256 &&
+                w.scale_repeats() && w.k > 32)
+                compare_closed();
+#endif
             if (replay())
                 return true;
             if (check.limited || next > g.high || count == cap || check.calls >= cap || hi == g.high)

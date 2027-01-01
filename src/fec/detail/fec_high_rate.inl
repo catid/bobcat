@@ -431,12 +431,16 @@ struct Beliefs {
     Arc *arc;
     Soft *x, *sum, *sign;
     Llr *msg;
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
     // A block occurs once per layer. Cache the extrinsic values
     // contiguously to avoid a masked scatter followed by wider loads.
     Soft *row = nullptr;
     int cached = 0;
     void cache_row(Arena mem) {
+        // refine() may have reused the entire previous cache for
+        // its queue and saved BP state. Drop it before any early exit.
+        cached = 0;
+        row = nullptr;
         if (g.width(0) > 16)
             return;
         int count = 0;
@@ -445,7 +449,21 @@ struct Beliefs {
         // This buffer expires before the next search. It cannot
         // affect the choice of a basis or the number of trials.
         int w = g.width(0) <= 8 ? 8 : 16;
+#ifndef WIDE
+        // Cache both q and phi, with two padded check arrays before q.
+        if (!mem.take<Soft>(64))
+            return;
+        w *= 2;
+#endif
         cached = std::min(count, std::max(0, (mem.left / 2 - 32) / w));
+#if BOBCAT_FEC_TU_ISA == 4
+        // A partial cache leaves the remaining arcs on the scalar tail.
+        // Keep the general NEON pass when a full layer does not fit.
+        if (cached < count) {
+            cached = 0;
+            return;
+        }
+#endif
         row = mem.take<Soft>(w * cached + 32);
         if (!row)
             cached = 0;
@@ -630,7 +648,7 @@ struct Beliefs {
         Byte lo[4][32]{};
         Byte high[32]{};
         Byte inv[4][32]{};
-        Byte c15[32]{};
+        Byte bias[32]{};
         Byte c16_8[32]{};
         Soft c63[16]{};
         Soft c8192[16]{};
@@ -653,7 +671,9 @@ struct Beliefs {
                 c48[i] = 48;
             }
             for (int i = 0; i < 32; ++i) {
-                c15[i] = 15;
+                // The low nibble survives. Saturation sets the shuffle
+                // disable bit for every byte outside this 16-entry slice.
+                bias[i] = 112;
                 c16_8[i] = 16;
             }
         }
@@ -670,17 +690,17 @@ struct Beliefs {
 #endif
         __m256i mag = _mm256_min_epi16(_mm256_abs_epi16(q), ld256_tbl(tb->c63));
         __m256i u = _mm256_packus_epi16(mag, mag);
-        __m256i m0 = _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15)));
+        __m256i m0 = _mm256_adds_epu8(u, ld256_tbl(tb->bias));
         __m256i lo_b = _mm256_shuffle_epi8(ld256_tbl(tb->lo[0]), m0);
         __m256i hi_b = _mm256_shuffle_epi8(ld256_tbl(tb->high), m0);
         __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(
             lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[1]),
-                                      _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+                                      _mm256_adds_epu8(d, ld256_tbl(tb->bias))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(
             lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[2]),
-                                      _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+                                      _mm256_adds_epu8(d, ld256_tbl(tb->bias))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[3]), d));
         return _mm256_unpacklo_epi8(lo_b, hi_b);
@@ -698,15 +718,15 @@ struct Beliefs {
         i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 7), ld256_tbl(tb->c48)));
         __m256i u = _mm256_packus_epi16(i, i);
         __m256i mag_b = _mm256_shuffle_epi8(ld256_tbl(tb->inv[0]),
-                                            _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15))));
+                                            _mm256_adds_epu8(u, ld256_tbl(tb->bias)));
         __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(
             mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[1]),
-                                       _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+                                       _mm256_adds_epu8(d, ld256_tbl(tb->bias))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(
             mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[2]),
-                                       _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+                                       _mm256_adds_epu8(d, ld256_tbl(tb->bias))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[3]), d));
         __m256i mag = _mm256_unpacklo_epi8(mag_b, _mm256_setzero_si256());
@@ -808,17 +828,24 @@ struct Beliefs {
         auto a = vqtbl4_u8(lo, index), b = vqtbl1_u8(high, index);
         return vreinterpretq_s16_u16(vaddq_u16(vmovl_u8(a), vshll_n_u8(b, 8)));
     }
-    template <int damp>
-    static int16x8_t update8(int16x8_t t, int16x8_t signs, int16x8_t m, uint8x16x4_t inv) {
+    static int16x8_t index8(int16x8_t t) {
         auto i = vminq_s16(t, vaddq_s16(vshrq_n_s16(t, 3), vdupq_n_s16(16)));
         i = vminq_s16(i, vaddq_s16(vshrq_n_s16(t, 5), vdupq_n_s16(32)));
         i = vminq_s16(i, vaddq_s16(vshrq_n_s16(t, 7), vdupq_n_s16(48)));
-        auto mag = vreinterpretq_s16_u16(vmovl_u8(vqtbl4_u8(inv, vqmovun_s16(i))));
+        return i;
+    }
+    template <int damp> static int16x8_t finish8(int16x8_t mag, int16x8_t signs, int16x8_t m) {
         auto neg = vshrq_n_s16(signs, 15);
         auto h = vsubq_s16(veorq_s16(mag, neg), neg);
         auto d = vmulq_n_s16(vsubq_s16(m, h), damp);
         d = vaddq_s16(d, vandq_s16(vshrq_n_s16(d, 15), vdupq_n_s16(15)));
         return vaddq_s16(h, vshrq_n_s16(d, 4));
+    }
+    template <int damp>
+    static int16x8_t update8(int16x8_t t, int16x8_t signs, int16x8_t m, uint8x16x4_t inv) {
+        auto i = index8(t);
+        auto mag = vreinterpretq_s16_u16(vmovl_u8(vqtbl4_u8(inv, vqmovun_s16(i))));
+        return finish8<damp>(mag, signs, m);
     }
 #elif BOBCAT_FEC_TU_ISA == 5
     static inline v128_t tbl64_wasm(v128_t u, v128_t t0, v128_t t1, v128_t t2, v128_t t3) {
@@ -1383,6 +1410,173 @@ struct Beliefs {
         }
     }
 #endif
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+    // Cache one full layer of extrinsics and their phi values. Only
+    // complete data arcs enter the vector loops. Each visits a distinct
+    // variable block, so x can stay untouched until the second pass.
+    template <int W, int damp> static __attribute__((noinline)) void cached_rows(Beliefs &b) {
+        using K = Lanes;
+        constexpr int step = W == 8 && K::L == 16 ? 2 : 1;
+        constexpr int stride = W * step;
+        constexpr int slots = (stride + K::L - 1) / K::L * K::L;
+#if BOBCAT_FEC_TU_ISA == 4
+        static constexpr Tables table;
+        auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
+        auto high = vld1q_u8(table.high);
+#endif
+        auto *m = b.msg;
+        for (int r = 0; r < 16; ++r) {
+            int first = b.first[r], last = b.first[r + 1];
+            int end = std::min(last - 3 - int(b.g.lag), first + b.cached);
+            int start = first;
+            // Duplicate the check at the wrap. A 12-symbol load can
+            // read four extra entries within x and msg: parity symbols
+            // and staircase edges always follow the data. The padded
+            // lanes contribute neither sign nor phi and are never stored
+            // to the posterior or message arrays.
+            Soft *mag = b.row - 64, *sign = b.row - 32;
+            memset(mag, 0, 64 * sizeof(Soft));
+            auto u = m;
+            auto *qbuf = b.row;
+            for (; start + step <= end; start += step, u += stride, qbuf += 2 * slots) {
+                const auto *a = b.arc + start;
+                for (int j = 0; j < slots; j += K::L) {
+                    auto v = b.x + a->base + j;
+                    auto q = K::load(v);
+#if BOBCAT_FEC_TU_ISA == 2
+                    if constexpr (step == 2)
+                        q = (K::V)_mm256_inserti128_si256((__m256i)q,
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(b.x + a[1].base)), 1);
+#endif
+                    q -= K::extend(u + j);
+                    if constexpr (W == 12) {
+                        if (j + K::L > W) {
+#if BOBCAT_FEC_TU_ISA == 2
+                            q = (K::V)_mm256_blend_epi32((__m256i)q, _mm256_set1_epi16(63), 0xc0);
+#else
+                            q = vcombine_s16(vget_low_s16(q), vdup_n_s16(63));
+#endif
+                        }
+                    }
+#if BOBCAT_FEC_TU_ISA == 2
+                    auto p = K::lookup(q);
+#else
+                    auto p = lookup8(q, lo, high);
+#endif
+                    K::put(qbuf + j, q);
+                    K::put(qbuf + slots + j, p);
+#if BOBCAT_FEC_TU_ISA == 2
+                    if constexpr (step == 2) {
+                        for (int h = 0; h < 2; ++h) {
+                            auto s = reinterpret_cast<__m128i *>(sign + a[h].turn);
+                            auto t = reinterpret_cast<__m128i *>(mag + a[h].turn);
+                            auto x = h ? _mm256_extracti128_si256((__m256i)q, 1) : _mm256_castsi256_si128((__m256i)q);
+                            auto y = h ? _mm256_extracti128_si256((__m256i)p, 1) : _mm256_castsi256_si128((__m256i)p);
+                            _mm_storeu_si128(s, _mm_xor_si128(_mm_loadu_si128(s), x));
+                            _mm_storeu_si128(t, _mm_adds_epi16(_mm_loadu_si128(t), y));
+                        }
+                        continue;
+                    }
+#endif
+                    auto s = sign + a->turn + j, t = mag + a->turn + j;
+#if BOBCAT_FEC_TU_ISA == 2
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(s), (__m256i)(K::load(s) ^ q));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(t),
+                                        _mm256_adds_epi16((__m256i)K::load(t), (__m256i)p));
+#else
+                    vst1q_s16(s, veorq_s16(K::load(s), q));
+                    vst1q_s16(t, vqaddq_s16(K::load(t), p));
+#endif
+                }
+            }
+            for (int j = 0; j < W; ++j) {
+                mag[j] = Soft(std::min(8192, mag[j] + mag[j + W]));
+                sign[j] ^= sign[j + W];
+            }
+            for (int e = start; e < last; ++e) {
+                int len = b.length(e, r), t = b.arc[e].turn;
+                auto v = b.x + b.arc[e].base;
+                for (int j = 0; j < len; ++j) {
+                    auto q = v[j] = Soft(v[j] - *u++);
+                    sign[t] ^= q;
+                    mag[t] = Soft(std::min(8192, mag[t] + lookup(q)));
+                    if (++t == W)
+                        t = 0;
+                }
+            }
+            for (int j = 0; j < W; ++j) {
+                mag[j + W] = mag[j];
+                sign[j + W] = sign[j];
+            }
+            qbuf = b.row;
+            for (int e = first; e < start; e += step, m += stride, qbuf += 2 * slots) {
+                const auto *a = b.arc + e;
+                for (int j = 0; j < slots; j += K::L) {
+                    auto q = K::load(qbuf + j), p = K::load(qbuf + slots + j);
+                    auto read = [&](const Soft *v) {
+                        auto x = K::load(v + a->turn + j);
+#if BOBCAT_FEC_TU_ISA == 2
+                        if constexpr (step == 2)
+                            x = (K::V)_mm256_inserti128_si256((__m256i)x,
+                                _mm_loadu_si128(reinterpret_cast<const __m128i *>(v + a[1].turn)), 1);
+#endif
+                        return x;
+                    };
+                    auto t = read(mag) - p, s = read(sign) ^ q;
+                    auto prev = K::extend(m + j);
+#if BOBCAT_FEC_TU_ISA == 2
+                    auto h = K::update<damp>(t, s, prev);
+#else
+                    auto h = update8<damp>(t, s, prev, inv);
+#endif
+                    auto out = q + h;
+                    auto v = b.x + a->base + j;
+                    if constexpr (step == 2) {
+#if BOBCAT_FEC_TU_ISA == 2
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(v), _mm256_castsi256_si128((__m256i)out));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(b.x + a[1].base),
+                                         _mm256_extracti128_si256((__m256i)out, 1));
+#endif
+                    } else if constexpr (W == 12) {
+                        if (j + K::L > W) {
+#if BOBCAT_FEC_TU_ISA == 2
+                            auto low = _mm256_castsi256_si128((__m256i)out);
+                            auto high = _mm256_extracti128_si256((__m256i)out, 1);
+                            _mm_storeu_si128(reinterpret_cast<__m128i *>(v), low);
+                            _mm_storel_epi64(reinterpret_cast<__m128i *>(v + 8), high);
+                            auto raw = _mm_packs_epi16(_mm256_castsi256_si128((__m256i)h),
+                                                      _mm256_extracti128_si256((__m256i)h, 1));
+                            _mm_storel_epi64(reinterpret_cast<__m128i *>(m), raw);
+                            _mm_storeu_si32(m + 8, _mm_srli_si128(raw, 8));
+#else
+                            vst1_s16(v, vget_low_s16(out));
+                            auto raw = vmovn_s16(h);
+                            memcpy(m + j, &raw, 4);
+#endif
+                            continue;
+                        }
+                        K::put(v, out);
+                    } else
+                        K::put(v, out);
+                    K::narrow(m + j, h);
+                }
+            }
+            for (int e = start; e < last; ++e) {
+                int len = b.length(e, r), t = b.arc[e].turn;
+                auto v = b.x + b.arc[e].base;
+                for (int j = 0; j < len; ++j, ++t) {
+                    int h = invert(mag[t] - lookup(v[j]));
+                    if ((sign[t] ^ v[j]) < 0)
+                        h = -h;
+                    h += (*m - h) * damp / 16;
+                    *m++ = Llr(h);
+                    v[j] += Soft(h);
+                }
+            }
+        }
+        assert(m == b.msg + b.g.edges());
+    }
+#endif
     template <int damp, bool narrow = false> static __attribute__((noinline)) void sweep(Beliefs &b) {
 #ifdef WIDE
         if (b.g.z == 8 && !(b.g.p % 16))
@@ -1397,6 +1591,17 @@ struct Beliefs {
         }
         if (b.g.width(0) <= 32)
             return short_rows<0, damp, narrow>(b);
+#elif BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+        if constexpr (!narrow) {
+            if (b.cached >= 8 && !(b.g.p % 16)) {
+                if (b.g.z == 12)
+                    return cached_rows<12, damp>(b);
+#if BOBCAT_FEC_TU_ISA == 2
+                if (b.g.z == 8)
+                    return cached_rows<8, damp>(b);
+#endif
+            }
+        }
 #endif
         auto *m = b.msg;
         for (int r = 0; r < 16; ++r) {
@@ -3001,10 +3206,6 @@ template <int D> struct Reencode {
             int j = int(hit >> 16), x = (hit >> 8) & 255, y = hit & 255;
             x = x >= 253 ? 0 : x;
             int value = cost + delta[j] + delta[x] + delta[y] + rebate;
-            // All signed information deltas and the pivot rebate are
-            // included. Remaining pivot magnitudes are nonnegative.
-            if (value >= bound)
-                continue;
             Vec b;
             if constexpr (D == 4) {
                 auto load = [](const Vec &v) {
@@ -3026,12 +3227,14 @@ template <int D> struct Reencode {
             }
             auto lo = _mm512_maskz_mov_epi8(b.w[0], v0);
             lo = _mm512_mask_add_epi8(lo, b.w[1], lo, value_one);
-            auto sum = _mm512_sad_epu8(lo, _mm512_setzero_si512());
             if constexpr (D == 4) {
+                // Unsigned saturation only lowers this preliminary cost.
+                // consider() recomputes the exact sum for each survivor.
                 auto hi = _mm512_maskz_mov_epi8(b.w[2], value_two);
                 hi = _mm512_mask_add_epi8(hi, b.w[3], hi, v3);
-                sum = _mm512_add_epi64(sum, _mm512_sad_epu8(hi, _mm512_setzero_si512()));
+                lo = _mm512_adds_epu8(lo, hi);
             }
+            auto sum = _mm512_sad_epu8(lo, _mm512_setzero_si512());
             value += int(_mm512_reduce_add_epi64(sum));
             if (value < bound)
                 hits[kept++] = hit;
@@ -3123,7 +3326,11 @@ template <int D> struct Reencode {
                 for (int v = 0; v < u && u + v <= reach; ++v) {
                     auto &h = head[m.keys[u] ^ m.keys[v]];
                     // Preserve the first pair or reserved empty pair.
+#ifdef SCALAR
                     h = h && h < 0xfe00 ? h : Id(256 * u + v);
+#else
+                    h = unsigned(h - 1) < 0xfe00u - 1 ? h : Id(256 * u + v);
+#endif
                 }
             if (pass && u <= 170)
                 for (int b = 0; b < bits; ++b) {
@@ -3453,7 +3660,7 @@ static __attribute__((noinline)) void refine(Receiver &f, Arena mem, Beliefs &b,
     } else
         saved = nullptr;
     int shown = INT_MAX;
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
     b.cache_row(mem);
 #endif
     for (int t = 0; t < budget; ++t) {
@@ -3920,7 +4127,7 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
     auto *acc = mem.take<int>(f.n);
     if (acc)
         memset(acc, 0, f.n * sizeof(int));
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
     b.cache_row(mem);
 #endif
     b.reset(f);

@@ -165,6 +165,13 @@ struct Batch {
         if (!paths.init(mem, (batches + 1) * lanes))
             return false;
         int capacity = std::min(384, int(mem.left / (2 * lanes * sizeof(Soft))));
+#ifndef SCALAR
+        // Align the row buffers when slack permits, without changing
+        // the selected width, row capacity or path budget.
+        int pad = (64 - (uintptr_t(mem.data) & 63)) & 63;
+        if (mem.left >= 2 * lanes * capacity * int(sizeof(Soft)) + pad)
+            mem.take<Byte>(pad);
+#endif
         if (capacity > row_capacity) {
             auto both = mem.take<Soft>(2 * lanes * capacity);
             if (both) {
@@ -177,6 +184,71 @@ struct Batch {
     }
 
     static Llr clip(int v) { return Llr(std::min(127, std::max(-127, v))); }
+
+#ifdef WIDE
+    // A full layer fits in 16 lanes for p <= 256. Fold the frozen
+    // contributions in check order and compact the live edges in arc
+    // order. A temporary dword carries vertex, message and check.
+    __attribute__((noinline)) void project_edges(const int *acc) {
+        auto seq = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        auto one = _mm512_set1_epi32(1), zero = _mm512_setzero_si512();
+        int t = 0, live = 0;
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r), start = g.start(r);
+            auto width = _mm512_set1_epi32(w);
+            auto counts = zero, mag = zero, signs = zero;
+            __mmask16 used = (1u << w) - 1;
+            for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
+                int len = b.length(e, r), i = b.arc[e].base;
+                __mmask16 valid = (1u << len) - 1;
+                auto v = _mm512_maskz_loadu_epi32(valid, acc + i);
+                auto m = _mm512_cvtepi8_epi32(_mm_maskz_loadu_epi8(valid, b.msg + t));
+                auto y = _mm512_cvtepi16_epi32(_mm256_maskz_loadu_epi16(valid, b.x + i));
+                t += len;
+                auto q = _mm512_sub_epi32(y, m);
+                auto frozen = _mm512_mask_cmplt_epi32_mask(valid, v, zero);
+                auto active = __mmask16(valid ^ frozen);
+                auto turn = _mm512_set1_epi32(b.arc[e].turn);
+                auto dst = _mm512_add_epi32(seq, turn);
+                dst = _mm512_min_epu32(dst, _mm512_sub_epi32(dst, width));
+                auto src = _mm512_sub_epi32(seq, turn);
+                src = _mm512_min_epu32(src, _mm512_add_epi32(src, width));
+                auto row = _mm512_add_epi32(dst, _mm512_set1_epi32(start));
+                auto label = _mm512_or_si512(_mm512_slli_epi32(row, 24),
+                                             _mm512_slli_epi32(_mm512_and_si512(m, _mm512_set1_epi32(255)), 16));
+                _mm512_mask_compressstoreu_epi32(msg + 4 * live, active, _mm512_or_si512(label, v));
+                unsigned k = active;
+                __asm__("" : "+r"(k));
+                k -= (k >> 1) & 0x5555u;
+                k = (k & 0x3333u) + ((k >> 2) & 0x3333u);
+                k = (k + (k >> 4)) & 0x0f0fu;
+                live += int((k + (k >> 8)) & 31);
+                // lookup32 operates on words. Keep the low word of
+                // each signed dword and discard the sign extension.
+                auto p = _mm512_and_si512(Beliefs::lookup32(q), _mm512_set1_epi32(65535));
+                auto z = _mm512_or_si512(_mm512_and_si512(q, _mm512_set1_epi32(32768)),
+                                         _mm512_srli_epi32(y, 31));
+                mag = _mm512_add_epi32(mag, _mm512_permutexvar_epi32(src, _mm512_maskz_mov_epi32(frozen, p)));
+                signs = _mm512_xor_si512(signs, _mm512_permutexvar_epi32(src, _mm512_maskz_mov_epi32(frozen, z)));
+                counts = _mm512_add_epi32(counts, _mm512_permutexvar_epi32(src, _mm512_maskz_mov_epi32(active, one)));
+            }
+            _mm512_mask_storeu_epi32(begin + start + 1, used, counts);
+            _mm512_mask_cvtepi32_storeu_epi16(sign + start, used, signs);
+            _mm512_mask_cvtepi32_storeu_epi16(sum + start, used, _mm512_min_epi32(mag, _mm512_set1_epi32(8192)));
+        }
+        assert(t == g.edges() && live == edges);
+        begin[0] = 0;
+        for (int r = 0; r < g.p; ++r)
+            begin[r + 1] += begin[r];
+        for (int i = 0; i < live; ++i) {
+            uint32_t entry;
+            memcpy(&entry, msg + 4 * i, 4);
+            int a = begin[entry >> 24]++;
+            index[a] = Id(entry);
+            initial[a] = Llr(entry >> 16);
+        }
+    }
+#endif
 
     bool prepare(Arena &mem, int *acc) {
         int vars[100]{}, links[100]{};
@@ -232,11 +304,14 @@ struct Batch {
                 degree[count] = Byte(g.degree(i));
                 channel[count] = Llr(f.y[i]);
                 acc[i] = count++;
+#ifdef SCALAR
                 g.column(i, [&](int r) { ++begin[r + 1]; });
+#endif
             } else
                 acc[i] = -1;
         }
         assert(count == active);
+#ifdef SCALAR
         for (int r = 0; r < g.p; ++r)
             begin[r + 1] += begin[r];
         assert(begin[g.p] == edges);
@@ -265,6 +340,51 @@ struct Batch {
             }
         }
         assert(t == g.edges());
+#else
+#ifdef WIDE
+        if (g.p <= 256)
+            project_edges(acc);
+        else
+#endif
+        {
+            // The lane messages are dead until reset(). Stage active
+            // edges there in arc order so we can count rows without
+            // regenerating the circulants for each selected variable.
+            int live = 0, t = 0;
+            for (int r = 0; r < 16; ++r) {
+                int w = g.width(r), base = g.start(r);
+                for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
+                    int len = b.length(e, r), lane = b.arc[e].turn;
+                    for (int j = 0; j < len; ++j, ++t) {
+                        int i = b.arc[e].base + j, v = acc[i];
+                        int row = base + lane;
+                        if (++lane == w)
+                            lane = 0;
+                        // Inactive edges overwrite the next record. Even the
+                        // last spare fits: 6*(edges+1) <= lanes*edges for
+                        // at least one edge and 16 or more lanes.
+                        int m = b.msg[t], x0 = b.x[i], q = x0 - m;
+                        Id pair[3] = {Id(row), Id(v), Id(m)};
+                        memcpy(msg + 6 * live, pair, 6);
+                        live += v >= 0;
+                        begin[row + 1] += v >= 0;
+                        sum[row] = Soft(std::min(8192, sum[row] + (Beliefs::lookup(q) & (v >> 31))));
+                        sign[row] ^= Soft(((q & 32768) | (x0 < 0)) & (v >> 31));
+                    }
+                }
+            }
+            assert(t == g.edges() && live == edges);
+            for (int r = 0; r < g.p; ++r)
+                begin[r + 1] += begin[r];
+            for (int i = 0; i < live; ++i) {
+                Id pair[3];
+                memcpy(pair, msg + 6 * i, 6);
+                int a = begin[pair[0]]++;
+                index[a] = pair[1];
+                initial[a] = Llr(pair[2]);
+            }
+        }
+#endif
         for (int r = g.p; r > 0; --r)
             begin[r] = begin[r - 1];
         begin[0] = 0;
@@ -335,7 +455,11 @@ struct Batch {
     __m512i load(const Soft *v) const { return _mm512_maskz_loadu_epi16(mask(), v); }
     __m512i extend(const Llr *v) const { return _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(mask(), v)); }
 #endif
-    template <int damp, int width> static __attribute__((noinline)) void sweep(Batch &a) {
+    template <int damp, int width>
+#if defined(WIDE) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((aligned(64)))
+#endif
+    static __attribute__((noinline)) void sweep(Batch &a) {
         int w = width ? width : a.lanes;
 #ifdef WIDE
         auto read = [](const Soft *v) {
@@ -359,7 +483,7 @@ struct Batch {
     (BOBCAT_FEC_TU_ISA == 5)
         static constexpr Beliefs::Tables table;
 #if BOBCAT_FEC_TU_ISA == 4
-        auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
+        auto lo = vld1q_u8_x4(table.lo);
         auto high = vld1q_u8(table.high);
 #elif BOBCAT_FEC_TU_ISA == 5
         const v128_t lo0 = wasm_v128_load(table.lo + 0), lo1 = wasm_v128_load(table.lo + 16),
@@ -376,9 +500,14 @@ struct Batch {
 #ifdef WIDE
             if constexpr (width == 16) {
                 if (deg <= a.row_capacity) {
+                    // Every phi is nonnegative. Saturating at 32767
+                    // and then clipping once to 8192 is exact.
                     __m512i sum512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sum[r]));
                     __m512i sign512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sign[r]));
                     int k = 0;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 2
+#endif
                     for (; k + 2 <= deg; k += 2) {
                         int j = first + k;
                         auto x0 =
@@ -393,9 +522,9 @@ struct Batch {
                         _mm512_storeu_si512(a.row_q + 16 * k, q01);
                         _mm512_storeu_si512(a.row_phi + 16 * k, phi01);
                         sign512 = _mm512_xor_si512(sign512, q01);
-                        sum512 = _mm512_min_epi16(_mm512_add_epi16(sum512, phi01), _mm512_set1_epi16(8192));
+                        sum512 = _mm512_adds_epi16(sum512, phi01);
                     }
-                    __m256i s256 = _mm256_min_epi16(_mm256_add_epi16(_mm512_castsi512_si256(sum512),
+                    __m256i s256 = _mm256_min_epi16(_mm256_adds_epi16(_mm512_castsi512_si256(sum512),
                                                                      _mm512_extracti64x4_epi64(sum512, 1)),
                                                     _mm256_set1_epi16(8192));
                     __m256i sg256 = _mm256_xor_si256(_mm512_castsi512_si256(sign512),
@@ -410,13 +539,13 @@ struct Batch {
                         s256 = _mm256_min_epi16(_mm256_add_epi16(s256, _mm512_castsi512_si256(phi)),
                                                 _mm256_set1_epi16(8192));
                     }
-                    auto sum = _mm512_inserti64x4(_mm512_castsi256_si512(s256), s256, 1);
-                    auto sign = _mm512_inserti64x4(_mm512_castsi256_si512(sg256), sg256, 1);
+                    auto sum = _mm512_broadcast_i64x4(s256);
+                    auto sign = _mm512_broadcast_i64x4(sg256);
                     k = 0;
                     for (; k + 2 <= deg; k += 2) {
                         int j = first + k;
-                        if (a.index[j] == a.index[j + 1])
-                            break;
+                        // Each data block appears once per layer. The
+                        // staircase arcs have distinct parity blocks.
                         auto q01 = _mm512_loadu_si512(a.row_q + 16 * k);
                         auto phi01 = _mm512_loadu_si512(a.row_phi + 16 * k);
                         auto m01 = _mm512_cvtepi8_epi16(
@@ -447,6 +576,9 @@ struct Batch {
             }
             auto sum = _mm512_set1_epi16(a.sum[r]), sign = _mm512_set1_epi16(a.sign[r]);
             if (deg <= a.row_capacity) {
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 4
+#endif
                 for (int k = 0; k < deg; ++k) {
                     int j = first + k;
                     auto q = _mm512_sub_epi16(read(a.x + w * a.index[j]), extend(a.msg + w * j));
@@ -454,8 +586,9 @@ struct Batch {
                     put(a.row_q + w * k, q);
                     put(a.row_phi + w * k, phi);
                     sign = _mm512_xor_si512(sign, q);
-                    sum = _mm512_min_epi16(_mm512_add_epi16(sum, phi), _mm512_set1_epi16(8192));
+                    sum = _mm512_adds_epi16(sum, phi);
                 }
+                sum = _mm512_min_epi16(sum, _mm512_set1_epi16(8192));
                 for (int k = 0; k < deg; ++k) {
                     int j = first + k;
                     auto m = a.msg + w * j;
@@ -620,27 +753,55 @@ struct Batch {
             }
 #elif BOBCAT_FEC_TU_ISA == 4
             if (deg <= a.row_capacity) {
-                for (int lane = 0; lane < w; lane += 8) {
-                    auto sum = vdupq_n_s16(a.sum[r]), sign = vdupq_n_s16(a.sign[r]);
+                // Two sets of eight words share each 16-byte table lookup.
+                for (int lane = 0; lane < w; lane += 16) {
+                    auto s0 = vdupq_n_s16(a.sign[r]), s1 = s0;
+                    auto u0 = vdupq_n_s16(a.sum[r]), u1 = u0;
                     for (int k = 0; k < deg; ++k) {
                         int j = first + k;
-                        auto m = vmovl_s8(vld1_s8(a.msg + w * j + lane));
-                        auto q = vsubq_s16(vld1q_s16(a.x + w * a.index[j] + lane), m);
-                        auto phi = Beliefs::lookup8(q, lo, high);
-                        vst1q_s16(a.row_q + 8 * k, q);
-                        vst1q_s16(a.row_phi + 8 * k, phi);
-                        sign = veorq_s16(sign, q);
-                        sum = vminq_s16(vaddq_s16(sum, phi), vdupq_n_s16(8192));
+                        auto v = a.x + w * a.index[j] + lane;
+                        auto m = vld1q_s8(a.msg + w * j + lane);
+                        auto q0 = vsubw_s8(vld1q_s16(v), vget_low_s8(m));
+                        auto q1 = vsubw_high_s8(vld1q_s16(v + 8), m);
+                        auto idx = vqmovun_high_s16(vqmovun_s16(vabsq_s16(q0)), vabsq_s16(q1));
+                        auto l = vqtbl4q_u8(lo, idx), h = vqtbl1q_u8(high, idx);
+                        auto p0 = vreinterpretq_s16_u8(vzip1q_u8(l, h));
+                        auto p1 = vreinterpretq_s16_u8(vzip2q_u8(l, h));
+                        vst1q_s16(a.row_q + 16 * k, q0);
+                        vst1q_s16(a.row_q + 16 * k + 8, q1);
+                        vst1q_s16(a.row_phi + 16 * k, p0);
+                        vst1q_s16(a.row_phi + 16 * k + 8, p1);
+                        s0 = veorq_s16(s0, q0);
+                        s1 = veorq_s16(s1, q1);
+                        u0 = vqaddq_s16(u0, p0);
+                        u1 = vqaddq_s16(u1, p1);
                     }
+                    u0 = vminq_s16(u0, vdupq_n_s16(8192));
+                    u1 = vminq_s16(u1, vdupq_n_s16(8192));
+                    // Keep the four inverse registers out of the first pass.
+                    auto lut = table.inv;
+#if defined(__GNUC__) && !defined(__clang__)
+                    __asm__("" : "+r"(lut));
+#endif
+                    auto inv = vld1q_u8_x4(lut);
                     for (int k = 0; k < deg; ++k) {
                         int j = first + k;
                         auto m = a.msg + w * j + lane;
-                        auto q = vld1q_s16(a.row_q + 8 * k);
-                        auto phi = vld1q_s16(a.row_phi + 8 * k);
-                        auto h = Beliefs::update8<damp>(vsubq_s16(sum, phi), veorq_s16(sign, q),
-                                                        vmovl_s8(vld1_s8(m)), inv);
-                        vst1q_s16(a.x + w * a.index[j] + lane, vaddq_s16(q, h));
-                        vst1_s8(m, vmovn_s16(h));
+                        auto q0 = vld1q_s16(a.row_q + 16 * k);
+                        auto q1 = vld1q_s16(a.row_q + 16 * k + 8);
+                        auto p = a.row_phi + 16 * k;
+                        auto i0 = Beliefs::index8(vsubq_s16(u0, vld1q_s16(p)));
+                        auto i1 = Beliefs::index8(vsubq_s16(u1, vld1q_s16(p + 8)));
+                        auto mag = vqtbl4q_u8(inv, vqmovun_high_s16(vqmovun_s16(i0), i1));
+                        auto old = vld1q_s8(m);
+                        auto h0 = Beliefs::finish8<damp>(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(mag))),
+                                                         veorq_s16(s0, q0), vmovl_s8(vget_low_s8(old)));
+                        auto h1 = Beliefs::finish8<damp>(vreinterpretq_s16_u16(vmovl_high_u8(mag)),
+                                                         veorq_s16(s1, q1), vmovl_high_s8(old));
+                        auto v = a.x + w * a.index[j] + lane;
+                        vst1q_s16(v, vaddq_s16(q0, h0));
+                        vst1q_s16(v + 8, vaddq_s16(q1, h1));
+                        vst1q_s8(m, vmovn_high_s16(vmovn_s16(h0), h1));
                     }
                 }
             } else {
@@ -659,7 +820,7 @@ struct Batch {
                         auto m = a.msg + w * j + lane;
                         auto q = vld1q_s16(v);
                         auto h = Beliefs::update8<damp>(vsubq_s16(sum, Beliefs::lookup8(q, lo, high)),
-                                                        veorq_s16(sign, q), vmovl_s8(vld1_s8(m)), inv);
+                                                        veorq_s16(sign, q), vmovl_s8(vld1_s8(m)), vld1q_u8_x4(table.inv));
                         vst1q_s16(v, vaddq_s16(q, h));
                         vst1_s8(m, vmovn_s16(h));
                     }

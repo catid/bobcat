@@ -1039,7 +1039,12 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
     return false;
 }
 #include "fec_high_rate.inl"
+#if defined(WIDE) || (defined(__ARM_NEON) && BOBCAT_FEC_TU_ISA == 4) || \
+    (defined(__wasm_simd128__) && BOBCAT_FEC_TU_ISA == 5 && BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640)
+#define BOBCAT_HAS_RATE_SWEEPS
+#endif
 #include "fec_rate_decode.inl"
+#undef BOBCAT_HAS_RATE_SWEEPS
 #undef WIDE
 #undef SCALAR
 } // namespace ldpc
