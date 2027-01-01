@@ -99,7 +99,7 @@ struct Batch {
         : g(b.g), f(f), b(b), margin(margin), estimate(estimate), pass(pass), prior(prior) {
         wide = g.blocks >= 352;
         small = f.n <= 6144;
-        tight = pruned(f) && f.n > 3072 && f.n <= 8192 && f.p <= 256;
+        tight = pruned(f) && f.n > 3072 && f.n <= 8192 && f.p >= 192 && f.p <= 256;
         if (tight) {
             batches = small ? 3 : 4;
             keep = 2;
