@@ -16,12 +16,17 @@ static_assert(classify(UINT32_MAX, UINT32_MAX) == Engine::Invalid);
 static_assert(classify(1, 1) == Engine::Identity && classify(2, 1) == Engine::Repetition);
 static_assert(classify(3, 2) == Engine::Spc && classify(18, 16) == Engine::Fwht);
 
+static_assert(classify(641, 513) == Engine::High && classify(641, 511) == Engine::Rates);
+static_assert(classify(768, 614) == Engine::High && classify(768, 613) == Engine::Rates);
+static_assert(classify(1024, 819) == Engine::High && classify(1025, 820) == Engine::Rates);
+
 // Independent interval oracle. Paint from the broadest family to the most
 // specific one. Array offset k-1 describes the k-bit payload. These are
 // inclusive REDUNDANCY bounds, independent of the production predicates.
 static void reference(Engine *row, unsigned n) {
     if (n > 640) {
-        const unsigned last_high = n < 2049 ? (n - 8) / 8 : (n + 7) / 16;
+        const unsigned last_high = n <= 1024 ? 1 + (n - 1) / 5 :
+                                   n < 2049 ? (n - 8) / 8 : (n + 7) / 16;
         const unsigned last_alg = n > 32768 ? 111 : n > 8192 ? 95 : n > 3072 ? 79 : 64;
         std::fill_n(row, std::min(n / 3, 256u), Engine::Trellis);
         std::fill(row + std::min(n / 3, 256u), row + n - last_high - 1, Engine::Rates);

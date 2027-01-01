@@ -35,7 +35,9 @@ constexpr Engine classify(uint32_t n, uint32_t k) noexcept {
         return Engine::Algebraic;
     if (n <= 640 || (k <= 256 && 3 * k <= n))
         return Engine::Trellis;
-    if (n <= 2048 ? p < n / 8 : 16 * p <= n + 7)
+    // Short High extends through ceil(n / 5). The next band uses an
+    // exclusive floor(n / 8) cutoff and the long band rounds to 1/16.
+    if (n <= 1024 ? 5 * p <= n + 4 : n <= 2048 ? p < n / 8 : 16 * p <= n + 7)
         return Engine::High;
     return Engine::Rates;
 }
