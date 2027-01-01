@@ -963,8 +963,9 @@ struct BiSplitEngine {
             int top_b = smaller(max_band, low_b + band_step - 1);
             int stop_b = top_b;
             int nfound = 0;
-            int rem_cap = verified ? (gate.cap - gate.diag.verify_calls) : 1;
-            if (rem_cap <= 0) break;
+            // The best survivor may already have visited the verifier.
+            // Only Gate counts unique offers against the user budget.
+            const int rem_cap = verified ? 64 : 1;
 
             for (int r0 = 0; r0 < K && budget > 0; ++r0) {
                 if (L.cost[r0] >= INF) continue;

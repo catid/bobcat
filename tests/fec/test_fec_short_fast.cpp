@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace {
 void require(bool ok, int line) {
@@ -199,14 +200,62 @@ void walsh() {
         CHECK(out[0] + 256 * out[1] == winner);
     }
 }
-// The valid all-zero terminal survivor costs 261. The globally best
-// unconstrained state is cheaper by more than a byte can represent.
+// Enumerate every mask on the ten cheapest wire coordinates. All
+// remaining coordinates cost 127, more than all ten combined. Thus
+// no omitted mask can occur in the global first 64.
+void spc_list(int n) {
+    const int k = n - 1;
+    static int8_t q[65536];
+    static uint8_t out[8192], want[64][8192], cw[8192];
+    const int active = std::min(n,10);
+    std::fill_n(q,n,int8_t(127));
+    for (int j = 0; j < active; ++j)
+        q[j] = int8_t(j == 2 ? -1 : j / 2);
+    using Key = std::pair<int, unsigned>;
+    Key keys[1024];
+    int used = 0;
+    for (unsigned mask = 0; mask < (1u << active); ++mask) {
+        if (__builtin_parity(mask) != 1) continue;
+        int cost = 0;
+        for (int j = 0; j < active; ++j)
+            if ((mask >> j) & 1) cost += std::abs(int(q[j]));
+        keys[used++] = {cost,mask};
+    }
+    std::sort(keys,keys+used);
+    const int count = std::min(64,used);
+    for (int i = 0; i < count; ++i) {
+        std::memset(want[i],0,(n+7)/8);
+        unsigned bits = keys[i].second ^ 4u;
+        want[i][0] = uint8_t(bits);
+        if (n > 8) want[i][1] = uint8_t(bits >> 8);
+    }
+    struct Trace { int n, count, seen; };
+    for (int cap : {1,2,7,17,64}) {
+        Trace trace{n, std::min(cap,count), 0};
+        auto opts = bobcat_decode_opts_default();
+        opts.max_verify_calls = cap;
+        opts.verify_ctx = &trace;
+        opts.verify_cb = [](const uint8_t *m, uint32_t k, void *ctx) {
+            auto &t = *static_cast<Trace *>(ctx);
+            CHECK(int(k) == t.n-1 && t.seen < t.count);
+            CHECK(bobcat_encode(t.n,k,m,cw) == BOBCAT_OK);
+            CHECK(!std::memcmp(cw,want[t.seen],(t.n+7)/8));
+            return ++t.seen == t.count;
+        };
+        CHECK(bobcat_decode_soft(n,k,q,&opts,scratch,sizeof scratch,out,nullptr) == BOBCAT_OK);
+        CHECK(trace.seen == trace.count);
+    }
+}
+
+// A valid closed survivor costs 261. Exhaustively checking all 1024
+// starting states gives minimum Hamming distance nine. The all-zero
+// message ties with the first survivor of the circular search.
 void terminal_metric() {
     int8_t q[128];
     std::fill_n(q, 128, int8_t(29));
     for (int i : {111,115,116,118,119,121,122,124,126}) q[i] = -29;
     alignas(64) static uint8_t wide[524288];
-    uint8_t answer[8]{}, out[8];
+    uint8_t answer[8]{0,0,0,0,0,0xe0,0x37,0}, out[8];
     for (int low = 0; low < 2; ++low) {
         for (int verified = 0; verified < 2; ++verified) {
             auto opts = bobcat_decode_opts_default();
@@ -224,6 +273,8 @@ void terminal_metric() {
 } // namespace
 
 int main() {
+    for (int n : {3,4,7,8,9,10,17,33,64,65,96,256,512,1024,2048,4096,65535,65536})
+        spc_list(n);
     terminal_metric();
     layouts();
     locate(64, 51);

@@ -814,7 +814,7 @@ struct Engine {
         static constexpr int kBase[4]   = {98, 103, 109, 114};
 
         const bool verified = gate.opts.verify_cb != nullptr;
-        const int cap = verified ? smaller(int(gate.cap), kLimits[mode]) : 1;
+        const int cap = verified ? kLimits[mode] : 1;
         // Match Bobcat 1.0 seam_count scaling: v=10 -> 48..96, v=12 -> 24..60
         K = (w.v <= 10) ? smaller(256, smaller(s, (12 + 4 * mode) * (4096 / s)))
                         : smaller(256, 24 + 12 * mode);
@@ -1004,7 +1004,7 @@ static __attribute__((noinline)) bool compact_run(
     // This path also serves as a fallback after the long cut.
     auto *clist = a.take<CompactList>(1);
     clist->count = 0;
-    clist->cap = verified ? int(smaller(gate.cap, 64u)) : 1;
+    clist->cap = verified ? 64 : 1;
     clist->kbytes = kbytes;
 
     auto *sym = a.take<u8>(h);
@@ -1037,13 +1037,14 @@ static __attribute__((noinline)) bool compact_run(
     }
 
     // Bidirectional warm-cut ranking of top M closing states S[0..M-1]
-    const int n_cuts = verified ? (effort >= 3 ? 2 : 1) : 1;
-    const int states_per_cut = verified
-        ? (effort == 0 ? 4 : effort == 1 ? 8 : effort == 2 ? 16 : 20)
-        : (effort == 0 ? 2 : effort == 1 ? 4 : 6);
-
+    // A second cut makes a burst straddling the first seam visible
+    // inside the traceback window. Spread later cuts around the ring.
+    const int n_cuts = w.r ? (verified && effort == 3 ? 2 : 1)
+                           : verified ? (1 << effort) : (effort + 1);
+    const int states_per_cut = w.r ? (verified ? smaller(20,4 << effort) : smaller(6,2 << effort))
+                                    : verified ? (4 + effort) : 2;
     for (int ci = 0; ci < n_cuts; ++ci) {
-        const int cut = (base_cut + (ci * t) / 2) % t;
+        const int cut = (base_cut + ci*t/n_cuts) % t;
         auto idx = [&](int i) noexcept {
             int j = i + cut;
             while (j < 0) j += t;
@@ -1088,8 +1089,7 @@ static __attribute__((noinline)) bool compact_run(
         Arena sub = a;
         const int depth = smaller(t, (sub.size - ((sub.used + 63) & ~63)) / (s / 8));
         auto *planes = sub.take<u8>(depth * (s / 8));
-        const bool full_in_ram = (depth == t);
-        const int detours_for_top = verified ? (full_in_ram ? (effort >= 3 ? 6 : 3) : (effort >= 3 ? 3 : 1)) : 0;
+        const int detours_for_top = verified ? (w.r ? (effort == 3 ? 3 : 1) : 6) : 0;
 
         for (int si = 0; si < n_top; ++si) {
             const int sh = top_states[si];
@@ -1126,7 +1126,7 @@ static __attribute__((noinline)) bool compact_run(
             if (!ok || st != sh) continue;
             path_st[0] = u16(sh);
             if (!syn0) {
-                if (verified && gate.cap > 1 && !si && !ci && effort == 0 && gate.offer(msg0))
+                if (verified && !si && !ci && effort == 0 && gate.offer(msg0))
                     return true;
                 clist->add(score_msg(msg0), msg0);
             }
@@ -1255,6 +1255,9 @@ static __attribute__((noinline)) bool search_graph(
         Engine eng{w, fobs, gate, arena};
         eng.compact = compact;
         if (eng.run(e)) return true;
+        // A flat metric band can prune all equal-cost graph events.
+        // Replay fixed starting states to recover closed alternatives.
+        if (compact && !w.terminated && compact_run(w,fobs,arena,gate,e)) return true;
     }
     return false;
 }
