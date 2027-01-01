@@ -12,7 +12,7 @@
 
 - **Closer to capacity and faster than fixed-table codecs:** Matches or beats the 1% block-loss threshold across all 26 tested shapes (`n = 48` to `64,800` bits) against open-source `Liquid-DSP`, `srsRAN`, `AFF3CT`, `turbofec`, `ft8_lib`, Wi-Fi `802.11n/ac` LDPC, and `DVB-S2` LDPC — while decoding single frames **2.1×–43.1× faster than `AFF3CT` 5G `CA-SCL-32`** (`n ≥ 128`), **3.6×–11.9× faster than LTE / `AFF3CT` Turbo** (`n ≥ 1,024`), **45.5×–124.4× faster than Wi-Fi LDPC**, and **7.6×–12.7× faster than `DVB-S2` `AVX2`**.
 - **Free to use and patent-clean:** Permissive [BSD-3-Clause](LICENSE) license with an explicit [royalty-free patent grant and non-assertion pledge](PATENTS.md), built strictly from pre-2006 prior art and public defensive disclosures — zero royalties, zero GPL copyleft, and zero 3GPP SEP traps.
-- **Zero dependencies and zero steady-state allocations:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) operating inside caller-owned 64-byte-aligned scratch (`8 KiB` greedy, `32 KiB` low-RAM, or `≤ 512 KiB` default) with immutable reusable plans (`0.20–0.52 µs` clean short-frame fastpath).
+- **Zero dependencies and small footprint:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) fitting inside `8 KiB` greedy, `32 KiB` low-RAM, or `≤ 512 KiB` default scratch, with immutable reusable plans (`0.20–0.52 µs` clean short-frame fastpath).
 - **Bit-exact SIMD across CPUs, browsers, and GPUs:** Automatic runtime dispatch across Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON (plus opt-in ARMv9 SVE2), and zero-import WebAssembly SIMD128 (plus opt-in Relaxed SIMD; **38,746 bytes** at `-O3` or **32,495 bytes** at `-Oz` with Brotli quality 11 in the compact `AirGap` profile), with C99, C++20, [Python](bindings/python/README.md), [Rust](bindings/rust/README.md), [Go](bindings/go/README.md), and WebAssembly bindings plus opt-in [CUDA & batch modules](docs/CUDA_AND_COMPANIONS.md).
 - **Uniquely flexible and formally verified:** Any `(n, k)` down to the single bit from two integers alone, backed by [95 machine-checked Lean 4 theorems](proofs/bobcat_bounds/README.md) (`0` `sorry`) covering mathematical bounds, candidate deduplication, and verifier admission rules.
 
@@ -115,7 +115,7 @@ c++ -std=c++20 -Wall -Wextra -Werror -Iinclude quick.cpp build/libbobcat_static.
 ./build/quick
 ```
 
-A CRC detects accidental corruption; for untrusted or adversarial links, pair `verify_cb` with a cryptographic MAC or the built-in 40-bit [Sip40 helpers](docs/USAGE.md#framing-and-channel-helpers). A rejected decode leaves `out` untouched.
+A CRC detects accidental corruption; for untrusted or adversarial links, pair `verify_cb` with a cryptographic MAC or the built-in 40-bit [Sip40 helpers](docs/USAGE.md#framing-and-channel-helpers). A rejected decode leaves `out` untouched. Reuse the 64-byte-aligned scratch buffer (and optional immutable plan from `bobcat_fec_plan_init`) across calls so encoding and decoding perform no heap allocations.
 
 ## Integration & Optional Modules
 
