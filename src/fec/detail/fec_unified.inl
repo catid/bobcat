@@ -186,8 +186,8 @@ struct Gate {
 // is the carry from step*a plus step*t modulo 8. Pack in step order,
 // then undo the carry with a byte rotation (step is its own inverse
 // modulo 8). One indexed load then delivers eight logical signs.
-static __attribute__((noinline)) bool spc_planes(unsigned n, unsigned step, const int8_t *q,
-                                                uint8_t *m, Gate &gate) {
+static __attribute__((noinline, aligned(64))) bool spc_planes(unsigned n, unsigned step, const int8_t *q,
+                                                             uint8_t *m, Gate &gate) {
     const unsigned plane = n / 8;
     const int shift = first_set32(plane);
 #if defined(__AVX512BW__)

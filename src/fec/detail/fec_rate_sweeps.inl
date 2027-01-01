@@ -59,14 +59,301 @@
 #endif
 
 #ifdef BOBCAT_HAS_RATE_SWEEPS
-    // Preserve the four order statistics and the order of all box
-    // corrections. The wrap offsets serve both halves of the update.
-    template <bool words, bool variable = false>
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
+    typedef Byte Pair __attribute__((vector_size(width)));
+    using SignedPair = typename BP<Llr>::V;
+
+    // The two word strips share one byte sorting network. Preserve the
+    // full extrinsics in scratch. A strip outside the central interval
+    // resumes at the very same lane in the ordinary word kernel.
+    static Pair pair_box(Pair a, Pair b) {
+#ifdef WIDE
+        auto correct = [](__m512i x) {
+            // floor(max(44-x,0)/4) indexes the curve in reverse.
+            alignas(16) static constexpr Byte curve[16] = {0,1,1,2,2,3,3,5,6,8,9,11};
+            auto t = _mm512_subs_epu8(_mm512_set1_epi8(44), x);
+            auto i = _mm512_srli_epi16(t & _mm512_set1_epi8(60), 2);
+            return _mm512_shuffle_epi8(_mm512_broadcast_i32x4(_mm_load_si128((const __m128i *)curve)), i);
+        };
+        auto sum = _mm512_adds_epu8((__m512i)a, (__m512i)b);
+        auto delta = _mm512_sub_epi8(correct((__m512i)(b - a)), correct(sum));
+        return (Pair)_mm512_subs_epu8((__m512i)a, delta);
+#else
+        auto correct = [](uint8x16_t x) {
+            alignas(16) static constexpr Byte curve[16] = {11,9,8,6,5,3,3,2,2,1,1};
+            return vqtbl1q_u8(vld1q_u8(curve), vshrq_n_u8(vqaddq_u8(x, vdupq_n_u8(3)), 2));
+        };
+        return vqsubq_u8(a, correct(b - a) - correct(vqaddq_u8(a, b)));
+#endif
+    }
+
 #if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
     __attribute__((optimize("no-schedule-insns")))
 #endif
-    __attribute__((noinline)) void packed_row(int first, int degree, const uint32_t *index,
-                                              Llr *memory, T *temp, int damping = 1) const {
+    __attribute__((noinline)) void mid_row_pair(const Decoder &odd, int first, int degree,
+                                                 const uint32_t *index, int original) const {
+        using K = Kernel;
+        auto mags = [](V x0, V x1) {
+#ifdef WIDE
+            return (Pair)_mm512_packus_epi16((__m512i)K::mag(x0), (__m512i)K::mag(x1));
+#else
+            return vqmovn_high_u16(vqmovn_u16((uint16x8_t)K::mag(x0)), (uint16x8_t)K::mag(x1));
+#endif
+        };
+        auto narrow = [](V x0, V x1) {
+#ifdef WIDE
+            return (SignedPair)_mm512_packs_epi16((__m512i)x0, (__m512i)x1);
+#else
+            return (SignedPair)vqmovn_high_s16(vqmovn_s16((int16x8_t)x0), (int16x8_t)x1);
+#endif
+        };
+        auto lo = [](Pair p, Pair q) { return p < q ? p : q; };
+        auto hi = [](Pair p, Pair q) { return p > q ? p : q; };
+#ifdef WIDE
+        const auto *link = map.link + first;
+        (void)index;
+        (void)original;
+#endif
+        auto *m0 = reinterpret_cast<T *>(msg) + first * 64;
+        auto *m1 = reinterpret_cast<T *>(odd.msg) + first * 64;
+        T *base0 = x, *base1 = odd.x, *tmp0 = buf, *tmp1 = odd.buf;
+        for (int l = 0; l < 64; l += lanes) {
+#ifdef WIDE
+            auto at = [&](int j) { return l ? link[j].dst : link[j].src; };
+            auto edge = [&](int j) { return j * 64 + l; };
+#else
+            auto at = [&](int j) { return index[l / lanes * degree + j]; };
+            auto edge = [&](int j) { return l * degree + j * lanes; };
+#endif
+            // The wider register file can accumulate signs before
+            // packing. NEON needs the single packed accumulator.
+#ifdef WIDE
+            V s0{}, s1{};
+#else
+            SignedPair sign{};
+#endif
+            auto read = [&](int j) BOBCAT_FEC_ALWAYS_INLINE {
+                V v0 = K::load(base0 + at(j)) - K::load(m0 + edge(j));
+                V v1 = K::load(base1 + at(j)) - K::load(m1 + edge(j));
+                K::put(tmp0 + j * lanes, v0);
+                K::put(tmp1 + j * lanes, v1);
+#ifdef WIDE
+                s0 ^= v0;
+                s1 ^= v1;
+#else
+                sign ^= narrow(v0, v1);
+#endif
+                return mags(v0, v1);
+            };
+            auto order = [&](Pair &p, Pair &q) {
+                Pair t = lo(p, q);
+                q = hi(p, q);
+                p = t;
+            };
+            Pair a = ~Pair{}, b2 = a, c = a, d = a;
+            auto group = [&](int i, bool initial) BOBCAT_FEC_ALWAYS_INLINE {
+                Pair u = read(i), v = read(i + 1), w = read(i + 2), y = read(i + 3);
+                order(u, v);
+                order(w, y);
+                order(u, w);
+                order(v, y);
+                order(v, w);
+                if (initial) {
+                    a = u;
+                    b2 = v;
+                    c = w;
+                    d = y;
+                    return;
+                }
+                a = lo(a, y);
+                b2 = lo(b2, w);
+                c = lo(c, v);
+                d = lo(d, u);
+                order(a, c);
+                order(b2, d);
+                order(a, b2);
+                order(c, d);
+            };
+            int j = 0;
+            if (degree >= 4) {
+                group(0, true);
+                for (j = 4; j + 4 <= degree; j += 4)
+                    group(j, false);
+            }
+            for (; j < degree; ++j) {
+                Pair w = read(j), t = hi(a, w), u = hi(b2, t);
+                d = lo(d, hi(c, u));
+                c = lo(c, u);
+                b2 = lo(b2, t);
+                a = lo(a, w);
+            }
+            // With b2 <= 160 a clipped input cannot affect a correction.
+            // In particular, for d >= 255, combine(c,d) is either c
+            // (c < 215) or >= 204. The latter has gap > 40 from ab,
+            // so omitting d and omitting any larger input give the same h.
+#ifdef WIDE
+            if (_mm512_cmpgt_epu8_mask((__m512i)b2, _mm512_set1_epi8(char(160)))) {
+                mid_row(first, degree, 1, l);
+                odd.mid_row(first, degree, 1, l);
+                return;
+            }
+#else
+            if (vmaxvq_u8(b2) > 160) {
+                packed_row<true>(first, degree, index, (Llr *)m0, buf, 1, original, l);
+                odd.template packed_row<true>(first, degree, index, (Llr *)m1, odd.buf, 1, original, l);
+                return;
+            }
+#endif
+            Pair ab = pair_box(a, b2), cd = pair_box(c, d);
+            Pair ma = pair_box(pair_box(b2, c), d), mb = pair_box(pair_box(a, c), d);
+            Pair mc = pair_box(ab, d), md = pair_box(ab, c);
+            Pair rest = pair_box(lo(ab, cd), hi(ab, cd));
+#ifdef WIDE
+            SignedPair sign = narrow(s0, s1);
+#pragma GCC unroll 2
+#endif
+            for (int i = 0; i < degree; ++i) {
+                V v0 = K::load(tmp0 + i * lanes), v1 = K::load(tmp1 + i * lanes);
+                Pair w = mags(v0, v1);
+                Pair h = w == a ? ma : w == b2 ? mb : w == c ? mc : w == d ? md : rest;
+                SignedPair neg = (SignedPair)((sign ^ narrow(v0, v1)) < SignedPair{});
+                SignedPair prev = narrow(K::load(m0 + edge(i)), K::load(m1 + edge(i)));
+#ifdef WIDE
+                auto change = _mm512_cmplt_epi8_mask((__m512i)(prev ^ neg), (__m512i)neg);
+                auto value = _mm512_mask_avg_epu8((__m512i)h, change, (__m512i)h, _mm512_setzero_si512());
+                auto round = _mm512_cmpgt_epu8_mask(value, _mm512_set1_epi8(96));
+                auto bumped = _mm512_add_epi8(value, _mm512_set1_epi8(8));
+                value = _mm512_mask_mov_epi8(value, round, bumped & _mm512_set1_epi8(-16));
+                auto negative = _mm512_movepi8_mask((__m512i)neg);
+                auto upper = _mm512_movm_epi8(negative & _mm512_cmpneq_epi8_mask(value, _mm512_setzero_si512()));
+                value = _mm512_mask_sub_epi8(value, negative, _mm512_setzero_si512(), value);
+                V low = (V)_mm512_unpacklo_epi8(value, upper);
+                V high = (V)_mm512_unpackhi_epi8(value, upper);
+#else
+                h = vbslq_u8((uint8x16_t)((prev ^ neg) < neg), vrhaddq_u8(h, vdupq_n_u8(0)), h);
+                h = h > 96 ? (h + 8) & 240 : h;
+                auto wrap = [&](uint8x8_t m, int8x8_t n) {
+                    V mask = (V)vmovl_s8(n);
+                    return ((V)vmovl_u8(m) ^ mask) - mask;
+                };
+                V low = wrap(vget_low_u8(h), vget_low_s8(neg));
+                V high = wrap(vget_high_u8(h), vget_high_s8(neg));
+#endif
+                K::put(m0 + edge(i), low);
+                K::put(m1 + edge(i), high);
+#ifdef WIDE
+                if (!l) {
+                    K::put(tmp0 + (max_degree + i) * lanes, v0 + low);
+                    K::put(tmp1 + (max_degree + i) * lanes, v1 + high);
+                } else {
+                    alignas(64) static constexpr int16_t seq[32] = {
+                        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+                    auto shift = _mm512_set1_epi16(int(link[i].src - link[i].check));
+                    auto idx = _mm512_sub_epi16(_mm512_load_si512(seq), shift);
+                    auto put = [&](T *base, T *temp, V second) {
+                        auto half = (__m512i)K::load(temp + (max_degree + i) * lanes);
+                        auto head = _mm512_permutex2var_epi16(half, idx, (__m512i)second);
+                        auto tail = _mm512_permutex2var_epi16((__m512i)second, idx, half);
+                        auto *dst = base + link[i].check;
+                        _mm512_storeu_si512(dst, head);
+                        _mm512_storeu_si512(dst + 32, tail);
+                        _mm512_storeu_si512(dst + 64, head);
+                    };
+                    put(base0, tmp0, v0 + low);
+                    put(base1, tmp1, v1 + high);
+                }
+#else
+                K::put(base0 + at(i), v0 + low);
+                K::put(base1 + at(i), v1 + high);
+#endif
+            }
+        }
+#ifndef WIDE
+        mirror(first, original);
+        odd.mirror(first, original);
+#endif
+    }
+
+    __attribute__((noinline)) bool paired_chase(const Params &t, const int *pick, T *saved, int margin,
+                                                Byte *out, Gate &gate) const {
+        // A full checkpoint separates the two independent, equally
+        // sized states. Each one has its own work area after messages.
+        auto *second = reinterpret_cast<Byte *>(saved) + count;
+        Decoder odd(in, second, map);
+        odd.count = count;
+        odd.buf = reinterpret_cast<T *>(second + count);
+#ifdef WIDE
+        (void)margin;
+#else
+        auto *index = reinterpret_cast<uint32_t *>(second + count + margin);
+        Byte live[max_columns];
+        strip_index(index, live, true);
+#endif
+        for (int trial = 0; trial < 48; trial += 2) {
+            auto seed = [&](T *state, int pattern) {
+                memcpy(state, saved, count);
+                for (int i = 0; i < 4; ++i) {
+                    int at = pick[4 * (pattern / 16) + i];
+                    state[at] += (pattern >> i & 1) ? -t.amplitude : t.amplitude;
+                    if (at % pitch < lanes)
+                        state[at + 64] = state[at];
+                }
+            };
+            seed(x, trial);
+            seed(odd.x, trial + 1);
+            bool even_closed = false, odd_closed = false;
+            int left = t.length;
+            while (left) {
+                --left;
+                for (int r = 0; r < b.rows(); ++r) {
+                    int first = b.start[r];
+#ifdef WIDE
+                    mid_row_pair(odd, first, map.cut[r], nullptr, 0);
+#else
+                    mid_row_pair(odd, first, live[r], index + first * (64 / lanes), b.start[r + 1] - first);
+#endif
+                }
+                even_closed = !residual();
+                odd_closed = !odd.residual();
+                if (even_closed || odd_closed)
+                    break;
+            }
+            // Freeze each probe at its own first closure. The gate may
+            // stop on a rejection at the cap as well as on acceptance.
+            if (!even_closed && left)
+                even_closed = advance(t, left);
+            if (even_closed || gate.diag.verify_calls < 56) {
+                pack(out);
+                if (gate.offer(out))
+                    return true;
+            }
+            // Resume only in the original arena. The indexed sweeper
+            // locates its scratch relative to the first state.
+            const Decoder *last = &odd;
+            if (!odd_closed && left) {
+                memcpy(x, odd.x, count);
+                odd_closed = advance(t, left);
+                last = this;
+            }
+            if (odd_closed || gate.diag.verify_calls < 56) {
+                last->pack(out);
+                if (gate.offer(out))
+                    return true;
+            }
+        }
+        return false;
+    }
+#endif
+
+    // Preserve the four order statistics and the order of all box
+    // corrections. The wrap offsets serve both halves of the update.
+    template <bool words, bool variable = false, int D = 0>
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#endif
+    __attribute__((noinline)) void packed_row(int first, int count_edges, const uint32_t *index,
+                                              Llr *memory, T *temp, int damping = 1, int original = 0, int begin = 0) const {
+        const int degree = D ? D : count_edges;
         using K = Kernel;
         const int size = z;
         auto *base = x;
@@ -82,7 +369,7 @@
                 return extend(q);
 #endif
         };
-        for (int l = 0; l < size; l += lanes) {
+        for (int l = begin; l < size; l += lanes) {
             auto *off = index + l / lanes * degree;
             V a = K::val(1024), b2 = a, c = a, d = a, sign = K::val(0);
             auto *m = edges + l * degree;
@@ -94,6 +381,31 @@
                 sign ^= v;
                 return magnitude(v);
             };
+            if constexpr (D == 3) {
+                static_assert(!words);
+                V i = read(0), j = read(1), k = read(2);
+                auto pair = [](V u, V v) {
+#ifdef WIDE
+                    return combine<true>(K::lo(u, v), K::hi(u, v));
+#else
+                    return merge_pair(K::lo(u, v), K::hi(u, v));
+#endif
+                };
+                auto emit = [&](int h, V val) {
+                    auto *q = m + h * lanes;
+                    V v = K::load(temp + h * lanes), neg = (sign ^ v) >> 15;
+                    val = K::lo(val, K::val(511));
+                    val -= ((old(q) ^ neg) < neg) ? K::shr(val, variable ? damping : 1) : K::val(0);
+                    V code = K::lo(val, (val + K::val(1448)) >> 4);
+                    store(q, (code ^ neg) - neg);
+                    val = val > K::val(96) ? (val + K::val(8)) & K::val(-16) : val;
+                    K::put(base + off[h], v + ((val ^ neg) - neg));
+                };
+                emit(0, pair(j, k));
+                emit(1, pair(i, k));
+                emit(2, pair(i, j));
+                continue;
+            }
             // Sort four new magnitudes. Pair them in reverse order
             // with the four running minima. The low half of the
             // bitonic merge contains exactly the four smallest values.
@@ -138,10 +450,17 @@
                 b2 = K::lo(b2, t);
                 a = K::lo(a, w);
             }
-            V ab = merge_pair(a, b2), cd = merge_pair(c, d);
-            V ma = merge_pair(merge_pair(b2, c), d), mb = merge_pair(merge_pair(a, c), d);
-            V mc = merge_pair(ab, d), md = merge_pair(ab, c);
-            V rest = merge_pair(K::lo(ab, cd), K::hi(ab, cd));
+            auto pair = [](V left, V right) {
+#ifdef WIDE
+                if constexpr (D)
+                    return combine<true>(left, right);
+#endif
+                return merge_pair(left, right);
+            };
+            V ab = pair(a, b2), cd = pair(c, d);
+            V ma = pair(pair(b2, c), d), mb = pair(pair(a, c), d);
+            V mc = pair(ab, d), md = pair(ab, c);
+            V rest = D == 4 ? md : pair(K::lo(ab, cd), K::hi(ab, cd));
             // Removing one edge leaves a minimum at most b2.
             // All corrections and damping can only decrease it, so a
             // whole strip in the exact interval needs no quantization.
@@ -203,7 +522,32 @@
             else
                 write.template operator()<false>();
         }
-        mirror(first, degree);
+        mirror(first, original ? original : count_edges);
+    }
+
+    void strip_index(uint32_t *index, Byte *live, bool retain) const {
+        int strips = z / lanes;
+        // A leading shortened column remains positive and above the
+        // 1024 sentinel. Its outgoing edge cannot affect any other edge.
+        const int skip = retain && b.K > b.P && z <= 192 ? in.first : 0;
+        for (int r = 0; r < b.rows(); ++r) {
+            int first = b.start[r], d = b.start[r + 1] - first;
+            int used = 0;
+            for (int j = 0; j < d; ++j)
+                used += b.edge[first + j].col >= skip;
+            live[r] = Byte(used);
+            auto *next = index + first * strips;
+            for (int j = 0; j < d; ++j) {
+                if (b.edge[first + j].col < skip)
+                    continue;
+                int start = b.edge[first + j].col * pitch, rot = p.rotation[first + j];
+                auto *dst = next++;
+                for (int i = 0; i < strips; ++i) {
+                    int l = rot + i * lanes;
+                    dst[i * used] = start + (l >= z ? l - z : l);
+                }
+            }
+        }
     }
 
     // Recompute strip offsets once per pass. When a checkpoint is live,
@@ -215,17 +559,8 @@
         auto *index = reinterpret_cast<uint32_t *>(data);
         auto *temp = reinterpret_cast<T *>(data - work);
         int strips = z / lanes;
-        for (int r = 0; r < b.rows(); ++r) {
-            int first = b.start[r], d = b.start[r + 1] - first;
-            for (int j = 0; j < d; ++j) {
-                int start = b.edge[first + j].col * pitch, rot = p.rotation[first + j];
-                auto *dst = index + first * strips + j;
-                for (int i = 0; i < strips; ++i) {
-                    int l = rot + i * lanes;
-                    dst[i * d] = start + (l >= z ? l - z : l);
-                }
-            }
-        }
+        Byte live[max_columns];
+        strip_index(index, live, retain);
         // Replays can only use the bytes cleared by reset. If the table
         // would overlap the expanded edges, store fewer rows as words.
         const int room = int(data - reinterpret_cast<Byte *>(x)) - work;
@@ -247,19 +582,29 @@
                 int first = b.start[r];
                 int degree = b.start[r + 1] - first;
                 auto *at = index + first * strips;
-                if (r < split) {
-                    auto *q = wide + 2 * first * z;
+                auto visit = [&]<bool words, bool variable>(Llr *q) {
+                    if constexpr (retain) {
+                        if constexpr (!words)
+                            if (b.K < b.P && degree == 3)
+                                return packed_row<false, variable, 3>(first, degree, at, q, temp, damping);
+                        if (b.K < b.P && degree == 4)
+                            return packed_row<words, variable, 4>(first, degree, at, q, temp, damping);
+                        if constexpr (!variable)
+                            if (b.K < b.P && degree == 5)
+                                return packed_row<words, false, 5>(first, degree, at, q, temp);
+                    }
+                    packed_row<words, variable>(first, live[r], at, q, temp, damping, degree);
+                };
+                auto dispatch = [&]<bool words>(Llr *q) {
                     if (retain && damping != 1)
-                        packed_row<true, true>(first, degree, at, q, temp, damping);
+                        visit.template operator()<words, true>(q);
                     else
-                        packed_row<true>(first, degree, at, q, temp);
-                } else {
-                    auto *q = msg + (first * z - limit);
-                    if (retain && damping != 1)
-                        packed_row<false, true>(first, degree, at, q, temp, damping);
-                    else
-                        packed_row<false>(first, degree, at, q, temp);
-                }
+                        visit.template operator()<words, false>(q);
+                };
+                if (r < split)
+                    dispatch.template operator()<true>(wide + 2 * first * z);
+                else
+                    dispatch.template operator()<false>(msg + (first * z - limit));
             }
             if (!residual())
                 return true;
@@ -2499,7 +2844,7 @@
 
     __attribute__((noinline)) bool long_pass(const Params &t, int steps, bool backward, bool alternate, int damping) const {
         if constexpr (!small) {
-            if (b.K > b.P && !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)) {
+            if (b.K != b.P && !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)) {
                 // Above 61440 lifted edges no branch checkpoint exists.
                 // Otherwise reserve both copies and the work area between
                 // them, even before sign probes start. The layout must

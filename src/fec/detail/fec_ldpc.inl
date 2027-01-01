@@ -26,7 +26,9 @@ struct Frame {
     bool offer(const Byte *msg, bool closed, bool primary) const {
         if (!assembly)
             return (closed || (gate.opts.verify_cb && !defer())) && gate.offer(msg);
-        if (primary || closed)
+        if ((primary || closed) && !first && k == gate.k) {
+            memcpy(assembly, msg, bytes(k));
+        } else if (primary || closed)
             for (int i = 0; i < k; i++) {
                 if (get(msg, i) != get(assembly, first + i))
                     flip(assembly, first + i);
@@ -206,22 +208,65 @@ template <class T> struct BP {
     }
 #endif
 #endif
-#ifdef WIDE
-
-    template <int Z>
-    static __attribute__((noinline)) void wideRow(T *x, T *msg, const Link *links, const Params &t) {
+#if defined(WIDE) || defined(__AVX2__) || BOBCAT_FEC_TU_ISA == 4 || \
+    (BOBCAT_FEC_TU_ISA == 5 && BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640)
+    // Word rows use distinct destination slots, so a strip can be
+    // committed immediately. Missing inputs are positive infinity.
+    template <int Z, int D = 6>
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && BOBCAT_FEC_TU_ISA == 2
+    __attribute__((optimize("no-tree-loop-im", "no-move-loop-invariants", "no-code-hoisting")))
+#endif
+    static __attribute__((noinline)) void wideRow(T *__restrict x, T *__restrict msg,
+                                                    const Link *__restrict links, const Params &t) {
         const int damp = t.damp;
-        for (int l = 0; l < Z; l += 32) {
+#ifdef WIDE
+#pragma GCC unroll 2
+#endif
+        for (int l = 0; l < Z; l += L) {
             auto read = [&](int j) { return load(x + links[j].src + l) - load(msg + j * Z + l); };
-            V u = read(0), v = read(1), w = read(2), r = read(3), s = read(4), q = read(5);
+#if BOBCAT_FEC_TU_ISA == 2
+            // Reduce first and reload each input for the update. This
+            // keeps the live set within the sixteen YMM registers.
+            V low = val(32767), second = low, third = low, sign = val(0);
+#pragma GCC unroll 1
+            for (int j = 0; j < D; ++j) {
+                V a = read(j);
+                sign ^= a;
+                V m = mag(a), h = hi(low, m);
+                third = lo(third, hi(second, h));
+                second = lo(second, h);
+                low = lo(low, m);
+            }
+#else
+            V u = read(0), v = read(1), w = read(2), r = read(3);
+            V s = D >= 5 ? read(4) : val(32767), q = D >= 6 ? read(5) : val(32767);
             V sign = u ^ v ^ w ^ r ^ s ^ q;
             V a = mag(u), b = mag(v), c = mag(w), d = mag(r), e = mag(s), f = mag(q);
-            V ab = lo(a, b), de = lo(d, e), left = lo(ab, c), right = lo(de, f);
-            V m = lo(hi(a, b), hi(ab, c)), n = lo(hi(d, e), hi(de, f));
-            V low = lo(left, right), high = hi(left, right), mid = lo(m, n);
-            V second = lo(high, mid);
-            V third = lo(lo(hi(high, mid), hi(m, n)), lo(hi(hi(a, b), c), hi(hi(d, e), f)));
-            auto minus = [](V a, V b) { return (V)_mm512_subs_epu16((__m512i)a, (__m512i)b); };
+            V ab = lo(a, b), cd = lo(c, d), h = hi(a, b), k = hi(c, d);
+            V p = hi(ab, cd), z = lo(h, k);
+            V low = lo(ab, cd), second = lo(p, z), third = lo(hi(p, z), hi(h, k));
+            auto insert = [&](V v) {
+                V next = hi(low, v);
+                low = lo(low, v);
+                third = lo(third, hi(second, next));
+                second = lo(second, next);
+            };
+            if constexpr (D >= 5)
+                insert(e);
+            if constexpr (D >= 6)
+                insert(f);
+#endif
+            auto minus = [](V a, V b) {
+#if defined(WIDE)
+                return (V)_mm512_subs_epu16((__m512i)a, (__m512i)b);
+#elif defined(__AVX2__)
+                return (V)_mm256_subs_epu16((__m256i)a, (__m256i)b);
+#elif BOBCAT_FEC_TU_ISA == 4
+                return (V)vqsubq_u16((uint16x8_t)a, (uint16x8_t)b);
+#else
+                return (V)wasm_u16x8_sub_sat((v128_t)a, (v128_t)b);
+#endif
+            };
             auto adjust = [&](V a, V b) { return minus(a, shr(minus(val(t.gap), b - a), 2)); };
             V firstOut = lo(val(511), minus(adjust(low, second), shr(minus(val(40), third - low), 3)));
             V secondOut = lo(val(511), adjust(second, third)), thirdOut = lo(val(511), adjust(low, third));
@@ -232,19 +277,34 @@ template <class T> struct BP {
                 // Complementing a positive value makes it strictly less than -1.
                 // A zero message never reverses the sign.
                 V neg = shr(sign ^ a, 15);
-                h -= ((previous ^ neg) < neg) ? shr(h, damp) : val(0);
+#ifdef WIDE
+                if constexpr (D < 6) {
+                    // Damping by one retains the rounded-up half.
+                    auto reverse = _mm512_cmplt_epi16_mask((__m512i)(previous ^ neg), (__m512i)neg);
+                    h = (V)_mm512_mask_avg_epu16((__m512i)h, reverse, (__m512i)h, _mm512_setzero_si512());
+                } else
+#endif
+                    h -= ((previous ^ neg) < neg) ? shr(h, damp) : val(0);
                 h = (h ^ neg) - neg;
                 put(edge, h);
                 T *dst = x + links[j].dst + l;
                 put(dst, a + h);
                 put(dst + Z, a + h);
             };
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+#pragma GCC unroll 1
+            for (int j = 0; j < D; ++j)
+                write(j, read(j));
+#else
             write(0, u);
             write(1, v);
             write(2, w);
             write(3, r);
-            write(4, s);
-            write(5, q);
+            if constexpr (D >= 5)
+                write(4, s);
+            if constexpr (D >= 6)
+                write(5, q);
+#endif
         }
     }
 
@@ -449,19 +509,37 @@ template <class T> struct BP {
             bool full = measure && i + 1 == count;
             for (int r = 0; r < rows; r++) {
                 int first = p.start[r], d = p.start[r + 1] - first;
-                bool did_full_byte = false;
+                bool handled = false;
 #if (defined(WIDE) || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5) && !defined(SCALAR)
                 if constexpr (small && (Z == 128 || Z == 64)) {
                     if (p.unshortened && t.damp == 2 && t.gap && d == 6) {
                         fullByte<Z>(x, msg + first * z, buf, p.link + first, t);
-                        did_full_byte = true;
+                        handled = true;
                     }
                 }
 #endif
-                if (!did_full_byte) {
+#if defined(WIDE) || defined(__AVX2__) || BOBCAT_FEC_TU_ISA == 4 || \
+    (BOBCAT_FEC_TU_ISA == 5 && BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640)
+                if constexpr (!small && Z == 64) {
+                    if (d >= 4 && d <= 6 && t.gap && (d == 6 || t.damp == 1)) {
+                        if (d == 4)
+                            wideRow<64, 4>(x, msg + first * z, p.link + first, t);
+                        else if (d == 5)
+                            wideRow<64, 5>(x, msg + first * z, p.link + first, t);
+                        else
+                            wideRow<64>(x, msg + first * z, p.link + first, t);
+                        handled = true;
+                    }
+                }
+#endif
+                if (!handled) {
 #if defined(WIDE) && !defined(SCALAR)
                     if constexpr (small && (Z == 128 || Z == 64)) {
-                        if (Z == 64 && d == 6)
+                        if (Z == 64 && d == 4)
+                            row<4, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                        else if (Z == 64 && d == 5)
+                            row<5, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                        else if (Z == 64 && d == 6)
                             row<6, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
                         else
                             row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
@@ -520,7 +598,7 @@ template <class T> struct BP {
             }
     }
     static bool run(const Graph &g, const Plan &p, const Frame &f, const Params &t, const Llr *y, Byte *space,
-                    Stats &s, Byte *hist) {
+                    Stats &s, Byte *hist, int gain = 32) {
         const int k = f.k, n = f.n, z = g.Z, N = g.ncol(), m = bytes(k);
         assert(z % L == 0 || (small && z == 32));
         T *x = (T *)space, *msg = x + 2 * z * p.slots, *buf = msg + g.size() * z;
@@ -532,9 +610,7 @@ template <class T> struct BP {
             memset(x, 0, (2 * p.slots + g.size()) * z * sizeof(T));
             auto channel = [&](int v) {
                 v = std::max(v, -127);
-                if (!small)
-                    return 2 * v;
-                return (v * t.scale + 8 + (v >> 31)) >> 4;
+                return (v * (small ? t.scale : gain) + 8 + (v >> 31)) >> 4;
             };
             if (k < g.K * z)
                 for (int c = 0; c < g.K; c++)
@@ -585,10 +661,10 @@ template <class T> struct BP {
                 return sweep<128>(x, msg, buf, p, g, count, t, s, measure, exact);
             assert(z == 64);
             return sweep<64>(x, msg, buf, p, g, count, t, s, measure, exact);
-#elif BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+#elif defined(__AVX2__) || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+            if (z == 64)
+                return sweep<64>(x, msg, buf, p, g, count, t, s, measure, exact);
             if constexpr (small) {
-                if (z == 64)
-                    return sweep<64>(x, msg, buf, p, g, count, t, s, measure, exact);
                 if (z == 128)
                     return sweep<128>(x, msg, buf, p, g, count, t, s, measure, exact);
             }
@@ -655,7 +731,7 @@ template <class T> struct BP {
                         flip(out, i);
         };
         auto offer = [&](bool closed, bool primary = false) {
-            if (!closed && !primary && (!f.gate.opts.verify_cb || f.defer()))
+            if (!closed && !primary && (f.assembly || !f.gate.opts.verify_cb || f.defer()))
                 return false;
             pack(hist);
             return f.offer(hist, closed, primary);
@@ -665,7 +741,15 @@ template <class T> struct BP {
         const int cap = (f.assembly || n != 2048) && (f.gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)
                             ? f.gate.low_limit(t.cap)
                             : t.cap;
-        int samples = t.mode == 4 ? 2 : small && t.mode < 2 ? 3 : 8;
+        // A failed partition primary needs precisely its sweep-16
+        // state for the branch search. Save it while passing through.
+        const bool checkpoint = f.assembly && t.branches && !f.gate.opts.known_mask;
+        if (checkpoint) {
+            if (!advance(16))
+                return offer(true, true);
+            memcpy(buf + Degree * (64 + z), x, (buf - x) * sizeof(T));
+        }
+        int samples = f.assembly ? 1 : t.mode == 4 ? 2 : small && t.mode < 2 ? 3 : 8;
         for (int j = 1; j <= samples; j++) {
             int count = (cap * j + samples - 1) / samples - s.steps;
             if (count <= 0)
@@ -678,17 +762,23 @@ template <class T> struct BP {
         }
         if (!t.branches)
             return false;
-        // Rebuild the exact checkpoint only on a failed primary decode.
-        reset();
+        // A pinned run needs the original exact replay and pin checks.
         T *saved = buf + Degree * (64 + z);
         Byte *deferred_buf = (Byte *)(saved + (buf - x));
         int *pick = (int *)(deferred_buf + N * z);
-        int initial = advance(16, true, true);
-        if (offer(!initial))
-            return true;
-        rank(g, p, x, f, pick, 2 * ((t.branches + 3) / 4));
         const int size = (buf - x) * sizeof(T);
-        memcpy(saved, x, size);
+        int initial = 0;
+        if (checkpoint) {
+            for (int r = 0; r < g.rows(); ++r)
+                initial += residual(g, p, saved, r);
+        } else {
+            reset();
+            initial = advance(16, true, true);
+            if (offer(!initial))
+                return true;
+            memcpy(saved, x, size);
+        }
+        rank(g, p, saved, f, pick, 2 * ((t.branches + 3) / 4));
         // Reserve up to four packed messages so the verifier sees all
         // BALANCED endpoints before any DEEP tail, including at small caps.
         int deferred = 0;
@@ -988,6 +1078,171 @@ static __attribute__((noinline)) bool consistent(int n, int k, const Channel &y,
         code[k / 8] &= (1 << (k % 8)) - 1;
     return j == n;
 }
+// Compact the private schedule only. Each omitted systematic column
+// carries +127 in the byte reduction. In bank[4] a systematic has at
+// most three edges, so its word extrinsic is >= 12000 - 2*511, far
+// above the output clip and correction range. Its canonical slot stays
+// positive for residual checks. A partially sent column stays live.
+static __attribute__((noinline)) void shorten(Plan &p, const Params &t, int k) {
+    const auto &g = bank[4];
+    int used = 0;
+    for (int i = 0; i < g.rows(); ++i) {
+        int r = i;
+        if (t.order == 1)
+            r = g.rows() - 1 - i;
+        if (t.order == 2)
+            r = (i & 1 ? (g.rows() + 1) / 2 : 0) + i / 2;
+        int first = p.start[i];
+        p.start[i] = used;
+        for (int j = g.start[r]; j < g.start[r + 1]; ++j) {
+            int c = g.edge[j].col;
+            if (c >= g.K || c * g.Z < k)
+                p.link[used++] = p.link[first + j - g.start[r]];
+        }
+    }
+    p.start[g.rows()] = used;
+}
+
+// Solve the original lifted checks for the least reliable mother
+// coordinates. The remaining hard signs are fixed. Require a unique,
+// consistent solution and submit the repaired payload through Gate.
+static __attribute__((noinline)) bool complete_partition(const Plan &p, const Frame &f, Byte *state,
+                                                         Byte *mem) {
+    const auto &g = bank[4];
+    auto *x = reinterpret_cast<const int16_t *>(state);
+    int bad = 0;
+    for (int r = 0; r < g.rows(); ++r) {
+        bad += BP<int16_t>::residual(g, p, x, r);
+        if (bad > 128)
+            return false;
+    }
+
+    using Row = half_z64::Row92;
+    constexpr int S = 127, N = 69 * 64;
+    struct Work {
+        Row pivot[S];
+        uint16_t bins[256], variable[S];
+        Byte index[N], hard[N];
+    };
+    static_assert(sizeof(Work) <= 16384);
+    auto &w = *block::activate<Work>(mem);
+    memset(&w, 0, sizeof w);
+    auto value = [&](int i) {
+        int c = i / 64;
+        return x[128 * c + ((i + 64 - p.shift[c]) & 63)];
+    };
+    auto key = [&](int i) { return std::min(255, std::abs(int(value(i)))); };
+    for (int i = 0; i < N; ++i) {
+        w.hard[i] = value(i) < 0;
+        if (i < f.k || i >= 2048)
+            ++w.bins[key(i)];
+    }
+    int count = 0;
+    for (auto &bin : w.bins) {
+        int n = bin;
+        bin = uint16_t(count);
+        count += n;
+    }
+    for (int i = 0; i < N; ++i) {
+        if (i >= f.k && i < 2048)
+            continue;
+        int j = w.bins[key(i)]++;
+        if (j < S) {
+            w.variable[j] = uint16_t(i);
+            w.index[i] = Byte(j + 1);
+        }
+    }
+    int rank = 0;
+    for (int r = 0; r < g.rows(); ++r) {
+        for (int l = 0; l < 64; ++l) {
+            Row a{};
+            int syn = 0;
+            for (int j = g.start[r]; j < g.start[r + 1]; ++j) {
+                auto [c, shift] = g.edge[j];
+                int i = c * 64 + ((l + shift) & 63);
+                syn ^= w.hard[i];
+                if (w.index[i])
+                    a.set_bit(w.index[i] - 1);
+            }
+            if (syn)
+                a.set_bit(S);
+            while (!a.zero()) {
+                int j = a.first_bit();
+                if (j == S)
+                    return false;
+                if (w.pivot[j].zero()) {
+                    w.pivot[j] = a;
+                    ++rank;
+                    break;
+                }
+                a.xor_with(w.pivot[j]);
+            }
+        }
+    }
+    if (rank != S)
+        return false;
+    Row sol{};
+    sol.set_bit(S);
+    for (int i = S - 1; i >= 0; --i) {
+        if (w.pivot[i].parity_and(sol)) {
+            sol.set_bit(i);
+            if (w.variable[i] < f.k)
+                flip(f.assembly, w.variable[i]);
+        }
+    }
+    return f.gate.offer(f.assembly);
+}
+
+// Preserve the entire verified prefix. An unverified open word stays
+// in out until a retry closes and improves the wire correlation.
+static __attribute__((noinline)) bool retry_partition(int n, int k, const Channel &y, const Llr *q,
+                                                      Byte *out, Byte *mem, Plan &p, Gate &gate) {
+    const auto &g = bank[4];
+    const bool verified = gate.opts.verify_cb != nullptr;
+    const int offset = stateOffset(k);
+    Byte *trial = mem + offset, *state = trial + offset;
+    Byte *aux = mem + 131072;
+    auto score = [&](const Byte *word) {
+        encode(g, n, k, word, aux);
+        int sum = 0;
+        for (int j = 0; j < n; ++j)
+            sum += get(aux, j) ? -y[j] : y[j];
+        return sum;
+    };
+    bool scored = false;
+    int best = 0;
+    const bool high = 2 * k > n;
+    const int sweeps = verified ? (high ? 78 : 108) : (high ? 34 : 48);
+    for (int order = 1; order <= 2; ++order) {
+        // Reverse first, then interleave the two halves.
+        bool reduced = (order == 1) != high;
+        Params retry{3, sweeps, reduced ? 30 : 34, 1, 7, order};
+        prepare(g, p, retry, k);
+        shorten(p, retry, k);
+        assert(2 * offset + scratch(g, k, retry, p) <= 131072);
+        Stats s;
+        Frame f{n, k, gate, trial};
+        bool closed = BP<int16_t>::run(g, p, f, retry, q, state, s, mem, reduced ? 26 : 30);
+        if (verified) {
+            if (gate.offer(trial))
+                return true;
+            if (!closed && !gate.opts.known_mask && complete_partition(p, f, state, aux))
+                return true;
+        } else if (closed) {
+            if (!scored) {
+                best = score(out);
+                scored = true;
+            }
+            int value = score(trial);
+            if (value > best) {
+                best = value;
+                memcpy(out, trial, bytes(k));
+            }
+        }
+    }
+    return !verified && gate.offer(out);
+}
+
 static __attribute__((noinline)) bool decode_partition(int n, int k, const Channel &y, Byte *mem, Gate &gate,
                                                        bool low, bool greedy, const Byte *cached) {
     y.pack(0, k, mem);
@@ -1009,6 +1264,10 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
             sum += y[i];
         return Llr(std::clamp(sum, -127, 127));
     };
+    // For a single stripe the three byte presets differ only in their
+    // iteration limit. Resume open states at the exact effort boundaries.
+    const bool stripe = !low && n <= 2048;
+    Stats progress;
     for (int effort = low ? 4 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort)); ++effort) {
         const Params &t = general[effort];
         gate.stage = low ? gate.opts.effort : static_cast<bobcat_effort_t>(effort);
@@ -1017,6 +1276,9 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
             memcpy(&p, cached + sizeof(Plan) * effort, sizeof p);
         else
             prepare(g, p, t, 0);
+        if (stripe)
+            shorten(p, t, k);
+        bool closed = false;
         for (int a = 0; a < parts.count; a++) {
             auto b = parts.span(k, a);
             for (int j = 0; j < b.length; j++)
@@ -1029,12 +1291,18 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
             Stats s;
             auto state = mem + stateOffset(b.length);
             if (t.mode == 3)
-                BP<int16_t>::run(g, p, f, t, q, state, s, mem);
-            else
+                closed = BP<int16_t>::run(g, p, f, t, q, state, s, mem);
+            else if (stripe) {
+                if (BP<int8_t>::run(g, p, f, t, q, state, progress, mem))
+                    progress.steps = 0;
+            } else
                 BP<int8_t>::run(g, p, f, t, q, state, s, mem);
         }
-        if (gate.offer(out))
+        const bool verified = gate.opts.verify_cb != nullptr;
+        if ((verified || closed || !stripe || t.mode != 3) && gate.offer(out))
             return true;
+        if (stripe && t.mode == 3)
+            return retry_partition(n, k, y, q, out, mem, p, gate);
     }
     return false;
 }

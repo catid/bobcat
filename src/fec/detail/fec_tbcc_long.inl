@@ -127,17 +127,29 @@ inline int normalize_row(u8 *x, int s, int known = -1) {
     if (off)
         for (int j = 0; j < s; j += width) {
             Vec v = load(x + j);
+#ifdef __AVX512BW__
+            auto keep = _mm512_cmpneq_epi8_mask((Z)v, _mm512_set1_epi8(-1));
+            put(x + j, (Vec)_mm512_mask_sub_epi8((Z)v, keep, (Z)v, _mm512_set1_epi8(off)));
+#else
             put(x + j, v - ((Vec)(v != splat(255)) & splat(off)));
+#endif
         }
 #else
     if (known >= 0)
         off = known;
-    else
-        for (int j = 0; j < s; j++)
+    else {
+        int p = 255, q = 255, r = 255;
+        for (int j = 0; j < s; j += 4) {
             off = min2(off, x[j]);
-    for (int j = 0; j < s; j++)
-        if (x[j] != 255)
-            x[j] -= off;
+            p = min2(p, x[j + 1]);
+            q = min2(q, x[j + 2]);
+            r = min2(r, x[j + 3]);
+        }
+        off = min2(min2(off, p), min2(q, r));
+    }
+    if (off)
+        for (int j = 0; j < s; j++)
+            x[j] -= off & -(x[j] != 255);
 #endif
     return off;
 }
@@ -155,6 +167,9 @@ struct Row {
         Vec tab = broadcast(b.lo), hi = {};
         if constexpr (eight)
             hi = broadcast(b.hi);
+#ifdef __AVX512BW__
+#pragma GCC unroll 2
+#endif
         for (int j = 0; j < h; j += width) {
             Vec l, r;
             if constexpr (reverse) {
@@ -221,6 +236,13 @@ struct Row {
             int x = b.lo[sym[j] & 15];
             if constexpr (eight)
                 x += b.hi[sym[j] >> 4];
+            if constexpr (!emit) {
+                int l = a[reverse ? 2 * j : j], r = a[reverse ? 2 * j + 1 : h + j];
+                int y = b.mag - x;
+                z[reverse ? j : 2 * j] = min2(255, min2(l + x, r + y));
+                z[reverse ? j + h : 2 * j + 1] = min2(255, min2(l + y, r + x));
+                continue;
+            }
             for (int u = 0; u < 2; u++) {
                 int k = j + u * h, c = u ? b.mag - x : x;
                 int p = min2(255, a[reverse ? 2 * j : j] + c),
@@ -228,8 +250,7 @@ struct Row {
                 int least = min2(p, q);
                 z[reverse ? k : 2 * j + u] = least;
                 if constexpr (emit) {
-                    if (q < p)
-                        flip(plane, k);
+                    plane[k / 8] |= u8((q < p) << (k & 7));
                     if constexpr (reverse) {
                         alt[k] = p > q ? p : q;
                         if (prefix[k] + least <= limit)
@@ -313,8 +334,8 @@ struct Search {
     int *rank = nullptr, *offset = nullptr;
     Event *events = nullptr;
     int count = 0, threshold = 0;
-    bool rescore = false;
-    static constexpr int capacity = 2048;
+    bool rescore = false, deferred = false, expand = false;
+    int capacity = 2048, missed = 255;
     static constexpr u32 invalid = 0xffffffffu;
     int index(int i) const {
         int j = cut + i;
@@ -368,11 +389,12 @@ struct Search {
         }
         auto x = a.take<u8>(s), y = a.take<u8>(s), f = a.take<u8>(s * cuts), r = a.take<u8>(s);
         clear(x, s);
-        int j = 0;
+        int j = 0, sample = 0;
         for (int i = -warm; i <= span; i++) {
-            if (j < cuts && i == j * span / (cuts - 1)) {
+            if (j < cuts && i == sample) {
                 copy(f + j * s, x, s);
-                j++;
+                ++j;
+                sample = j * span / (cuts - 1);
             }
             if (i == span)
                 break;
@@ -382,6 +404,7 @@ struct Search {
                 normalize_row(x, s);
         }
         int least = 0x7fffffff, shift = 0;
+        sample = span;
         const u8 *l = f;
         clear(x, s);
         for (int i = span + warm - 1; i >= 0; i--) {
@@ -389,9 +412,10 @@ struct Search {
             swap_values(x, y);
             if (i % 4 == 0)
                 normalize_row(x, s);
-            if (i != (j - 1) * span / (cuts - 1))
+            if (i != sample)
                 continue;
             auto here = f + (--j) * s;
+            sample = (j - 1) * span / (cuts - 1);
             int score = mass(here, x, s);
             if (score < least) {
                 least = score;
@@ -472,6 +496,7 @@ struct Search {
             }
         if (start < 0 || best == 255)
             return false;
+        int endpoint = start;
         for (int i = warm - 1; i >= 0; i--) {
             int bit0 = start & 1;
             start = (start >> 1) + s / 2 * bit(extra + i * (s / 8), (start >> 1) + bit0 * s / 2);
@@ -487,6 +512,18 @@ struct Search {
         }
         if (state != start || syn)
             return false;
+        if (rescore && w.k >= 128) {
+            // Check for a competing overrun endpoint within one
+            // quantized unit. Save this valid word even if the graph
+            // cannot retain a complete path at the selected cut.
+            x[endpoint] = 255;
+            int other = normalize_row(x, s);
+            if (other < 255 && other <= best + 1) {
+                deferred = true;
+                copy(remember, msg, (w.k + 7) / 8);
+                return false;
+            }
+        }
         if (delivery.offer(msg))
             return true;
         delivery.previous = remember;
@@ -497,10 +534,12 @@ struct Search {
     // A link holds an event index and the syndrome of the winning suffix.
     // Only states inside the retained band propagate a link. A stamp guards
     // against recycled rows, including with ties and saturated byte metrics.
-    static u32 pack(int tick, int syn, int id) { return (u32(tick) << 22) | (u32(syn) << 11) | u32(id); }
-    static int node(u32 link) { return link & 2047; }
-    static int syndrome(u32 link) { return (link >> 11) & 2047; }
-    static bool live(u32 link, int tick) { return link != invalid && (link >> 22) == (u32(tick) & 1023); }
+    // Nine stamp bits cover all ticks, leaving twelve bits for event IDs.
+    static_assert(ticks < 511);
+    static u32 pack(int tick, int syn, int id) { return (u32(tick) << 23) | (u32(syn) << 12) | u32(id); }
+    static int node(u32 link) { return link & 4095; }
+    static int syndrome(u32 link) { return (link >> 12) & 2047; }
+    static bool live(u32 link, int tick) { return (link >> 23) == u32(tick); }
 #if defined(__AVX512BW__)
     using Index = u32;
     u16 *freq = nullptr;
@@ -521,39 +560,41 @@ struct Search {
         n = K;
         for (int j = 0; j < K; j++)
             map[j] = j;
-        for (int j = K; j < count; j++) {
-            auto e = events[j];
+        const int end = count, band = threshold;
+        auto table = events;
+        for (int j = K; j < end; j++) {
+            auto e = table[j];
             e.a = map[e.a];
             e.b = map[e.b];
 #if defined(__AVX512BW__)
             // Children precede their parent. A discarded fork redirects
             // to its winner and leaves this output slot for the next fork.
-            bool keep = e.base <= threshold;
+            bool keep = e.base <= band;
             map[j] = keep ? n : e.a;
-            events[n] = e;
+            table[n] = e;
             n += keep;
         }
         // Only current links can be read again. The other slots can
         // still carry a stamp and index from an older, larger event set.
         for (int j = 0; j < s; j += 16) {
             auto v = _mm512_loadu_si512(links + j);
-            auto live = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(v, 22), _mm512_set1_epi32(tick));
-            auto mask = _mm512_set1_epi32(2047);
+            auto live = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(v, 23), _mm512_set1_epi32(tick));
+            auto mask = _mm512_set1_epi32(4095);
             auto id = _mm512_and_si512(v, mask);
             auto remap = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), live, id, map, 4);
             auto updated = _mm512_or_si512(_mm512_andnot_si512(mask, v), remap);
             _mm512_mask_storeu_epi32(links + j, live, updated);
         }
 #else
-            if (e.base <= threshold) {
+            if (e.base <= band) {
                 map[j] = n;
-                events[n++] = e;
+                table[n++] = e;
             } else
                 map[j] = e.a;
         }
         for (int j = 0; j < s; j++)
             if (links[j] != invalid)
-                links[j] = (links[j] & ~2047u) | map[node(links[j])];
+                links[j] = (links[j] & ~4095u) | map[node(links[j])];
 #endif
         count = n;
     }
@@ -564,7 +605,7 @@ struct Search {
         u64 decisions;
         copy(&decisions, row.plane + base / 8, sizeof decisions);
         const auto even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
-        const auto stamp = _mm512_set1_epi32(i << 22);
+        const auto stamp = _mm512_set1_epi32(i << 23);
         const auto tick = _mm512_set1_epi32(i + 1);
         const auto *src = next + ((2 * base) & (s - 1));
         u64 valid_pair = 0;
@@ -575,11 +616,11 @@ struct Search {
             auto index = _mm512_mask_add_epi32(even, choice, even, _mm512_set1_epi32(1));
             auto win = _mm512_permutex2var_epi32(lo, index, hi);
             auto lose = _mm512_permutex2var_epi32(lo, _mm512_xor_si512(index, _mm512_set1_epi32(1)), hi);
-            auto valid = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(win, 22), tick);
-            auto other = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(lose, 22), tick);
+            auto valid = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(win, 23), tick);
+            auto other = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(lose, 23), tick);
             valid_pair |= u64(valid & other) << j;
             win = _mm512_mask_xor_epi32(win, choice, win, _mm512_set1_epi32(col));
-            win = _mm512_or_si512(stamp, _mm512_and_si512(win, _mm512_set1_epi32((1 << 22) - 1)));
+            win = _mm512_or_si512(stamp, _mm512_and_si512(win, _mm512_set1_epi32((1 << 23) - 1)));
             _mm512_mask_storeu_epi32(head + base + j, __mmask16(active >> j),
                                      _mm512_mask_mov_epi32(_mm512_set1_epi32(-1), valid, win));
         }
@@ -638,8 +679,8 @@ struct Search {
                     normalize_row(src + s, s, offset[i + 1] - offset[i]);
             }
             for (int i = top - 1; i >= start; i--) {
-                if (count >= 1900)
-                    prune(1500, next, map, i + 1);
+                if (count >= capacity - 148)
+                    prune(capacity - 548, next, map, i + 1);
                 int adjust = offset[i] + bo - best;
                 if (adjust > 0 || threshold < 0)
                     return false;
@@ -647,7 +688,7 @@ struct Search {
                 row.prefix = bank + (i - start) * s;
                 row.plane = plane(i);
                 row.step<true, true>(at(i), x, y, w.m);
-                const u32 col = w.col[index(i)] << 11;
+                const u32 col = w.col[index(i)] << 12;
                 for (int g = 0; g < s / 64; g++) {
                     u64 bits = row.active[g];
 #if defined(__AVX512BW__)
@@ -669,7 +710,17 @@ struct Search {
                         events[count] = {u16(node(win)), u16(node(lose)), u16(i),
                                          u16(syndrome(win ^ lose ^ (b ? 0 : col))),
                                          u8(gap), u8(d)};
-                        head[z] = (win & ~2047u) | u32(count++);
+                        head[z] = (win & ~4095u) | u32(count++);
+                    }
+                    if (bits && rescore && adjust >= -254) {
+                        Vec pre = load(row.prefix + 64 * g);
+                        Vec win = sum(pre, load(y + 64 * g));
+                        Vec alt = sum(pre, load(row.alt + 64 * g));
+                        // d >= gap iff prefix + winner >= -adjust.
+                        bits &= mask_of((Vec)(win >= splat(-adjust)));
+                        Vec d = (Vec)_mm512_mask_mov_epi8(_mm512_set1_epi8(-1), bits, (Z)alt);
+                        if (bits)
+                            missed = min2(missed, least(d) + adjust);
                     }
 #else
                     for (; bits; bits &= bits - 1) {
@@ -684,9 +735,11 @@ struct Search {
                         else
                             lose ^= col;
                         int id = node(win), d = row.alt[z] + row.prefix[z];
-                        if (d <= row.limit && count < capacity && live(next[p + 1 - b], i + 1)) {
+                        if (d <= row.limit && live(next[p + 1 - b], i + 1)) {
                             int gap = row.alt[z] - y[z];
-                            if (d + adjust >= gap) {
+                            if (d + adjust >= gap && count == capacity)
+                                missed = min2(missed, d + adjust);
+                            else if (d + adjust >= gap) {
                                 events[count] = {u16(id), u16(node(lose)), u16(i), u16(syndrome(win ^ lose)),
                                                  u8(gap), u8(d + adjust)};
                                 id = count++;
@@ -712,26 +765,28 @@ struct Search {
     }
     // Project the suffix syndrome onto six bits for an admissible bound.
     // The leaf test always checks the full syndrome and the entering state.
-    __attribute__((noinline)) void prepare(u8 *dp) {
-        __builtin_memset(dp, 255, 64 * K);
+    template <int width> __attribute__((noinline)) void prepare(u8 *dp) {
+        __builtin_memset(dp, 255, width * K);
         for (int h = 0; h < K; h++)
-            dp[64 * h] = 0;
-        for (int j = K; j < count; j++) {
-            auto e = events[j];
-            auto a = dp + 64 * e.a, b = dp + 64 * e.b, z = dp + 64 * j;
+            dp[width * h] = 0;
+        const int end = count;
+        auto table = events;
+        for (int j = K; j < end; j++) {
+            auto e = table[j];
+            auto a = dp + width * e.a, b = dp + width * e.b, z = dp + width * j;
             int delta = e.change & 63;
 #if defined(__SSSE3__)
             const __m128i idx =
                 _mm_xor_si128(_mm_set1_epi8(delta & 15),
                               _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
-            for (int i = 0; i < 64; i += 16) {
+            for (int i = 0; i < width; i += 16) {
                 auto alt = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(b + (i ^ (delta & 48)))), idx);
                 auto best = _mm_min_epu8(_mm_loadu_si128((const __m128i *)(a + i)),
                                          _mm_adds_epu8(alt, _mm_set1_epi8(e.gap)));
                 _mm_storeu_si128((__m128i *)(z + i), best);
             }
 #else
-            for (int i = 0; i < 64; i++)
+            for (int i = 0; i < width; i++)
                 z[i] = min2(a[i], b[i ^ delta] + e.gap);
 #endif
         }
@@ -742,9 +797,11 @@ struct Search {
     __attribute__((noinline)) int best_closed(const Choice *choices, const int *order, int used) const {
         u8 first[ticks];
         int best = 0, low = 0;
-        for (int j = 0; j < min2(used, 8); ++j) {
+        if (!deferred)
+            used = min2(used, 8);
+        for (int j = 0; j < used; ++j) {
             const Choice &c = choices[order[j]];
-            if (c.metric > choices[order[0]].metric + 12)
+            if (!deferred && c.metric > choices[order[0]].metric + 12)
                 break;
             int x = c.state, delta = 0;
             for (int i = 0; i < t; ++i) {
@@ -769,9 +826,28 @@ struct Search {
         }
         return best;
     }
+    __attribute__((noinline)) bool improves(const u8 *msg) const {
+        u8 a[256], b[256];
+        w.send(remember, a);
+        w.send(msg, b);
+        int delta = 0;
+        for (int j = 0; j < (w.n + 7) / 8; ++j)
+            for (unsigned diff = a[j] ^ b[j]; diff; diff &= diff - 1) {
+                int i = first_set32(diff);
+                delta += (b[j] >> i & 1) ? q[j * 8 + i] : -q[j * 8 + i];
+            }
+        return delta < 0;
+    }
     __attribute__((noinline)) bool select(Arena a, const u32 *roots, const int *cost) {
-        auto dp = a.take<u8>(count * 64);
-        prepare(dp);
+        // All suffix syndromes fit in 16 or 32 slots for short checks.
+        int stride = min2(64, 1 << w.r);
+        auto dp = a.take<u8>(count * stride);
+        if (stride == 16)
+            prepare<16>(dp);
+        else if (stride == 32)
+            prepare<32>(dp);
+        else
+            prepare<64>(dp);
         auto path = a.take<Path>(t);
         auto choices = a.take<Choice>(64);
         int order[64], used = 0;
@@ -810,9 +886,9 @@ struct Search {
                             if (used == cap)
                                 limit = choices[order[cap - 1]].metric - 1;
                         }
-                    } else if (dp[64 * id + (need & 63)] + d <= limit) {
+                    } else if (dp[stride * id + (need & 63)] + d <= limit) {
                         auto e = events[id];
-                        if (d + e.gap + dp[64 * e.b + ((need ^ e.change) & 63)] <= limit) {
+                        if (d + e.gap + dp[stride * e.b + ((need ^ e.change) & 63)] <= limit) {
                             assert(depth < t);
                             path[depth++] = {u16(id), u16(need), u8(d)};
                             need ^= e.change;
@@ -832,7 +908,7 @@ struct Search {
             }
             prev = band;
         }
-        if (rescore && used > 1 && choices[order[1]].metric <= choices[order[0]].metric + 12)
+        if (rescore && used > 1 && (deferred || choices[order[1]].metric <= choices[order[0]].metric + 12))
             swap_values(order[0], order[best_closed(choices, order, used)]);
         for (int j = 0; j < used && delivery.calls < 64; j++) {
             const Choice &c = choices[order[j]];
@@ -846,6 +922,17 @@ struct Search {
                 x = (2 * x + b) & (s - 1);
             }
             assert(!syn && x == c.state);
+            // A crowded row can fill before the next bucket prune.
+            // Retry only if a discarded fork could beat this path.
+            if (rescore && !deferred && capacity == 2048 && w.k >= 128 && missed + 3 < c.metric) {
+                copy(remember, msg, (w.k + 7) / 8);
+                deferred = expand = true;
+                return false;
+            }
+            if (deferred) {
+                if (!__builtin_memcmp(remember, msg, (w.k + 7) / 8) || !improves(msg))
+                    return delivery.offer(remember);
+            }
             if (delivery.offer(msg))
                 return true;
         }
@@ -889,12 +976,29 @@ struct Search {
         }
         choose(early);
         offset = a.take<int>(t + 1);
-        events = a.take<Event>(capacity);
         constexpr int bands[] = {54, 64, 73, 81};
-        threshold = bands[tier];
+        // A deferred survivor is already closed. Only close rivals
+        // are worth retaining in the comparison graph.
+        threshold = deferred ? 12 : bands[tier];
         auto roots = a.take<u32>(K);
         auto cost = a.take<int>(K);
-        return build(a, roots, cost) && select(a, roots, cost);
+        Arena graph = a;
+        events = a.take<Event>(capacity);
+        if (build(a, roots, cost) && select(a, roots, cost))
+            return true;
+        if (!expand)
+            return deferred && delivery.offer(remember);
+        // Retain more forks at the same cut. For a verified request
+        // all original proposals have failed, and the public gate
+        // retains its history. For a deferred word keep it on ties.
+        capacity = 4096;
+        a = graph;
+        events = a.take<Event>(capacity);
+        threshold = deferred ? 32 : bands[tier];
+        delivery.calls = 0;
+        if (build(a, roots, cost) && select(a, roots, cost))
+            return true;
+        return deferred && delivery.offer(remember);
     }
 };
 // Trace one complete turn in overlapping windows. Replay the exact 32-step
@@ -1316,6 +1420,8 @@ inline bool decode(const Plan &w, const i8 *q, int tier, u8 *mem, int bytes, u8 
     Search search{w, q, d, tier};
     search.rescore = tier == DEEP && ctx && !ctx->opts.verify_cb && !ctx->opts.known_mask &&
                      w.k > 40 && w.m == 8 && w.period < w.n;
+    search.expand = tier == DEEP && ctx && ctx->opts.verify_cb && !ctx->opts.known_mask &&
+                    w.k >= 128 && w.m == 8 && w.period < w.n;
     if (search.run({mem, bytes}, reuse))
         return true;
     if (tier != DEEP || w.k > 24 || !ctx || !ctx->opts.verify_cb)

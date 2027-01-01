@@ -214,7 +214,34 @@ struct FoldedSearch : Folded {
             return;
         }
         memset(dst, 0, length * sizeof(*dst));
-        for (int i = 0; i < n; i += length) {
+        int i = 0;
+#if defined(__AVX512BW__) || defined(__ARM_NEON)
+        // Combine complete pairs before updating the accumulator.
+        // Clamping each input separately preserves the -128 convention.
+        for (; i + 2 * length <= n; i += 2 * length) {
+            const Llr *p = y.soft + i;
+            int j = 0;
+#ifdef __AVX512BW__
+            auto read = [](const Llr *src) {
+                auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+                return _mm512_cvtepi8_epi16(_mm256_max_epi8(a, _mm256_set1_epi8(-127)));
+            };
+            for (; j + 32 <= length; j += 32) {
+                auto v = _mm512_add_epi16(read(p + j), read(p + j + length));
+                _mm512_storeu_si512(dst + j, _mm512_add_epi16(_mm512_loadu_si512(dst + j), v));
+            }
+#else
+            for (; j + 8 <= length; j += 8) {
+                auto a = vmax_s8(vld1_s8(p + j), vdup_n_s8(-127));
+                auto b = vmax_s8(vld1_s8(p + j + length), vdup_n_s8(-127));
+                vst1q_s16(dst + j, vaddq_s16(vld1q_s16(dst + j), vaddl_s8(a, b)));
+            }
+#endif
+            for (; j < length; ++j)
+                dst[j] += bounded_max(-127, int(p[j])) + bounded_max(-127, int(p[j + length]));
+        }
+#endif
+        for (; i < n; i += length) {
             const int end = smaller(length, n - i);
             const Llr *p = y.soft + i;
             int j = 0;
@@ -423,12 +450,30 @@ struct FoldedSearch : Folded {
     // observations. On this path both the costs and their differences
     // fit signed words. Twice the gap plus the decision fits unsigned.
     __attribute__((noinline)) bool narrow(Full &f) const {
+        // The sum cannot exceed 127*n. Accumulate in 32-bit lanes to
+        // test the signed-word bound only once per frame.
         int bound = 0;
-        for (int j = 0; j < length; ++j) {
-            bound += std::abs(f.samples[j]);
-            if (bound > 32767)
-                return false;
+#if defined(__AVX512BW__)
+        int j = 0;
+        auto sum = _mm512_setzero_si512();
+        for (; j + 32 <= length; j += 32) {
+            auto a = _mm512_abs_epi16(_mm512_loadu_si512(f.samples + j));
+            sum = _mm512_add_epi32(sum, _mm512_madd_epi16(a, _mm512_set1_epi16(1)));
         }
+        bound = _mm512_reduce_add_epi32(sum);
+        for (; j < length; ++j)
+            bound += std::abs(f.samples[j]);
+#elif defined(__ARM_NEON)
+        auto sum = vdupq_n_s32(0);
+        for (int j = 0; j < length; j += 8)
+            sum = vpadalq_s16(sum, vabsq_s16(vld1q_s16(f.samples + j)));
+        bound = vaddvq_s32(sum);
+#else
+        for (int j = 0; j < length; ++j)
+            bound += std::abs(f.samples[j]);
+#endif
+        if (bound > 32767)
+            return false;
         auto *prev = f.left, *curr = f.right;
         memset(prev, 0, sizeof f.left);
 #if defined(__AVX512BW__)
@@ -1339,11 +1384,11 @@ template <class T, bool rotating = false> struct Decoder {
     // Process the two strips in check order. After the second strip,
     // undo the rotation in registers and write two aligned vectors plus
     // the wrap copy, avoiding a partial reload of the just-written sums.
-    __attribute__((noinline)) void mid_row(int first, int degree, int damp) const {
+    __attribute__((noinline)) void mid_row(int first, int degree, int damp, int begin = 0) const {
         using K = Kernel;
         T *messages = reinterpret_cast<T *>(msg) + first * 64;
         const auto *link = map.link + first;
-        for (int l = 0; l < 64; l += 32) {
+        for (int l = begin; l < 64; l += 32) {
             auto at = [&](int j) { return l ? link[j].dst : link[j].src; };
             V a = K::val(1024), b2 = a, c = a, d = a, sign = K::val(0);
             auto load = [&](int j) __attribute__((always_inline)) {
@@ -1565,6 +1610,58 @@ template <class T, bool rotating = false> struct Decoder {
         }
     }
 
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+    // For up to seven words of free signs, the eighth word can carry
+    // the constant term. Propagate it together with the dependencies
+    // so each pivot needs just one walk of its set bits.
+    static __attribute__((noinline)) void expand_short(const Completion &basis) {
+        using K = Kernel;
+        constexpr int step = width / sizeof(Word);
+        int left = basis.remaining;
+        memset(basis.solution, 0, basis.stride * sizeof(Word));
+        for (int i = basis.size - 1; i >= 0; --i) {
+            Word *pivot = basis.matrix + i * basis.stride;
+            if (pivot[i / 64]) {
+                Word rhs = (pivot[basis.size / 64] >> (basis.size % 64)) & 1;
+                V a{}, b{}, c{}, d{};
+                for (int j = i / 64; j < basis.stride; ++j) {
+                    Word bits = pivot[j];
+                    if (j == i / 64)
+                        bits &= bits - 1;
+                    for (; bits; bits &= bits - 1) {
+                        int col = 64 * j + first_set64(bits);
+                        if (col == basis.size)
+                            break;
+                        auto *src = basis.matrix + col * basis.stride;
+                        a ^= K::load(reinterpret_cast<T *>(src));
+                        if constexpr (step <= 4)
+                            b ^= K::load(reinterpret_cast<T *>(src + step));
+                        if constexpr (step == 2) {
+                            c ^= K::load(reinterpret_cast<T *>(src + 4));
+                            d ^= K::load(reinterpret_cast<T *>(src + 6));
+                        }
+                    }
+                }
+                K::put(reinterpret_cast<T *>(pivot), a);
+                if constexpr (step <= 4)
+                    K::put(reinterpret_cast<T *>(pivot + step), b);
+                if constexpr (step == 2) {
+                    K::put(reinterpret_cast<T *>(pivot + 4), c);
+                    K::put(reinterpret_cast<T *>(pivot + 6), d);
+                }
+                pivot[7] ^= rhs;
+            } else {
+                int id = --left;
+                memset(pivot, 0, 8 * sizeof(Word));
+                pivot[id / 64] = Word(1) << (id % 64);
+                pivot[7] = (basis.initial[i / 64] >> (i % 64)) & 1;
+            }
+            basis.solution[i / 64] |= pivot[7] << (i % 64);
+        }
+        assert(!left);
+    }
+#endif
+
     // Solve the checks on a set of low-confidence coordinates while fixing
     // every other bit to its present sign. Extension rows have a unique
     // output and impose no restriction on the core.
@@ -1631,7 +1728,9 @@ template <class T, bool rotating = false> struct Decoder {
         });
 
         // Store each independent row at its least reliable pivot.
-        memset(matrix, 0, 8 * stride * size);
+        // Reuse the dead histogram as pivot occupancy. Most inconsistent
+        // systems return before touching all rows of the matrix.
+        memset(hist, 0, sizeof(int) * size);
         int rank_count = 0;
         for (int r = 0; r < rows; ++r)
             for (int l = 0; l < z; ++l) {
@@ -1663,13 +1762,31 @@ template <class T, bool rotating = false> struct Decoder {
                     if (i == size)
                         return false;
                     auto pivot = matrix + i * stride;
-                    if (!pivot[j]) {
+                    if (!hist[i]) {
+                        hist[i] = 1;
                         memcpy(pivot + j, row + j, 8 * (stride - j));
                         ++rank_count;
                         break;
                     }
                     const auto next = row[j] ^ pivot[j];
-                    for (int h = j + 1; h < stride; ++h)
+                    int h = j + 1;
+#ifdef WIDE
+                    for (; h + 8 <= stride; h += 8) {
+                        auto u = _mm512_loadu_si512(row + h);
+                        auto v = _mm512_loadu_si512(pivot + h);
+                        _mm512_storeu_si512(row + h, _mm512_xor_si512(u, v));
+                    }
+#elif BOBCAT_FEC_TU_ISA == 2
+                    for (; h + 4 <= stride; h += 4) {
+                        auto u = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(row + h));
+                        auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(pivot + h));
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(row + h), _mm256_xor_si256(u, v));
+                    }
+#elif BOBCAT_FEC_TU_ISA == 4
+                    for (; h + 2 <= stride; h += 2)
+                        vst1q_u64(row + h, veorq_u64(vld1q_u64(row + h), vld1q_u64(pivot + h)));
+#endif
+                    for (; h < stride; ++h)
                         row[h] ^= pivot[h];
                     row[j] = next;
                 }
@@ -1677,6 +1794,10 @@ template <class T, bool rotating = false> struct Decoder {
 
         if (closed && rank_count == size)
             return false;
+        // Substitution tests only the pivot word of a missing row.
+        for (int i = 0; i < size; ++i)
+            if (!hist[i])
+                matrix[i * stride + i / 64] = 0;
         int remaining = size - rank_count;
         Completion basis{size, stride, remaining, matrix, initial, solution, row};
         // On dense graphs the early free signs can all belong to one
@@ -1690,7 +1811,12 @@ template <class T, bool rotating = false> struct Decoder {
                 if (id >= 0 && id < size)
                     info[id] = in.k + j;
             }
-            basis.substitute(0, true);
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+            if (remaining <= 7 * 64 && stride >= 8)
+                expand_short(basis);
+            else
+#endif
+                basis.substitute(0, true);
             assert(remaining + 1 <= buckets);
             basis.score(hist, [&](int i) {
                 int sum = 0;
@@ -1725,7 +1851,8 @@ template <class T, bool rotating = false> struct Decoder {
     }
 
     bool run(const Params &t, int available, Byte *out, Gate &gate, int begin = 0) const {
-        if (!begin)
+        const bool rescue = t.mode == 3 && short_eighth(*this);
+        if (!begin && !(short_eighth(*this) && fold_eighth(*this, 32)))
             reset(t.scale);
 #ifdef BOBCAT_HAS_RATE_SWEEPS
         if constexpr (!doubled) {
@@ -1790,6 +1917,8 @@ template <class T, bool rotating = false> struct Decoder {
             closed = advance(t, t.cap - 56);
         }
         pack(out);
+        if (rescue && closed && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, true))
+            return true;
         if ((closed || gate.opts.verify_cb) && gate.offer(out))
             return true;
 #ifdef WIDE
@@ -1885,7 +2014,19 @@ template <class T, bool rotating = false> struct Decoder {
             T *saved = size * 2 + margin <= available ? reinterpret_cast<T *>(extra) : nullptr;
             if (saved && !reuse && !restored)
                 memcpy(saved, x, size);
-            for (int trial = 0; trial < t.branches; trial++) {
+            int first_trial = 0;
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
+            if constexpr (!doubled) {
+                if (saved && in.mid_lift() && b.K > b.P && t.branches == 48 && t.damp == 1 &&
+                    gate.opts.verify_cb && !gate.opts.known_mask && count == space(b, z) + b.size() * z &&
+                    3 * count + 2 * margin + 4 * b.size() * (64 / lanes) <= available) {
+                    if (paired_chase(t, pick, saved, margin, out, gate))
+                        return true;
+                    first_trial = t.branches;
+                }
+            }
+#endif
+            for (int trial = first_trial; trial < t.branches; trial++) {
                 if (saved)
                     memcpy(x, saved, size);
                 else if (trial)
@@ -1941,6 +2082,8 @@ template <class T, bool rotating = false> struct Decoder {
                 return gate.offer(out);
             }
         }
+        if (rescue && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, false))
+            return true;
         return !gate.opts.verify_cb && gate.offer(out);
     }
 };
@@ -2289,6 +2432,19 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
                 decoder.count += edges;
                 decoder.buf += edges / sizeof(int16_t);
             }
+#endif
+#ifdef BOBCAT_HAS_RATE_SWEEPS
+            // Retain rounded words across tiers when the full checkpoint,
+            // both temporaries and the strip index fit in the large arena.
+            if (!low && !input.accelerated() && decoder.long_lift() && edges <= 61440 &&
+                (b.K < b.P || (b.K > b.P && (m.z == 128 || input.mid_lift()))) &&
+                !(&b == &eighth && m.z == 64) && decoder.count == decoder.space(b, m.z) &&
+                2 * (decoder.count + edges + decoder.work) + 4 * (edges / decoder.lanes) + 64 <= available) {
+                decoder.count += edges;
+                decoder.buf += edges / sizeof(int16_t);
+            }
+#endif
+#ifdef WIDE
             // With no branch checkpoint, a verified long sweep can
             // retain the entire rounded word state between tiers.
             if (input.n > 8192 && gate.opts.verify_cb && edges > 61440 && !low &&

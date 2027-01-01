@@ -1149,10 +1149,12 @@ struct Batch {
                 parity = _mm512_xor_si512(parity, v);
                 s = _mm512_xor_si512(s, q);
                 total = _mm512_sub_epi16(total, normal(q));
-                sum = _mm512_min_epi16(_mm512_add_epi16(sum, Beliefs::lookup32(q)), _mm512_set1_epi16(8192));
+                sum = _mm512_adds_epi16(sum, Beliefs::lookup32(q));
             }
             misses = _mm512_or_si512(misses, parity);
             auto z = _mm512_setzero_si512();
+            // All phi terms are nonnegative, so one final clip suffices.
+            sum = _mm512_min_epi16(sum, _mm512_set1_epi16(8192));
             auto h = Beliefs::update32(sum, z, z, 0);
             total = _mm512_add_epi16(total, part(h));
             total = _mm512_mask_add_epi16(total, _mm512_movepi16_mask(s), total, _mm512_slli_epi16(h, 4));

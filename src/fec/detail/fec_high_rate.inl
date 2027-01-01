@@ -1814,7 +1814,7 @@ template <int D> struct Reencode {
         h.each([&](int i) { b ^= inverse[i]; });
         return b;
     }
-#if (defined(WIDE) && defined(__clang__)) || BOBCAT_FEC_TU_ISA == 4
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
     __attribute__((noinline))
 #endif
     void
@@ -1834,17 +1834,53 @@ template <int D> struct Reencode {
             D == 4 ? _mm512_setr_epi64(0, 0, 0, 0, 4, 4, 4, 4) : _mm512_setr_epi64(0, 0, 2, 2, 4, 4, 6, 6);
         auto perm = _mm512_add_epi64(group, _mm512_set1_epi64(r / 64));
         auto flag = _mm512_set1_epi64(bit(r));
-        auto rep =
-            _mm512_setr_epi64(a.w[0], a.w[1], a.w[2 % D], a.w[3 % D], a.w[0], a.w[1], a.w[2 % D], a.w[3 % D]);
+        __m512i rep;
+        if constexpr (D == 4)
+            rep = _mm512_broadcast_i64x4(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(&a)));
+        else
+            rep = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(&a)));
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 4
+#endif
         for (; l + step <= p; l += step) {
             auto dst = _mm512_loadu_si512(inverse + l);
             auto take = _mm512_test_epi64_mask(_mm512_permutexvar_epi64(perm, dst), flag);
             _mm512_storeu_si512(inverse + l, _mm512_mask_xor_epi64(dst, take, dst, rep));
         }
-#elif BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+#elif BOBCAT_FEC_TU_ISA == 2
+        // Select the pivot word directly from each column in the register.
+        const int group = r >> 6;
+        auto flag = _mm256_set1_epi64x(bit(r));
+        auto index = _mm256_set1_epi32(2 * group);
+        __m256i rep;
+        if constexpr (D == 4)
+            rep = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&a));
+        else {
+            rep = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(&a)));
+            index = _mm256_add_epi32(index, _mm256_setr_epi32(0, 0, 0, 0, 4, 4, 4, 4));
+        }
+        index = _mm256_add_epi32(index, _mm256_setr_epi32(0, 1, 0, 1, 0, 1, 0, 1));
+        for (; l + 4 / D <= p; l += 4 / D) {
+            auto ptr = reinterpret_cast<__m256i *>(inverse + l);
+            auto v = _mm256_loadu_si256(ptr);
+            auto selected = _mm256_permutevar8x32_epi32(v, index);
+            auto take = _mm256_cmpeq_epi64(_mm256_and_si256(selected, flag), flag);
+            _mm256_storeu_si256(ptr, _mm256_xor_si256(v, _mm256_and_si256(rep, take)));
+        }
+#elif BOBCAT_FEC_TU_ISA == 4
+        auto flag = vdupq_n_u64(bit(r));
+        auto lo = vld1q_u64(a.w);
+        for (; l < p; ++l) {
+            auto v = inverse[l].w;
+            auto take = vtstq_u64(vld1q_dup_u64(v + (r >> 6)), flag);
+            vst1q_u64(v, veorq_u64(vld1q_u64(v), vandq_u64(take, lo)));
+            if constexpr (D == 4)
+                vst1q_u64(v + 2, veorq_u64(vld1q_u64(v + 2), vandq_u64(take, vld1q_u64(a.w + 2))));
+        }
+#elif BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 5
         {
             // Branchless masked XOR eliminates 50/50 GF(2) pivot branch mispredictions.
-            constexpr int chunk = BOBCAT_FEC_TU_ISA == 2 ? sizeof(Vec) : 16;
+            constexpr int chunk = 16;
             typedef Word Block __attribute__((vector_size(chunk)));
             const int w_idx = r >> 6, shift = r & 63;
             Block a0, a1;
@@ -2608,6 +2644,24 @@ template <int D> struct Reencode {
         uint32_t *bits[groups]{}, weights[groups]{};
         const Soft *delta = nullptr;
         int bound = 0;
+        static Id *by_weight(const Reencode &m, Arena &mem, int size) {
+            auto count = mem.take<Id>(128);
+            auto ids = mem.take<Id>(size);
+            if (!count || !ids)
+                return nullptr;
+            memset(count, 0, 128 * sizeof(Id));
+            for (int i = 0; i < size; ++i)
+                ++count[int(m.change[i])];
+            int pos = 0;
+            for (int i = 127; i >= 0; --i) {
+                int n = count[i];
+                count[i] = Id(pos);
+                pos += n;
+            }
+            for (int i = 0; i < size; ++i)
+                ids[count[int(m.change[i])]++] = Id(i);
+            return ids;
+        }
         __attribute__((noinline)) bool setup(const Reencode &m, Arena mem) {
 #ifdef WIDE
             if (m.f.p < groups * 32 && !(m.f.all && m.f.p >= 32))
@@ -2620,21 +2674,9 @@ template <int D> struct Reencode {
             for (auto &b : bits)
                 if (!(b = mem.take<uint32_t>(m.width + 1)))
                     return false;
-            auto count = mem.take<Id>(128);
-            auto ids = mem.take<Id>(m.f.p);
-            if (!count || !ids)
+            auto ids = by_weight(m, mem, m.f.p);
+            if (!ids)
                 return false;
-            memset(count, 0, 128 * sizeof(Id));
-            for (int i = 0; i < m.f.p; ++i)
-                ++count[int(m.change[i])];
-            int pos = 0;
-            for (int i = 127; i >= 0; --i) {
-                int n = count[i];
-                count[i] = Id(pos);
-                pos += n;
-            }
-            for (int i = 0; i < m.f.p; ++i)
-                ids[count[int(m.change[i])]++] = Id(i);
 #ifdef WIDE
             constexpr __mmask32 mask = (1u << (4 * D)) - 1;
             auto head = _mm512_xor_si512(_mm512_maskz_loadu_epi16(mask, m.residual.w),
@@ -2664,13 +2706,14 @@ template <int D> struct Reencode {
                 for (int t = 0; t < 4; ++t)
                     w |= uint32_t(m.change[ids[32 * h + 8 * t + 7]]) << (8 * t);
                 weights[h] = w;
-                project(m, ids + 32 * h, bits[h]);
+                project(m, ids + 32 * h, [&](int j, uint32_t v) { bits[h][j] = v; });
             }
 #endif
             return true;
         }
 #if BOBCAT_FEC_TU_ISA == 2
-        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, uint32_t *out) {
+        template <class Store>
+        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, Store store) {
             auto load = [](const Vec &col) {
                 if constexpr (D == 2)
                     return _mm256_zextsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(&col)));
@@ -2687,7 +2730,7 @@ template <int D> struct Reencode {
                     auto x = _mm256_sllv_epi32(bits, shift);
                     key |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(x))) << t;
                 }
-                out[j] = key;
+                store(j, key);
             }
         }
         __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
@@ -2718,7 +2761,8 @@ template <int D> struct Reencode {
 #elif BOBCAT_FEC_TU_ISA == 4
         // Pack 32 selected pivots into four bytes. Each set bit costs
         // at least the smallest weight in its group of eight.
-        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, uint32_t *out) {
+        template <class Store>
+        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, Store store) {
             auto rows = [&](int i) {
                 return vcombine_u8(vmovn_u16(vld1q_u16(ids + i)), vmovn_u16(vld1q_u16(ids + i + 8)));
             };
@@ -2743,7 +2787,7 @@ template <int D> struct Reencode {
                 };
                 auto a = vpaddq_u8(select(lo), select(hi));
                 a = vpaddq_u8(a, a);
-                out[j] = vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(a, a)), 0);
+                store(j, vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(a, a)), 0));
             }
         }
         __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
@@ -3162,6 +3206,9 @@ template <int D> struct Reencode {
         auto lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         auto index = _mm512_slli_epi32(_mm512_add_epi32(lanes, _mm512_set1_epi32(j)), 16);
         auto low = _mm512_set1_epi32(65535);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 4
+#endif
         for (; j + 15 <= end; j += 16) {
             auto chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(keys + j));
             auto addr = _mm512_cvtepu16_epi32(_mm256_xor_si256(chunk, _mm256_set1_epi16(short(key))));
@@ -3293,6 +3340,116 @@ template <int D> struct Reencode {
     }
 #endif
 
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+    // Each byte covers eight pivots, in descending channel magnitude.
+    // Pricing all disagreements at the lightest weight in that byte is
+    // a lower bound. Keep signed information costs exact and recompute
+    // every survivor in the original pivot coordinates.
+    struct Grouped {
+        struct Entry {
+            uint32_t part[2 * D];
+        };
+        Entry *packed;
+        Entry weights{}, origin{};
+        __attribute__((noinline)) bool init(const Reencode &m, Arena mem) {
+            packed = mem.take<Entry>(m.width + 1);
+            // basis() zeros the unused change entries through 64 * D.
+            if (!packed)
+                return false;
+            auto ids = Screen::by_weight(m, mem, 64 * D);
+            if (!ids)
+                return false;
+            for (int i = 0; i < 8 * D; ++i)
+                reinterpret_cast<Byte *>(&weights)[i] = Byte(m.change[ids[8 * i + 7]]);
+#ifdef WIDE
+            constexpr __mmask32 mask = (1u << (4 * D)) - 1;
+            auto head = _mm512_xor_si512(_mm512_maskz_loadu_epi16(mask, m.residual.w),
+                                         _mm512_maskz_loadu_epi16(mask, m.opposite.w));
+#endif
+            for (int t = 0; t < 2 * D; ++t) {
+#ifdef WIDE
+                auto r = _mm512_loadu_si512(ids + 32 * t);
+                auto index = _mm512_srli_epi16(r, 4);
+                auto shift = _mm512_andnot_si512(r, _mm512_set1_epi16(15));
+                for (int j = 0; j <= m.width; ++j) {
+                    auto v = j ? _mm512_maskz_loadu_epi16(mask, m.col[j].w) : head;
+                    auto b = _mm512_sllv_epi16(_mm512_permutexvar_epi16(index, v), shift);
+                    packed[j].part[t] = uint32_t(_mm512_movepi16_mask(b));
+                }
+#else
+                Screen::project(m, ids + 32 * t, [&](int j, uint32_t v) { packed[j].part[t] = v; });
+#endif
+            }
+            // Slot zero initially carries the residual with channel
+            // disagreements removed. Empty and singleton hits need zero.
+            origin = packed[0];
+            packed[0] = {};
+            return true;
+        }
+        __attribute__((noinline)) int filter(const Reencode &m, uint32_t *hits, int n, int i) const {
+            // No emit during match, so this threshold can only tighten.
+            int threshold = m.f.bound - (m.base + m.rebate + m.delta[i]);
+            int kept = 0;
+#if BOBCAT_FEC_TU_ISA == 4
+            auto load = [](const Entry &e, int k) {
+                return vld1q_u8(reinterpret_cast<const Byte *>(&e) + k);
+            };
+            auto a0 = veorq_u8(load(origin, 0), load(packed[i], 0));
+            auto w0 = load(weights, 0);
+            uint8x16_t a1{}, w1{};
+            if constexpr (D == 4) {
+                a1 = veorq_u8(load(origin, 16), load(packed[i], 16));
+                w1 = load(weights, 16);
+            }
+#else
+            const auto lut = _mm256_setr_epi32(0x02010100, 0x03020201, 0x03020201, 0x04030302,
+                                              0x02010100, 0x03020201, 0x03020201, 0x04030302);
+            const auto mask = _mm256_set1_epi8(15);
+            auto load = [](const Entry &v) {
+                if constexpr (D == 2)
+                    return _mm256_zextsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(&v)));
+                return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&v));
+            };
+            auto a = _mm256_xor_si256(load(origin), load(packed[i]));
+            auto w = load(weights);
+#endif
+            for (int h = 0; h < n; ++h) {
+                unsigned hit = hits[h];
+                int j = int(hit >> 16), x = (hit >> 8) & 255, y = hit & 255;
+                x = x >= 253 ? 0 : x;
+                int v = m.delta[j] + m.delta[x] + m.delta[y];
+#if BOBCAT_FEC_TU_ISA == 4
+                auto accumulate = [&](uint16x8_t sum, int k, uint8x16_t a, uint8x16_t weight) {
+                    auto b = veorq_u8(veorq_u8(a, load(packed[j], k)),
+                                      veorq_u8(load(packed[x], k), load(packed[y], k)));
+                    auto c = vcntq_u8(b);
+                    sum = vmlal_u8(sum, vget_low_u8(c), vget_low_u8(weight));
+                    return vmlal_high_u8(sum, c, weight);
+                };
+                auto sum = accumulate(vdupq_n_u16(0), 0, a0, w0);
+                if constexpr (D == 4)
+                    sum = accumulate(sum, 16, a1, w1);
+                v += vaddvq_u16(sum);
+#else
+                auto p = _mm256_xor_si256(a, load(packed[j]));
+                auto b = _mm256_xor_si256(p, _mm256_xor_si256(load(packed[x]), load(packed[y])));
+                auto lo = _mm256_shuffle_epi8(lut, _mm256_and_si256(b, mask));
+                auto hi = _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16(b, 4), mask));
+                auto z = _mm256_maddubs_epi16(_mm256_add_epi8(lo, hi), w);
+                auto q = _mm256_castsi256_si128(z);
+                if constexpr (D == 4)
+                    q = _mm_add_epi16(q, _mm256_extracti128_si256(z, 1));
+                auto sum = _mm_madd_epi16(q, _mm_set1_epi16(1));
+                sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 8));
+                v += _mm_cvtsi128_si32(_mm_add_epi32(sum, _mm_srli_si128(sum, 4)));
+#endif
+                if (v < threshold)
+                    hits[kept++] = hit;
+            }
+            return kept;
+        }
+    };
+#endif
     // Introduce u < i one at a time. Keep the first exact pair in a
     // bucket. In the layered search reserve short-distance keys for
     // the empty pair (0xfd00), then allow singletons with one mismatch
@@ -3319,6 +3476,12 @@ template <int D> struct Reencode {
                     head[(1 << a) | (1 << b)] = 0xfd00;
             }
         }
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+        Grouped grouped;
+        // Use only spare space after choosing and allocating the exact
+        // table. A short arena must never narrow the projected key.
+        bool use = pass && limit >= 4000 && m.f.bound != INT_MAX && grouped.init(m, mem);
+#endif
         int left = broad ? 162 : fast ? 144 : 220, reach = fast ? 220 : 440;
         for (int i = 2; i <= m.width && 2 * i < span; ++i) {
             int u = i - 1;
@@ -3345,9 +3508,13 @@ template <int D> struct Reencode {
             // The limit counts projected hits, including filtered hits.
             count = std::min(count, limit);
             limit -= count;
-#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
-            if (count >= 8)
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+            if (use && count >= 8)
+                count = grouped.filter(m, hits, count, i);
+#if BOBCAT_FEC_TU_ISA != 2
+            else if (count >= 8)
                 count = m.filter(hits, count, a, cost);
+#endif
 #endif
             for (int h = 0; h < count; ++h) {
                 int j = int(hits[h] >> 16), x = (hits[h] >> 8) & 255, y = hits[h] & 255;
