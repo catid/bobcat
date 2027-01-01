@@ -508,10 +508,8 @@ struct FoldedObs {
         return false;
     }
     void fold(Channel y, int *sum) {
-        __builtin_memset(sum,0,w.period*sizeof(int));
-        int cutoff = w.n - w.n % w.period;
-        for (int j=0;j<cutoff;j+=w.period)
-            for (int i=0;i<w.period;++i) sum[i] += y[j+i];
+        const int cutoff = w.n - w.n % w.period;
+        fold_channel(y,cutoff,w.period,sum);
         for (int j=cutoff;j<w.n;++j) sum[w.mother_slot(j)] += y[j];
         int maximum = 0;
         for(int i=0;i<w.period;++i) maximum = bounded_max(maximum,iabs(sum[i]));
@@ -543,7 +541,10 @@ struct Engine {
     u8 *charge = nullptr, *terminal = nullptr, *planes = nullptr, *dp = nullptr;
     int width = 1, density = 0, period = (4);
     static constexpr int block = 8;
-    static constexpr int dp_stride = 64;
+    // One root for a terminated frame. Four check bits require only
+    // sixteen lanes per event in the compact graph.
+    bool compact = false;
+    int dp_stride = 64, events = 4096;
 
     inline int index(int j) const noexcept { return (cut + j >= len) ? (cut + j - len) : (cut + j); }
     inline const Branch &at(int j) const noexcept { return obs[index(j)]; }
@@ -680,7 +681,7 @@ struct Engine {
                 const int alt = win ^ g.get(g.l, y, s) ^ g.get(g.l, y + 1, s) ^ col;
                 const int cost = row.alt[x] + adjust;
                 const int gap = row.alt[x] - metric(b[x]) - metric(row.f[x]);
-                if (ne == 4096) { g.ne = ne; return; }
+                if (ne == events) { g.ne = ne; return; }
                 g.e[ne] = {u16(win & 4095), u16(alt & 4095), u16(i),
                            u8((win ^ alt) >> 12), u8(gap), u8(cost)};
                 if (unsigned(cost)>255u) continue;
@@ -692,14 +693,16 @@ struct Engine {
     }
 
     __attribute__((noinline)) bool build(Arena a, int capEvents, int cap) noexcept {
-        auto *bank = a.take<u8>(s * block);
+        const int rows = compact ? 4 : block;
+        auto *saved = a.take<u8>(compact ? s / 2 : 0);
+        auto *bank = a.take<u8>(s * rows);
         auto *x = a.take<u8>(s + 64), *y = a.take<u8>(s + 64);
         row.g = &g;
         row.bits = a.take<u64>(s / 64);
         row.alt = a.take<u8>(s);
         g.l = a.take<u16>(s + 32);
         g.r = a.take<u16>(s + 32);
-        g.remap = a.take<u16>(4096);
+        g.remap = a.take<u16>(events);
 
         __builtin_memcpy(x, charge, size_t(s));
         offset[0] = 0;
@@ -711,7 +714,7 @@ struct Engine {
             if (off == 255) return false;
             offset[i + 1] = offset[i] + off;
         }
-        if (cap <= 20 && quick(x, bank)) { early = true; return false; }
+        if (!compact && cap <= 20 && quick(x, bank)) { early = true; return false; }
         int best = 511;
         for (int j = 0; j < K; ++j) best = smaller(best, metric(x[rank[j]]) + metric(terminal[rank[j]]));
         if (best >= 255) return false;
@@ -722,8 +725,23 @@ struct Engine {
         for (int h = 0; h < K; ++h) g.set(g.l, rank[h], h, s);
         int bo = 0;
         for (int top = len; top;) {
-            const int start = ((top - 1) / block) * block;
-            __builtin_memcpy(bank, checkpoint(start), size_t(s));
+            const int start = ((top - 1) / rows) * rows;
+            const int base = (start / block) * block;
+            if (start != base) {
+                // Planes 4..7 reuse the upper half of the checkpoint.
+                // Save those bytes until replaying ticks 0..3.
+                __builtin_memcpy(saved, checkpoint(base)+s/2, size_t(s/2));
+                __builtin_memcpy(bank, checkpoint(base), size_t(s));
+                for (int i=base; i<start; ++i) {
+                    sweep<false>(row, at(i), bank, bank+s);
+                    __builtin_memcpy(bank,bank+s,size_t(s));
+                }
+                normalize(bank,s);
+            } else {
+                __builtin_memcpy(bank, checkpoint(base), size_t(s));
+                if (compact && base+rows < len)
+                    __builtin_memcpy(bank+s/2,saved,size_t(s/2));
+            }
             for (int i = start; i + 1 < top; ++i) {
                 u8 *l = bank + (i - start) * s;
                 sweep<false>(row, at(i), l, l + s);
@@ -731,7 +749,7 @@ struct Engine {
             }
             for (int i = top - 1; i >= start; --i) {
                 const int target = K + (capEvents - K) * (2 * len + 7 * (len - i)) / (10 * len);
-                if (g.ne > 4000) g.shrink(smaller(target, 3350), s);
+                if (g.ne > events - 96) g.shrink(smaller(target, events*4/5), s);
                 const int adjust = offset[i] + bo - best;
                 g.trim(target, 254 + adjust - (i ? offset[i] - offset[i - 1] : 0));
                 if (g.high < 0 || adjust > 0) return false;
@@ -770,7 +788,7 @@ struct Engine {
             const v128_t seq = wasm_i8x16_make(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
             const v128_t mask = wasm_v128_xor(seq, wasm_i8x16_splat(int8_t(e.change)));
             const v128_t gap = wasm_i8x16_splat(int8_t(e.gap));
-            for (int j = 0; j < 64; j += 16) {
+            for (int j = 0; j < dp_stride; j += 16) {
                 wasm_v128_store(z + j, wasm_u8x16_min(
                     wasm_v128_load(a + j),
                     wasm_u8x16_add_sat(wasm_i8x16_swizzle(wasm_v128_load(b + j), mask), gap)));
@@ -816,7 +834,16 @@ struct Engine {
         cuts = smaller(cuts, span + 1);
         width = 1 << w.r;
 
-        Arena a{mem, 524288};
+        if (w.terminated) K = 1;
+        if (compact) {
+            // With 1024 states we can retain the entire traceback and
+            // reserve a bounded graph for both zero and circular starts.
+            dp_stride = 16;
+            K = smaller(K,64);
+            events = len <= 48 ? 480 : len <= 64 ? 320 : len <= 80 ? 192 : 128;
+            goal = smaller(events*4/5,goal);
+        }
+        Arena a{mem, compact ? 32768 : 524288};
         obs = a.take<Branch>(len);
         for (int i = 0; i < len; ++i) obs[i].set(fobs.at(i));
         int sum = 0, mx = -1, window = smaller(w.v, len);
@@ -839,7 +866,7 @@ struct Engine {
         row.h = s / 2;
         rank = a.take<int>(K);
         charge = a.take<u8>(s);
-        terminal = a.take<u8>(s);
+        terminal = w.terminated ? charge : a.take<u8>(s);
         if (w.terminated) {
             cut=0;
             K=1;
@@ -851,7 +878,7 @@ struct Engine {
 
         offset = a.take<int>(len + 1);
         g.roots = a.take<Root>(K);
-        g.e = a.take<Event>(4096);
+        g.e = a.take<Event>(events);
         g.ne = g.K = K;
         int bucket = 1024, predicted = kBase[mode];
         while (bucket * 2 <= density) { bucket *= 2; predicted -= 9; }
@@ -973,7 +1000,8 @@ static __attribute__((noinline)) bool compact_run(
     const int norm_mask = (3);
 
     Arena a{arena_mem, int(::bobcat::fec_detail::kFecScratchL1Bytes)};
-    // Persistent compact list (~2.3 KiB) + sym (<= 2 KiB) + x,y (<= 8 KiB) = <= 12.3 KiB
+    // The list, labels and metric rows use at most 16 KiB before traceback.
+    // This path also serves as a fallback after the long cut.
     auto *clist = a.take<CompactList>(1);
     clist->count = 0;
     clist->cap = verified ? int(smaller(gate.cap, 64u)) : 1;
@@ -1009,13 +1037,13 @@ static __attribute__((noinline)) bool compact_run(
     }
 
     // Bidirectional warm-cut ranking of top M closing states S[0..M-1]
-    const int n_cuts = w.terminated ? 1 : verified ? (effort >= 3 ? 2 : 1) : 1;
+    const int n_cuts = verified ? (effort >= 3 ? 2 : 1) : 1;
     const int states_per_cut = verified
-        ? (effort == 0 ? 4 : effort == 1 ? 8 : effort == 2 ? 16 : (w.v <= 10 ? 24 : 20))
+        ? (effort == 0 ? 4 : effort == 1 ? 8 : effort == 2 ? 16 : 20)
         : (effort == 0 ? 2 : effort == 1 ? 4 : 6);
 
     for (int ci = 0; ci < n_cuts; ++ci) {
-        const int cut = w.terminated ? 0 : (base_cut + (ci * t) / 2) % t;
+        const int cut = (base_cut + (ci * t) / 2) % t;
         auto idx = [&](int i) noexcept {
             int j = i + cut;
             while (j < 0) j += t;
@@ -1026,8 +1054,7 @@ static __attribute__((noinline)) bool compact_run(
         // Step 1: Bidirectional warm-up into f[s] + b[s] (uses <= 16.3 KiB total!)
         u16 top_states[24];
         int n_top = 0;
-        if (w.terminated) top_states[n_top++]=0;
-        else {
+        {
             Arena sub = a;
             auto *f = sub.take<u8>(s);
             const int warm = smaller(bounded_max(36, 2*w.v*t/bounded_max(1,w.period-t)), t);
@@ -1099,6 +1126,8 @@ static __attribute__((noinline)) bool compact_run(
             if (!ok || st != sh) continue;
             path_st[0] = u16(sh);
             if (!syn0) {
+                if (verified && gate.cap > 1 && !si && !ci && effort == 0 && gate.offer(msg0))
+                    return true;
                 clist->add(score_msg(msg0), msg0);
             }
 
@@ -1189,10 +1218,10 @@ static __attribute__((noinline)) bool compact_run(
     return false;
 }
 
-#if BOBCAT_MAX_BLOCK > 640
+#if BOBCAT_MAX_BLOCK > 256
 #include "fec_v2_dualcut.inl"
 #endif
-static bool search_wide(const TrellisPlan &, const FoldedObs &, u8 *, Gate &) noexcept;
+static bool search_graph(const TrellisPlan &, const FoldedObs &, u8 *, Gate &, bool) noexcept;
 static __attribute__((noinline)) bool decode_trellis(
     int n, int k, Channel y, u8 *arena, Gate &gate, bool low, bool greedy,
     const u8 *cache) noexcept {
@@ -1204,26 +1233,27 @@ static __attribute__((noinline)) bool decode_trellis(
     if (fobs.init(y,greedy,msg) && gate.offer(msg)) return true;
     if (greedy) return false;
     fobs.fold(y,reinterpret_cast<int *>(arena));
-    if (low) {
-#if BOBCAT_MAX_BLOCK > 640
-        if (!w.terminated && n > 640) return dualcut(w,fobs,arena,gate);
+    if (low && w.v == 12) {
+#if BOBCAT_MAX_BLOCK > 256
+        if (n > 256) return dualcut(w,fobs,arena,gate);
 #endif
         int e=gate.opts.verify_cb ? 0 : int(gate.opts.effort);
         for (;e<=int(gate.opts.effort);++e)
             if (compact_run(w,fobs,arena,gate,e)) return true;
         return false;
     }
-    return search_wide(w,fobs,arena,gate);
+    return search_graph(w,fobs,arena,gate,low);
 }
 
-static __attribute__((noinline)) bool search_wide(
-    const TrellisPlan &w, const FoldedObs &fobs, u8 *arena, Gate &gate) noexcept {
+static __attribute__((noinline)) bool search_graph(
+    const TrellisPlan &w, const FoldedObs &fobs, u8 *arena, Gate &gate, bool compact) noexcept {
     const bool verified = gate.opts.verify_cb != nullptr;
     const int req_eff = int(gate.opts.effort);
     for (int pass = 0; pass <= req_eff; ++pass) {
         const int e = verified ? pass : (pass == 0 ? req_eff : pass - 1);
-        if (verified) gate.stage = static_cast<bobcat_effort_t>(e);
+        gate.stage = static_cast<bobcat_effort_t>(e);
         Engine eng{w, fobs, gate, arena};
+        eng.compact = compact;
         if (eng.run(e)) return true;
     }
     return false;

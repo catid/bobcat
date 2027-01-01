@@ -9,6 +9,46 @@ template <class T> static inline void swap_val(T &a, T &b) noexcept {
 }
 static inline int iabs(int x) noexcept { return x < 0 ? -x : x; }
 
+// Both the transform and the trellis use full-width integer sums.
+// The trellis scatters its last incomplete repeat separately.
+static __attribute__((noinline)) void fold_channel(
+    Channel y, int count, int period, int *sum) noexcept {
+    __builtin_memset(sum, 0, period * sizeof(int));
+    for (int j = 0; j < count; j += period) {
+        const int n = smaller(period,count-j);
+        int i = 0;
+#if BOBCAT_MAX_BLOCK > 256 && (defined(__AVX512BW__) || defined(__ARM_NEON) || defined(__AVX2__) || defined(__wasm_simd128__))
+        alignas(64) i8 tmp[kPeriod];
+        const i8 *p = nullptr;
+        if (y.soft) p = y.soft + j;
+        else {
+            y.copy(j,n,tmp);
+            p = tmp;
+        }
+#if defined(__AVX512BW__)
+        constexpr int lanes = 16;
+#elif defined(__AVX2__)
+        constexpr int lanes = 8;
+#else
+        constexpr int lanes = 4;
+#endif
+        using Bytes = i8 __attribute__((vector_size(lanes)));
+        using Words = int __attribute__((vector_size(4*lanes)));
+        const Bytes floor = Bytes{} - i8(127);
+        for (; i + lanes <= n; i += lanes) {
+            Bytes b;
+            Words v;
+            __builtin_memcpy(&b,p+i,sizeof b);
+            __builtin_memcpy(&v,sum+i,sizeof v);
+            b = b < floor ? floor : b;
+            v += __builtin_convertvector(b,Words);
+            __builtin_memcpy(sum+i,&v,sizeof v);
+        }
+#endif
+        for (; i < n; ++i) sum[i] += y[j+i];
+    }
+}
+
 #include "fec_v2_fwht.inl"
 #include "fec_v2_alg.inl"
 #include "fec_v2_trellis.inl"

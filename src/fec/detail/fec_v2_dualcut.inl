@@ -10,7 +10,7 @@ struct View : TrellisPlan {
     void make_branch(const i16 *f,int tick,int peak,Branch &b) const {
         Obs obs{};
         for (int j=0;j<m;++j) {
-            int v=f[tick*8+j], a=iabs(v);
+            int v=f[tick*m+j], a=iabs(v);
             if (peak>59) a=(a*59+peak/2)/peak;
             obs.ll[j]=i16(v<0 ? -a : a);
             obs.mag+=a;
@@ -27,7 +27,7 @@ struct View : TrellisPlan {
             x=2*(x&mask)+in(i);
             int y=symbol(x);
             for(int j=0;j<m;++j) {
-                int z=f[i*8+j];
+                int z=f[i*m+j];
                 if ((z<0)!=((y>>j)&1)) cost+=iabs(z);
             }
         }
@@ -111,10 +111,10 @@ inline bool fast_wava_survivor(const View &w, const i16 *folded, int peak,
     auto *c1 = a.take<u8>(S_STATES); // tick t1
     auto *c2 = a.take<u8>(S_STATES); // tick t2
     int avail_planes = (a.size - ((a.used + 63) & ~63)) / (S_STATES / 8);
-    int seg = smaller(t, bounded_max(8, smaller(24, avail_planes)));
+    int seg = smaller(t, smaller(24, avail_planes));
     auto *planes = a.take<u8>(seg * (S_STATES / 8));
 
-    int warm = smaller(32, t);
+    int warm = smaller(t, bounded_max(32, 2*w.v*t/bounded_max(1,w.period-t)));
     int over = smaller(seg, t); // Overrun fits inside ONE planes window (zero replay for overrun!)
     int t1 = t / 3, t2 = (2 * t) / 3;
 
@@ -149,7 +149,7 @@ inline bool fast_wava_survivor(const View &w, const i16 *folded, int peak,
     int end_state = state;
 
     // Trace [0..t) backward in chunks of `seg`, replaying only from the nearest checkpoint c0/c1/c2!
-    u8 msg[64]{};
+    u8 msg[kBytes]{};
     int syn = 0;
     for (int top = t; top > 0;) {
         int seg_start = bounded_max(0, top - seg);
@@ -177,6 +177,9 @@ inline bool fast_wava_survivor(const View &w, const i16 *folded, int peak,
         }
         top = seg_start;
     }
+    // Retain the unconstrained survivor as a last resort when no
+    // syndrome-zero cycle survives the first cut.
+    __builtin_memcpy(defer_msg, msg, (w.k + 7) / 8);
     if (state != end_state || syn != 0) return false;
     if (check_margin && second_best <= best + 1) {
         __builtin_memcpy(defer_msg, msg, (w.k + 7) / 8);
@@ -201,7 +204,7 @@ inline void select_seam(const View &w, const i16 *folded, int peak, Arena a,
                         int want_K, int offset_ticks, SeamInfo &out) {
     int t = w.t;
     int span = smaller(t - 1, 96);
-    int warm = smaller(t, 48);
+    int warm = smaller(t, bounded_max(48, 2*w.v*t/bounded_max(1,w.period-t)));
     constexpr int CUTS = 4;
 
     int win = smaller(t, 2 * w.v);
@@ -209,12 +212,12 @@ inline void select_seam(const View &w, const i16 *folded, int peak, Arena a,
     for (int i = 0; i < t + win - 1; ++i) {
         int tick = i % t;
         int m0 = 0;
-        for (int h = 0; h < w.m; ++h) m0 += iabs(folded[8 * tick + h]);
+        for (int h = 0; h < w.m; ++h) m0 += iabs(folded[w.m * tick + h]);
         z += m0;
         if (i >= win) {
             int old_t = (i - win) % t;
             int mo = 0;
-            for (int h = 0; h < w.m; ++h) mo += iabs(folded[8 * old_t + h]);
+            for (int h = 0; h < w.m; ++h) mo += iabs(folded[w.m * old_t + h]);
             z -= mo;
         }
         if (i >= win - 1 && z > mx) {
@@ -320,7 +323,7 @@ inline u32 xor_mask32(u32 m, int d) {
 }
 
 struct BiSplitEngine {
-    static constexpr int MAX_LAYERS = 48;
+    static constexpr int MAX_LAYERS = (kMaxT + 7) / 8;
     static constexpr int WIDTH = 240;
     static constexpr int TOP_K = 64;
     static constexpr int INF = 0x3fffffff;
@@ -420,8 +423,8 @@ struct BiSplitEngine {
                                Gate &gate, bool has_defer, const u8 *defer_msg) {
         int t = w.t;
         const bool verified = gate.opts.verify_cb != nullptr;
-        // step=7 keeps keys=32..64 (sparse bridges!) across ALL t <= 272 (layers <= 39 <= MAX_LAYERS=48)!
-        int spacing = (t <= 96) ? 6 : 7;
+        // A bridge is encoded by at most eight input bits.
+        int spacing = t <= 96 ? 6 : t <= 336 ? 7 : 8;
         int layers = (t + spacing - 1) / spacing;
         if (layers < 2) { spacing = bounded_max(2, t / 2); layers = (t + spacing - 1) / spacing; }
         auto tick = [&](int g) { return g * t / layers; };
@@ -436,7 +439,7 @@ struct BiSplitEngine {
 
         Arena a = base_a;
         u8 *work_base = a.take<u8>(3 * S_STATES); // 12,288 B
-        int layer_bytes = MAX_LAYERS * int(sizeof(Layer)); // 384 B
+        int layer_bytes = MAX_LAYERS * int(sizeof(Layer));
         if (a.size - a.used < layer_bytes + 1024) return false;
         u8 *mark_mem = a.base + a.used;
         auto *row = reinterpret_cast<Layer *>(a.base + a.size - layer_bytes);
@@ -631,7 +634,7 @@ struct BiSplitEngine {
             struct Walk { u16 id; int d; u8 need; } path[MAX_LAYERS];
             int dist[64];
             u8 order[64];
-            u8 msgs[64][32];
+            u8 msgs[64][kBytes];
         };
         u8 *arc_base = reinterpret_cast<u8 *>(nodes + total_nodes);
         arc_base = reinterpret_cast<u8 *>((uintptr_t(arc_base) + 7) & ~uintptr_t(7));
@@ -722,7 +725,7 @@ struct BiSplitEngine {
 
             int nnib = (w.m == 8) ? (2 * d) : d;
             for (int ti = 0; ti < d; ++ti) {
-                const i16 *f = folded + 8 * idx(from + ti);
+                const i16 *f = folded + w.m * idx(from + ti);
                 auto build_nib = [&](u16 *tab, int leg_off, int nlegs) {
                     int base0 = 0;
                     for (int b0 = 0; b0 < nlegs; ++b0)
@@ -1040,23 +1043,37 @@ static __attribute__((noinline)) bool dualcut(const TrellisPlan &plan,const Fold
     static_cast<TrellisPlan &>(w)=plan;
     for (int j=0;j<S_HALF;++j) w.labels[j]=u8(w.lut(j));
     Arena a{mem,32768};
-    auto *folded=a.take<i16>(8*w.t);
-    __builtin_memset(folded,0,8*w.t*sizeof(i16));
+    // Long frames have <=260 ticks with up to eight legs. The
+    // punctured short frames have at most 603 ticks and 640 symbols.
+    auto *folded=a.take<i16>(w.m*w.t);
+    __builtin_memset(folded,0,w.m*w.t*sizeof(i16));
     for(int i=0;i<w.t;++i) {
         int z=w.base[i];
-        for(unsigned f=w.legs[i];f;f&=f-1) folded[8*i+ctz32(f)]=obs.samples[z++];
+        for(unsigned f=w.legs[i];f;f&=f-1) folded[w.m*i+ctz32(f)]=obs.samples[z++];
     }
     const bool verified=gate.opts.verify_cb!=nullptr;
-    u8 deferred[32]{};
+    u8 deferred[kBytes]{};
     bool has_defer=false;
     if(fast_wava_survivor(w,folded,obs.peak,a,gate,!verified,deferred,has_defer)) return true;
     const int effort=int(gate.opts.effort);
-    if (verified && !effort) return false;
+
     int high=w.t<=170 ? 84 : 76;
     for(int pass=0;pass<(verified && effort>=2 ? 2 : 1);++pass) {
-        gate.stage=verified ? (pass ? BOBCAT_EFFORT_BALANCED : BOBCAT_EFFORT_FAST) : gate.opts.effort;
+        gate.stage=verified ? (pass ? BOBCAT_EFFORT_BALANCED : BOBCAT_EFFORT_ULTRA_FAST) : gate.opts.effort;
         if(BiSplitEngine::run_single_cut(w,folded,obs.peak,a,pass*w.t/2,16,high,
                      pass ? 64000 : 96000,gate,has_defer,deferred)) return true;
+        if (!pass && !gate.diag.verify_calls) {
+            gate.stage = BOBCAT_EFFORT_ULTRA_FAST;
+            if (w.n <= 640 && compact_run(w,obs,mem,gate,0)) return true;
+            if (!gate.diag.verify_calls && gate.offer(deferred)) return true;
+            if (w.n <= 640) {
+                for(int i=0;i<w.t;++i) {
+                    int z=w.base[i];
+                    for(int j=0;j<w.m;++j)
+                        folded[w.m*i+j]=(w.legs[i]>>j)&1 ? obs.samples[z++] : 0;
+                }
+            }
+        }
         if(gate.diag.verify_calls>=gate.cap) return true;
     }
     return false;

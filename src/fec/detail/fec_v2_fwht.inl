@@ -34,11 +34,7 @@ static __attribute__((noinline)) void ranker(Scratch *s, Channel q, int n, int k
                                              const u16 *c, int period) noexcept {
     auto &l = s->list;
     l.count = 0;
-    for (int i = 0; i < period; ++i) s->acc[i] = 0;
-    for (int j = 0; j < n; j += period) {
-        int lim = (period < n - j) ? period : (n - j);
-        for (int i = 0; i < lim; ++i) s->acc[i] += q[j + i];
-    }
+    fold_channel(q,n,period,s->acc);
     const int b = (k < 12) ? (1 << k) : 4096;
     const int total = 1 << k;
     for (int hi = 0; hi < total; hi += b) {

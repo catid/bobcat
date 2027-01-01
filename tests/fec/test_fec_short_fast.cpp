@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 #include <algorithm>
@@ -199,9 +199,32 @@ void walsh() {
         CHECK(out[0] + 256 * out[1] == winner);
     }
 }
+// The valid all-zero terminal survivor costs 261. The globally best
+// unconstrained state is cheaper by more than a byte can represent.
+void terminal_metric() {
+    int8_t q[128];
+    std::fill_n(q, 128, int8_t(29));
+    for (int i : {111,115,116,118,119,121,122,124,126}) q[i] = -29;
+    alignas(64) static uint8_t wide[524288];
+    uint8_t answer[8]{}, out[8];
+    for (int low = 0; low < 2; ++low) {
+        for (int verified = 0; verified < 2; ++verified) {
+            auto opts = bobcat_decode_opts_default();
+            opts.flags = low ? BOBCAT_FLAG_LOW_RAM_32K : 0;
+            if (verified) {
+                opts.verify_cb = exact;
+                opts.verify_ctx = answer;
+            } else opts.flags |= BOBCAT_FLAG_ALLOW_UNVERIFIED;
+            CHECK(bobcat_decode_soft(128,64,q,&opts,low ? scratch : wide,
+                                     low ? sizeof scratch : sizeof wide,out,nullptr) == BOBCAT_OK);
+            CHECK(!std::memcmp(answer,out,sizeof answer));
+        }
+    }
+}
 } // namespace
 
 int main() {
+    terminal_metric();
     layouts();
     locate(64, 51);
     locate(96, 81);

@@ -27,14 +27,17 @@ int main(int argc, char **argv) {
     check_order(012417, 4095);
     check_order(013617, 39);
     u64 h = 14695981039346656037ull;
-    for (int n = atoi(argv[1]); n <= atoi(argv[2]); n++)
+    const long lo = std::strtol(argv[1], nullptr, 10);
+    const long hi = std::strtol(argv[2], nullptr, 10);
+    if (lo < 1 || hi < lo || hi > 896 || hi > BOBCAT_MAX_BLOCK) return 2;
+    for (int n = int(lo); n <= hi; n++)
         for (int k = 2; k <= n - 2; k++) {
             if (v2::classify(n,k) != v2::Engine::Trellis) continue;
             TrellisPlan c{};
             build_trellis_plan(n,k,c);
             assert(c.t <= kMaxT && c.base[c.t] == c.period);
-            assert(c.terminated == (k < 80));
-            assert(c.v == (c.terminated ? 10 : 12));
+            assert(c.terminated == (k < 80 && n > 256));
+            assert(c.v == (k < 80 ? 10 : 12));
             if (c.m == 2)
                 for (int i = 0; i < c.t; ++i) assert(c.legs[i] & 1);
             pairs++;

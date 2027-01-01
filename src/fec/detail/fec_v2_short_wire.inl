@@ -365,8 +365,10 @@ void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept {
     __builtin_memset(&w,0,sizeof(w));
     w.n = n;
     w.k = k;
-    w.terminated = k < 80;
-    w.v = w.terminated ? 10 : 12;
+    // At short lengths termination punctures too many of the
+    // available legs. Close the short ring in both memory profiles.
+    w.terminated = n > 256 && k < 80;
+    w.v = k < 80 ? 10 : 12;
     w.s = 1 << w.v;
     w.mask = w.s - 1;
     w.r = kMaxN > 256 && n > 256 ? 4 : 3*k >= 2*n ? 2 : 0;
@@ -405,9 +407,9 @@ void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept {
     #pragma clang loop unroll(disable)
 #endif
     for (int j = 0; j < w.m; ++j)
-        w.g[j] = taps[!w.terminated][w.m == 8 ? 3 : w.m - 2][j];
+        w.g[j] = taps[w.v == 12][w.m == 8 ? 3 : w.m - 2][j];
     for (int attempt = 0;; ++attempt) {
-        if (attempt) w.g[0] = 010173;
+        if (attempt) w.g[0] = w.v == 10 ? 02011 : 010173;
         int acc = w.t / 2, ord = 0, pos = 0;
         for (int i = 0; i < w.t; ++i) {
             w.base[i] = u16(pos);
