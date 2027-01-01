@@ -5,8 +5,6 @@
  */
 
 #include "internal.hpp"
-#define BOBCAT_WIRE_TU_NS wire_avx512
-#include "fec_short_wire.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>

@@ -20,8 +20,8 @@ fn lsb_cw_to_llr(cw: &[u8], n_bits: u32, mag: i8) -> Vec<i8> {
 #[test]
 fn metadata_bounds_and_scratch_sizing() {
     assert_send::<FecScratch>();
-    assert_eq!(version_string(), "1.0.0");
-    assert_eq!(abi_version(), 0x0001_0000);
+    assert_eq!(version_string(), "2.0.0");
+    assert_eq!(abi_version(), 0x0002_0000);
     assert_eq!(abi_version(), BOBCAT_ABI_VERSION);
     assert_eq!(workspace_alignment(), 64);
     assert_eq!(workspace_alignment(), BOBCAT_WORKSPACE_ALIGN);
@@ -336,4 +336,53 @@ fn reusable_bit_plan() {
         plan.decode_soft(&llr, &DecodeOpts::new().allow_unverified(), &mut scratch, &mut out).unwrap();
         assert_eq!(out, [byte; 32]);
     }
+}
+
+#[test]
+fn q8_plan_and_direct_low_ram() {
+    use purrfec_bobcat::{decode_soft_q8, decode_soft_q8_with, FecPlan, BOBCAT_WIRE_RATES};
+    let (n, k) = (65_536, 32_769);
+    let plan = FecPlan::new(n, k).unwrap();
+    let info = plan.info().unwrap();
+    assert_eq!((info.n_bits, info.k_bits, info.wire_id, info.engine_id), (n, k, BOBCAT_WIRE_RATES, 4));
+    assert_eq!(info.wire_fingerprint_u64, purrfec_bobcat::wire_fingerprint(n, k));
+    assert_eq!(info.scratch_bytes_low_ram, 32_768);
+    let mut msg = vec![0x53; packed_bytes(k)];
+    *msg.last_mut().unwrap() = 1;
+    let mut cw = vec![0; packed_bytes(n)];
+    plan.encode(&msg, &mut cw).unwrap();
+    let q8: Vec<_> = lsb_cw_to_llr(&cw, n, 1)
+        .iter()
+        .map(|x| if *x < 0 { i16::MIN } else { i16::MAX })
+        .collect();
+    let mut scratch = FecScratch::l1_32k().unwrap();
+    let opts = DecodeOpts::new().low_ram_32k();
+    let mut out = vec![0; msg.len()];
+    let check = |m: &[u8], bits| m == msg && bits == k;
+    let q4 = lsb_cw_to_llr(&cw, n, 48);
+    let diag = plan.decode_soft_with(&q4, &opts, check, &mut scratch, &mut out).unwrap();
+    assert!(diag.is_verified() && diag.is_low_ram_32k());
+    assert_eq!(out, msg);
+    out.fill(0);
+    let diag = decode_soft_q8_with(n, k, &q8, &opts, check, &mut scratch, &mut out).unwrap();
+    assert!(diag.is_verified() && diag.is_low_ram_32k());
+    assert_eq!(out, msg);
+    out.fill(0);
+    plan.decode_soft_q8_with(&q8, &opts, check, &mut scratch, &mut out).unwrap();
+    assert_eq!(out, msg);
+    let raw = opts.allow_unverified();
+    for planned in [false, true] {
+        out.fill(0);
+        let diag = if planned {
+            plan.decode_soft_q8(&q8, &raw, &mut scratch, &mut out)
+        } else {
+            decode_soft_q8(n, k, &q8, &raw, &mut scratch, &mut out)
+        }.unwrap();
+        assert!(diag.is_unverified_best());
+        assert_eq!(out, msg);
+    }
+    out.fill(0xa5);
+    let err = plan.decode_soft_q8(&q8[1..], &raw, &mut scratch, &mut out).unwrap_err();
+    assert_eq!(err.status(), Some(Status::BufferTooSmall));
+    assert!(out.iter().all(|b| *b == 0xa5));
 }

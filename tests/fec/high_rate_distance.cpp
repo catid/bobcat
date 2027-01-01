@@ -3,6 +3,9 @@
 // Offline distance check for the long sparse codes. Link no library.
 #include <bobcat/bobcat.h>
 #include "../../src/fec/detail/fec_platform.hpp"
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
+#include "../../src/fec/detail/fec_high_rate_tables.inl"
+#endif
 #include "../../src/fec/detail/fec_wire_v2.hpp"
 #include <algorithm>
 #include <array>

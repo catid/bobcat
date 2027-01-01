@@ -4604,6 +4604,15 @@ def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
             bobcat.decode_soft_into(64, 32, llr64, ws32, out32)
         assert out32 == b"\xAA" * 4
 
+        async def reject_async(_candidate, _bits):
+            return False
+
+        for invalid in (reject_async, lambda _c, _k: 1, lambda _c, _k: []):
+            with pytest.raises(TypeError, match="synchronous bool"):
+                bobcat.decode_soft_into(64, 32, llr64, ws32, out32, verify_cb=invalid,
+                                        max_verify_calls=1)
+            assert out32 == b"\xAA" * 4
+
         diag_b = bobcat.FecDiag()
         st_b = bobcat.try_decode_soft_into(
             64, 32, llr64, ws32, out32, diag_b,
@@ -4644,6 +4653,13 @@ def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
     assert not hasattr(bobcat.Effort, "AUTO_ESCALATE")
 
     raw_q3 = array.array("h", [0, -32768, 32767, 128, -128, 64, -64, 32])
+    unaligned = memoryview(bytearray(17))[1:].cast("h")
+    for helper in (bobcat.glare_filter_q4_into, bobcat.glare_filter_quads224_q4_into):
+        for count in (None, 8):
+            output = array.array("b", [17] * 8)
+            with pytest.raises(ValueError, match="misaligned"):
+                helper(unaligned, output, None, count)
+            assert list(output) == [17] * 8
     glr = bobcat.glare_filter_q4(raw_q3, sat_mask=b"\x04")
     assert len(glr) == 8 and glr[2] == 0
     quad_q4 = bobcat.glare_filter_quads224_q4(raw_q3, sat_lsb=b"\x04")

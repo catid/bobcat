@@ -6239,13 +6239,22 @@ static bool c_fec_py_verify_cb(const uint8_t *cand, uint32_t k_bits, void *opaqu
         c->had_err = 1;
         return false;
     }
-    int truth = PyObject_IsTrue(res);
-    Py_DECREF(res);
-    if (truth < 0) {
+    /* A coroutine, task or nonempty container is truthy even when
+     * verification has not succeeded. Only an explicit bool is valid. */
+    if (!PyBool_Check(res)) {
+        if (PyCoro_CheckExact(res)) {
+            PyObject *closed = PyObject_CallMethod(res, "close", NULL);
+            Py_XDECREF(closed);
+            PyErr_Clear();
+        }
+        Py_DECREF(res);
         c->had_err = 1;
+        PyErr_SetString(PyExc_TypeError, "verify_cb must return a synchronous bool");
         return false;
     }
-    return truth != 0;
+    const bool accepted = res == Py_True;
+    Py_DECREF(res);
+    return accepted;
 }
 
 /* fec_encode_fast(n_bits, k_bits, msg_buf, out_cw_buf) */
@@ -6616,11 +6625,11 @@ static PyObject *py_fec_glare_filter_fast(PyObject *Py_UNUSED(self), PyObject *c
     int has_mask = 0;
     size_t count = 0u;
     if (args[2] == Py_None) {
-        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, 0u, 0, 0, "raw_samples_q3", &raw_buf) < 0) return NULL;
+        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, 0u, 0, 1, "raw_samples_q3", &raw_buf) < 0) return NULL;
         count = (size_t)raw_buf.len / 2u;
     } else {
         if (parse_size_strict(args[2], &count, "count") < 0) return NULL;
-        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, count, 0, 0, "raw_samples_q3", &raw_buf) < 0) return NULL;
+        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, count, 0, 1, "raw_samples_q3", &raw_buf) < 0) return NULL;
         if ((size_t)raw_buf.len / 2u < count) {
             PyBuffer_Release(&raw_buf);
             return raise_bobcat_status(BOBCAT_ERR_BUFFER_TOO_SMALL, "raw_samples_q3");
@@ -6669,7 +6678,7 @@ static PyObject *py_fec_glare_filter_quads224_fast(PyObject *Py_UNUSED(self), Py
     int has_sat = 0;
     uint32_t valid_symbols = 0u;
     if (args[2] == Py_None) {
-        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, 0u, 0, 0, "raw_q3", &raw_buf) < 0) return NULL;
+        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, 0u, 0, 1, "raw_q3", &raw_buf) < 0) return NULL;
         const size_t n_elems = (size_t)raw_buf.len / 2u;
         if (n_elems < 4u || n_elems > 224u || (n_elems & 3u) != 0u) {
             PyBuffer_Release(&raw_buf);
@@ -6681,7 +6690,7 @@ static PyObject *py_fec_glare_filter_quads224_fast(PyObject *Py_UNUSED(self), Py
         if (valid_symbols < 4u || valid_symbols > 224u || (valid_symbols & 3u) != 0u) {
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "valid_symbols");
         }
-        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, (size_t)valid_symbols, 0, 0, "raw_q3", &raw_buf) < 0) return NULL;
+        if (acquire_typed_buf_ex(args[0], 0, 'h', 2u, (size_t)valid_symbols, 0, 1, "raw_q3", &raw_buf) < 0) return NULL;
         if ((size_t)raw_buf.len / 2u < (size_t)valid_symbols) {
             PyBuffer_Release(&raw_buf);
             return raise_bobcat_status(BOBCAT_ERR_BUFFER_TOO_SMALL, "raw_q3");

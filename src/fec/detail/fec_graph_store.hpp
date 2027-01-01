@@ -5,6 +5,14 @@
 // All kernels read the same immutable tables defined in api.cpp.
 // Keep channel processing and dispatch local to each ISA.
 namespace bobcat::fec_detail::graphs {
+namespace high_rate {
+extern const uint8_t arcs_3584[];
+extern const uint8_t arcs_5120[];
+extern const uint8_t arcs_6144[];
+extern const uint8_t arcs_8192[];
+extern const uint8_t arcs_16384[];
+extern const uint8_t arcs_65535[];
+} // namespace high_rate
 namespace variable {
 struct Socket {
     uint8_t col, shift;

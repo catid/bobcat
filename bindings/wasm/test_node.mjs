@@ -159,6 +159,26 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
       candidate.fill(0);
       return true;
     } };
+    out.u8.fill(0xa5);
+    const untouched = out.u8.slice();
+    for (const verifyFn of [async () => false, () => 1, () => ""]) {
+      assert.throws(() => plan.decodeSoftQ8(llr, ws, out, { flags, verifyFn, maxVerifyCalls: 1 }),
+                    /synchronous boolean/);
+      assert.deepEqual(out.u8, untouched);
+    }
+    for (const value of [null, undefined]) {
+      let caught = false;
+      try {
+        api.decodeHard(n, k, cw, ws, out, {
+          flags, verifyFn: () => { throw value; }, maxVerifyCalls: 1,
+        });
+      } catch (err) {
+        caught = true;
+        assert.equal(err, value);
+      }
+      assert.ok(caught);
+      assert.deepEqual(out.u8, untouched);
+    }
     assert.equal(plan.decodeSoftQ8(llr, ws, out, opts).verifyCalls, 1);
     assert.deepEqual(out.u8, msg.u8);
     out.u8.fill(0);

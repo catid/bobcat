@@ -1,4 +1,4 @@
-//! Low-level C99 FFI bindings to all 23 `BOBCAT_1.0` Bit-FEC exports in `include/bobcat/bobcat.h`
+//! Low-level C99 FFI bindings to all 26 `BOBCAT_2.0` Bit-FEC exports in `include/bobcat/bobcat.h`
 //! and (with the default `soft-decision` feature) all 67 `BOBCAT_SOFT_DECISION_1.0` exports in
 //! `include/bobcat/soft_decision.h`.
 #![allow(non_camel_case_types)]
@@ -7,10 +7,14 @@
 use core::ffi::{c_char, c_void};
 use core::mem::{align_of, offset_of, size_of};
 
-pub const BOBCAT_VERSION_MAJOR: u32 = 1;
+pub const BOBCAT_VERSION_MAJOR: u32 = 2;
 pub const BOBCAT_VERSION_MINOR: u32 = 0;
 pub const BOBCAT_VERSION_PATCH: u32 = 0;
-pub const BOBCAT_ABI_VERSION: u32 = 0x0001_0000;
+pub const BOBCAT_ABI_VERSION: u32 = 0x0002_0000;
+pub const BOBCAT_SD_ABI_VERSION: u32 = 0x0001_0000;
+pub const BOBCAT_SD_VERSION_MAJOR: u32 = 1;
+pub const BOBCAT_SD_VERSION_MINOR: u32 = 0;
+pub const BOBCAT_SD_VERSION_PATCH: u32 = 0;
 pub const BOBCAT_WORKSPACE_ALIGN: usize = 64;
 pub const BOBCAT_MAX_N_BITS: u32 = 65536;
 pub const BOBCAT_DEFAULT_VERIFY_CALLS: u32 = 64;
@@ -46,7 +50,32 @@ pub const BOBCAT_ERR_INTERNAL: bobcat_status_t = -16;
 pub const BOBCAT_ERR_ABI_MISMATCH: bobcat_status_t = -17;
 pub const BOBCAT_ERR_BUDGET_EXHAUSTED: bobcat_status_t = -18;
 
-// bobcat_effort_t & BOBCAT_1.0 Bit-FEC decode/diag flags
+pub type bobcat_wire_t = u32;
+pub const BOBCAT_WIRE_INVALID: bobcat_wire_t = 0;
+pub const BOBCAT_WIRE_IDENTITY: bobcat_wire_t = 1;
+pub const BOBCAT_WIRE_REPETITION: bobcat_wire_t = 2;
+pub const BOBCAT_WIRE_SPC: bobcat_wire_t = 3;
+pub const BOBCAT_WIRE_FWHT: bobcat_wire_t = 4;
+pub const BOBCAT_WIRE_ALGEBRAIC: bobcat_wire_t = 5;
+pub const BOBCAT_WIRE_TRELLIS: bobcat_wire_t = 6;
+pub const BOBCAT_WIRE_RATES: bobcat_wire_t = 7;
+pub const BOBCAT_WIRE_HIGH: bobcat_wire_t = 8;
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub struct bobcat_plan_info_t {
+    pub wire_fingerprint_u64: u64,
+    pub n_bits: u32,
+    pub k_bits: u32,
+    pub wire_id: bobcat_wire_t,
+    pub engine_id: u32,
+    pub plan_bytes: u32,
+    pub scratch_bytes: u32,
+    pub scratch_bytes_low_ram: u32,
+    pub scratch_bytes_greedy: u32,
+}
+
+// bobcat_effort_t & BOBCAT_2.0 Bit-FEC decode/diag flags
 pub type bobcat_effort_t = u32;
 pub const BOBCAT_EFFORT_ULTRA_FAST: bobcat_effort_t = 0;
 pub const BOBCAT_EFFORT_FAST: bobcat_effort_t = 1;
@@ -671,6 +700,9 @@ const _: () = {
     assert!(size_of::<bobcat_decode_opts_t>() == 16 + 4 * size_of::<*const c_void>());
     assert!(offset_of!(bobcat_decode_opts_t, verify_cb) == 16);
     assert!(size_of::<bobcat_diag_t>() == 24);
+    assert!(size_of::<bobcat_plan_info_t>() == 40);
+    assert!(offset_of!(bobcat_plan_info_t, wire_id) == 16);
+    assert!(offset_of!(bobcat_plan_info_t, scratch_bytes) == 28);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -700,11 +732,11 @@ const _: () = {
 static FEC_ABI_GUARD_VERIFIED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Forces a guaranteed live link-time dependency on `bobcat_params_valid` (`BOBCAT_1.0`).
+/// Forces a guaranteed live link-time dependency on `bobcat_plan_info` (`BOBCAT_2.0`).
 #[inline]
 pub fn enforce_fec_abi_link_guard() {
     if !FEC_ABI_GUARD_VERIFIED.load(core::sync::atomic::Ordering::Relaxed) {
-        let _ = unsafe { bobcat_params_valid(0, 0) };
+        let _ = unsafe { bobcat_plan_info(core::ptr::null(), core::ptr::null_mut()) };
         FEC_ABI_GUARD_VERIFIED.store(true, core::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -724,7 +756,7 @@ pub fn enforce_abi_link_guard() {
                 core::ptr::null_mut(),
                 BOBCAT_ISA_SCALAR,
                 0,
-                BOBCAT_ABI_VERSION,
+                BOBCAT_SD_ABI_VERSION,
             )
         };
         ABI_GUARD_VERIFIED.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -748,7 +780,7 @@ pub unsafe fn bobcat_context_init(
     requested: bobcat_isa_t,
     flags: u32,
 ) -> bobcat_status_t {
-    unsafe { bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION) }
+    unsafe { bobcat_context_init_abi(out, requested, flags, BOBCAT_SD_ABI_VERSION) }
 }
 
 #[inline]
@@ -805,7 +837,7 @@ pub unsafe extern "C" fn bobcat_plan_storage_bytes(
 }
 
 // --------------------------------------------------------------------------
-// Primary BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC & Layer-2 C99 Exports (23)
+// Primary BOBCAT_2.0 Arbitrary-(n, k) Bit-FEC & Layer-2 C99 Exports (26)
 // --------------------------------------------------------------------------
 extern "C" {
     #[link_name = "bobcat_abi_version"]
@@ -827,11 +859,18 @@ extern "C" {
     pub fn bobcat_fec_plan_init(
         n_bits: u32, k_bits: u32, plan_buf: *mut c_void, plan_bytes: usize,
     ) -> bobcat_status_t;
+    pub fn bobcat_plan_info(
+        plan_buf: *const c_void, info_out: *mut bobcat_plan_info_t,
+    ) -> bobcat_status_t;
     pub fn bobcat_encode_with_plan(
         plan_buf: *const c_void, msg_bytes: *const u8, codeword_bytes: *mut u8,
     ) -> bobcat_status_t;
     pub fn bobcat_decode_soft_with_plan(
         plan_buf: *const c_void, llr_q4: *const i8, opts: *const bobcat_decode_opts_t,
+        scratch: *mut c_void, scratch_bytes: usize, msg_out: *mut u8, diag_out: *mut bobcat_diag_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_decode_soft_q8_with_plan(
+        plan_buf: *const c_void, llr_q8: *const i16, opts: *const bobcat_decode_opts_t,
         scratch: *mut c_void, scratch_bytes: usize, msg_out: *mut u8, diag_out: *mut bobcat_diag_t,
     ) -> bobcat_status_t;
     pub fn bobcat_scratch_bytes(
@@ -850,6 +889,16 @@ extern "C" {
         n_bits: u32,
         k_bits: u32,
         llr_q4: *const i8,
+        opts: *const bobcat_decode_opts_t,
+        scratch: *mut c_void,
+        scratch_bytes: usize,
+        msg_out: *mut u8,
+        diag_out: *mut bobcat_diag_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_decode_soft_q8(
+        n_bits: u32,
+        k_bits: u32,
+        llr_q8: *const i16,
         opts: *const bobcat_decode_opts_t,
         scratch: *mut c_void,
         scratch_bytes: usize,

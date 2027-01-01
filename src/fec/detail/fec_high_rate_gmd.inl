@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 // Soft decoding of the long systematic BCH component. Polynomial
 // coefficients use increasing powers except for the BM connection

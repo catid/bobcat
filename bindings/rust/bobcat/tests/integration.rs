@@ -191,9 +191,9 @@ fn diagnostics_bounds_and_all_isa_selectors() {
     assert_send::<Workspace>();
     assert_send::<VaraState>();
 
-    assert_eq!(version_string(), "1.0.0");
+    assert_eq!(version_string(), "2.0.0");
     assert_eq!(sd_version_string(), "1.0.0");
-    assert_eq!(abi_version(), BOBCAT_ABI_VERSION);
+    assert_eq!(abi_version(), purrfec_bobcat::BOBCAT_ABI_VERSION);
     assert_eq!(sd_abi_version(), BOBCAT_ABI_VERSION);
     assert_eq!(workspace_alignment(), BOBCAT_WORKSPACE_ALIGN);
     assert_eq!(sd_workspace_alignment(), BOBCAT_WORKSPACE_ALIGN);
@@ -1916,7 +1916,10 @@ fn c_header_enum_and_67_export_parity() {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    assert_eq!(fec_exports.len(), 23, "BOBCAT_1.0 must export exact 23 C99 symbols");
+    assert_eq!(fec_exports.len(), 26, "BOBCAT_2.0 must export exactly 26 C99 symbols");
+    assert!(fec_exports.contains(&"bobcat_plan_info"));
+    assert!(fec_exports.contains(&"bobcat_decode_soft_q8"));
+    assert!(fec_exports.contains(&"bobcat_decode_soft_q8_with_plan"));
     assert!(fec_exports.contains(&"bobcat_glare_filter_quads224_q4"));
     assert!(fec_exports.contains(&"bobcat_decode_soft"));
     assert!(fec_exports.contains(&"bobcat_sip40_open"));
@@ -1932,7 +1935,7 @@ fn c_header_enum_and_67_export_parity() {
     assert!(exports.contains(&"bobcat_qr_model2_decode_soft"));
 
     let hdr = std::fs::read_to_string(repo_root.join("include/bobcat/soft_decision.h")).unwrap();
-    assert_eq!(abi_version(), 0x0001_0000);
+    assert_eq!(abi_version(), 0x0002_0000);
     assert_eq!(sd_abi_version(), 0x0001_0000);
     assert!(hdr.contains("BOBCAT_CODEC_TPC          = 11u"));
     assert!(hdr.contains("BOBCAT_CODEC_QR_MODEL2    = 12u"));

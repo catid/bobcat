@@ -8,8 +8,6 @@
 #include "../bobcat_sve2.hpp"
 #endif
 #include "internal.hpp"
-#define BOBCAT_WIRE_TU_NS wire_neon_v80
-#include "fec_short_wire.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>

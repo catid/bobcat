@@ -19,6 +19,9 @@ static constexpr uint32_t p_alg(uint32_t n) noexcept {
     return n <= 640 ? 41 : n <= 3072 ? 65 : n <= 8192 ? 80 : n <= 32768 ? 96 : 112;
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
 static constexpr Engine classify(uint32_t n, uint32_t k) noexcept {
     if (!k || k > n || n > 65536)
         return Engine::Invalid;
@@ -61,6 +64,9 @@ enum class Mode : uint8_t {
     SmallLift, LongLift, Generated, Peg3584, Peg5120, Peg6144, Peg8192, Peg16384, Peg65535
 };
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((always_inline))
+#endif
 static constexpr Mode mode(Engine e, uint32_t n, uint32_t k) noexcept {
     const uint32_t p = n - k;
     switch (e) {

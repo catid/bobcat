@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 #if defined(BOBCAT_HAS_WASM32) && defined(BOBCAT_WASM_ONLY)
@@ -84,6 +84,6 @@ static inline __m128i minimum_word(__m128i a) {
 #define _mm_minpos_epu16 minimum_word
 #endif
 
-#if !defined(BOBCAT_ENABLE_REGIME_LDPC) || BOBCAT_ENABLE_REGIME_LDPC
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 640
 #include "fec_graph_store.hpp"
 #endif

@@ -61,15 +61,6 @@ struct Paths {
     }
 };
 
-// 4A by default. Set to 1 for the 4B schedule. Short verified
-// blocks retain their second pass in DEEP under either policy.
-#ifndef BOBCAT_HIGH_PRUNE_DEEP
-#define BOBCAT_HIGH_PRUNE_DEEP 0
-#endif
-static inline bool pruned(const Receiver &f) {
-    return f.gate.opts.effort == BOBCAT_EFFORT_BALANCED || (BOBCAT_HIGH_PRUNE_DEEP && f.n > 1024);
-}
-
 // Each row here is a single parity check. A lane is a conditioned BP
 // evaluation. All lanes restart from the same unconditioned state.
 struct Batch {
@@ -99,10 +90,8 @@ struct Batch {
         : g(b.g), f(f), b(b), margin(margin), estimate(estimate), pass(pass), prior(prior) {
         wide = g.blocks >= 352;
         small = f.n <= 6144;
-        // A verifier must see the same Pass 1 offers at both efforts.
-        // Only single-result calls can use different first-pass budgets.
-        tight = pruned(f) && (f.single || BOBCAT_HIGH_PRUNE_DEEP) &&
-                f.n > 3072 && f.n <= 8192 && f.p >= 192 && f.p <= 256;
+        // BALANCED and DEEP share the first pass above 1024 bits.
+        tight = f.n > 3072 && f.n <= 8192 && f.p >= 192 && f.p <= 256;
         if (tight) {
             batches = small ? 3 : 4;
             keep = 2;
@@ -1426,7 +1415,7 @@ struct Batch {
         int passes = f.p > 256 ? 2 : f.n > 8192 ? 1 : f.n <= 6144 ? 3 : 2;
         if (passes == 3 && f.single && b.g.blocks >= 352)
             ++passes;
-        if (BOBCAT_HIGH_PRUNE_DEEP && f.n > 1024)
+        if (f.n > 1024)
             passes = 1;
         else if (f.n <= 1024 && !f.single)
             passes = std::min(passes, 2);

@@ -30,13 +30,8 @@ struct Receiver {
         const Llr *soft;
         int repeat;
         explicit Samples(const Channel &y)
-#ifdef BOBCAT_FEC_WIRE_V2_HPP
             : source(y), soft(y.llr_frac_bits == 4 ? y.soft : nullptr), repeat(y.repeat) {}
         int operator[](int i) const { return source.to_q4(source[i]); }
-#else
-            : source(y), soft(y.soft), repeat(y.repeat) {}
-        int operator[](int i) const { return source[i]; }
-#endif
     } y;
     Gate &gate;
     bool single;
@@ -347,7 +342,7 @@ static __attribute__((noinline)) int graph_locate(int n, int k, const Word *s, i
 
 // A syndrome match gives a nearest word when its cost cannot exceed
 // that of any two changes. At tiny redundancy multiple columns can match.
-static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
+static __attribute__((noinline)) bool direct(Receiver &f, bool greedy, int &deferred) {
     Word s[64];
     int hub_degree = 0;
     if (algebraic(f.n, f.k)) {
@@ -463,8 +458,14 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
         if (match < 0)
             return false;
         int pair = minimum_pair();
-        if (!algebraic(f.n, f.k) && cost > pair)
+        if (!algebraic(f.n, f.k) && cost > pair) {
+            // A strong impulse can cost more than a pair and lie outside
+            // every BP trial. Keep its index while the graph borrows the
+            // list storage. The systematic hard payload was tried already.
+            if (!f.single && match < f.k)
+                deferred = match;
             return false;
+        }
         flip(f.word, match);
         // The syndrome can locate a saturated error outside every
         // reliability window. Retain the complete word and compare it
@@ -2431,13 +2432,9 @@ template <int D> struct Reencode {
                 memset(f.word, 0, bytes(f.n));
                 for (int i = 0; i < f.n; ++i) {
                     int v = reliability(i);
-#ifdef BOBCAT_FEC_WIRE_V2_HPP
                     // A sparse algebraic entry stores changes relative to
                     // hard(). Preserve its sign on a rounded Q4 tie too.
                     if (v < 0 || (!g && !v && f.y.source[i] < 0)) {
-#else
-                    if (v < 0) {
-#endif
                         flip(f.word, i);
                         if (cache)
                             syndrome_bits ^= cache[i];
@@ -5753,7 +5750,8 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
         assert(f.list);
         f.hard();
     }
-    if (direct(f, greedy) || greedy)
+    int deferred = -1;
+    if (direct(f, greedy, deferred) || greedy)
         return;
     if (n <= 2048 && f.p >= 32 && !f.used && !gate.opts.known_mask && short_pair(f, mem))
         return;
@@ -5774,13 +5772,24 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
         return small(f, mem, low);
     }
     Matrix g(n, k);
-    if (low && n <= 8192 && g.p <= 512 && Packed::run(f, compact_mem, g))
-        return;
-    Beliefs b(g);
-    Arena work = mem;
-    if (b.init(work))
-        layered(f, work, b, mem);
-    else
-        compact(f, compact_mem, g);
+    if (!(low && n <= 8192 && g.p <= 512 && Packed::run(f, compact_mem, g))) {
+        Beliefs b(g);
+        Arena work = mem;
+        if (b.init(work))
+            layered(f, work, b, mem);
+        else
+            compact(f, compact_mem, g);
+    }
+    // Append only to DEEP so every shorter effort remains a prefix.
+    // Packed may have replaced word with a pointer into its local arena.
+    if (deferred >= 0 && gate.opts.effort == BOBCAT_EFFORT_DEEP &&
+        !gate.accepted && gate.diag.verify_calls < gate.cap) {
+        f.word = data;
+        f.hard();
+        flip(data, deferred);
+        f.trim();
+        gate.stage = BOBCAT_EFFORT_DEEP;
+        gate.offer(data);
+    }
 }
 } // namespace high

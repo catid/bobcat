@@ -4,12 +4,10 @@
 #include <numeric>
 #include <stdexcept>
 #include "internal.hpp"
-#define BOBCAT_WIRE_TU_NS companion_plan
-#include "fec_short_wire.hpp"
 #include "detail/fec_platform.hpp"
 namespace bobcat::fec_detail {
 namespace {
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
 #include "detail/fec_ldpc_wire.hpp"
 #endif
 }
@@ -38,7 +36,7 @@ Wire::Wire(int n, int k) : n(n), k(k), next(n,-1), info(k) {
         init(1,n,n-k);
         std::iota(input.begin(),input.end(),0);
     };
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     auto graph = [&](auto &g, int offset, int start, auto rotation) {
         for(int r=0;r<g.rows();r++)
             for(int e=g.start[r];e<g.start[r+1];e++)
@@ -105,7 +103,7 @@ Wire::Wire(int n, int k) : n(n), k(k), next(n,-1), info(k) {
             }
         }
         return;
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     } else if(auto match=ldpc::rates::select(n,k); match.base) {
         auto &g=*match.base;
         ldpc::rates::Layout p{};

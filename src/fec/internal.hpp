@@ -10,12 +10,6 @@
 #include "bobcat/bobcat.h"
 #include "detail/fec_wire_v2.hpp"
 
-#ifndef BOBCAT_ENABLE_REGIME_SHORT
-#define BOBCAT_ENABLE_REGIME_SHORT 1
-#endif
-#ifndef BOBCAT_ENABLE_REGIME_TBCC
-#define BOBCAT_ENABLE_REGIME_TBCC 1
-#endif
 #ifndef BOBCAT_MAX_BLOCK
 #define BOBCAT_MAX_BLOCK BOBCAT_MAX_N_BITS
 #endif
@@ -23,15 +17,6 @@
 #error BOBCAT_MAX_BLOCK must be in [1, 65536]
 #endif
 
-// Profiles have no gaps. Only a maximum block length may prune a family.
-#if BOBCAT_MAX_BLOCK <= 640
-#undef BOBCAT_ENABLE_REGIME_LDPC
-#define BOBCAT_ENABLE_REGIME_LDPC 0
-#elif !defined(BOBCAT_ENABLE_REGIME_LDPC)
-#define BOBCAT_ENABLE_REGIME_LDPC 1
-#elif !BOBCAT_ENABLE_REGIME_LDPC
-#error A profile above 640 bits requires the LDPC engine
-#endif
 #include "detail/fec_v2_short.hpp"
 
 namespace bobcat::fec_detail {

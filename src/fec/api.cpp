@@ -8,11 +8,12 @@
 #define BOBCAT_WASM_ONLY 1
 #endif
 #include "internal.hpp"
-#define BOBCAT_WIRE_TU_NS wire_api
-#include "fec_short_wire.hpp"
 #include "detail/fec_platform.hpp"
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
+#include "detail/fec_high_rate_tables.inl"
+#endif
 
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
 namespace bobcat::fec_detail::graphs::variable {
 #include "detail/fec_rate_graphs.inl"
 } // namespace bobcat::fec_detail::graphs::variable
@@ -251,6 +252,19 @@ static inline bool ranges_overlap(
     const uintptr_t pa = reinterpret_cast<uintptr_t>(a);
     const uintptr_t pb = reinterpret_cast<uintptr_t>(b);
     return pa < pb ? pb - pa < a_bytes : pa - pb < b_bytes;
+}
+
+// Equal-width channel operations can consume a source in place. A
+// shifted output would overwrite samples that a later lane still needs.
+static inline bool shifted_q4(const int8_t *out, const int8_t *input, size_t count) noexcept {
+    return out != input && ranges_overlap(out, count, input, count);
+}
+
+static inline bool glare_overlap(const int8_t *out, const int16_t *raw,
+                                 const uint8_t *sat, size_t count) noexcept {
+    const size_t mask_bytes = (count >> 3u) + ((count & 7u) != 0u);
+    return ranges_overlap(out, count, raw, count * sizeof(*raw)) ||
+           ranges_overlap(out, count, sat, mask_bytes);
 }
 
 static inline uint8_t tail_byte_mask(uint32_t bits) noexcept {
@@ -1178,6 +1192,9 @@ bobcat_status_t bobcat_boxplus_q4_array(
     if (a_q4 == nullptr || b_q4 == nullptr || out_q4 == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
+    if (bobcat::fec_detail::shifted_q4(out_q4, a_q4, count) ||
+        bobcat::fec_detail::shifted_q4(out_q4, b_q4, count))
+        return BOBCAT_ERR_OVERLAP;
     bobcat_isa_t resolved = BOBCAT_ISA_SCALAR;
     const bobcat::fec_detail::FecKernelTable *kt =
         bobcat::fec_detail::resolve_fec_kernels(BOBCAT_ISA_AUTO, &resolved);
@@ -1197,6 +1214,11 @@ bobcat_status_t bobcat_combine_xor_q4(
         out_llr_q4 == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
+    if (bobcat::fec_detail::shifted_q4(out_llr_q4, rx_target_llr_q4, n_bits) ||
+        bobcat::fec_detail::shifted_q4(out_llr_q4, rx_xor_llr_q4, n_bits) ||
+        bobcat::fec_detail::ranges_overlap(out_llr_q4, n_bits, partner_codeword_bytes,
+                                           bobcat_packed_bytes(n_bits)))
+        return BOBCAT_ERR_OVERLAP;
     bobcat_isa_t resolved = BOBCAT_ISA_SCALAR;
     const bobcat::fec_detail::FecKernelTable *kt =
         bobcat::fec_detail::resolve_fec_kernels(BOBCAT_ISA_AUTO, &resolved);
@@ -1215,6 +1237,10 @@ bobcat_status_t bobcat_glare_filter_q4(
     if (raw_samples_q3 == nullptr || out_llr_q4 == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
+    if (count > SIZE_MAX / sizeof(*raw_samples_q3))
+        return BOBCAT_ERR_OVERFLOW;
+    if (bobcat::fec_detail::glare_overlap(out_llr_q4, raw_samples_q3, sat_mask_bytes, count))
+        return BOBCAT_ERR_OVERLAP;
     bobcat_isa_t resolved = BOBCAT_ISA_SCALAR;
     const bobcat::fec_detail::FecKernelTable *kt =
         bobcat::fec_detail::resolve_fec_kernels(BOBCAT_ISA_AUTO, &resolved);
@@ -1234,13 +1260,8 @@ bobcat_status_t bobcat_glare_filter_quads224_q4(
         (valid_symbols & 3u) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    const size_t raw_bytes = static_cast<size_t>(valid_symbols) * sizeof(int16_t);
-    const size_t out_bytes = static_cast<size_t>(valid_symbols) * sizeof(int8_t);
-    const size_t sat_bytes = bobcat_packed_bytes(valid_symbols);
-    if (bobcat::fec_detail::ranges_overlap(out_q4, out_bytes, raw_q3, raw_bytes) ||
-        (sat_lsb != nullptr && bobcat::fec_detail::ranges_overlap(out_q4, out_bytes, sat_lsb, sat_bytes))) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
+    if (bobcat::fec_detail::glare_overlap(out_q4, raw_q3, sat_lsb, valid_symbols))
+        return BOBCAT_ERR_OVERLAP;
     bobcat_isa_t resolved = BOBCAT_ISA_SCALAR;
     const bobcat::fec_detail::FecKernelTable *kt =
         bobcat::fec_detail::resolve_fec_kernels(BOBCAT_ISA_AUTO, &resolved);

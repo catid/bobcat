@@ -88,7 +88,7 @@ void matrix(int n, int k) {
     }
     high::Matrix g(n, k);
     struct Column {
-        uint16_t row[13];
+        uint16_t row[high::Matrix::max_layers];
         bool operator<(const Column &b) const { return std::memcmp(row, b.row, sizeof row) < 0; }
     };
     static Column columns[65536];
@@ -100,7 +100,7 @@ void matrix(int n, int k) {
         auto &c = columns[i];
         c = {};
         g.column(i, [&](int r) {
-            CHECK(r >= 0 && r < g.p && count < 13);
+            CHECK(r >= 0 && r < g.p && count < high::Matrix::max_layers);
             c.row[count++] = uint16_t(1 + r);
             check[r] ^= get(wire, i);
         });
@@ -424,6 +424,76 @@ void exercise(int n, int p, bool reject) {
     CHECK(bobcat_decode_soft(n, k, q, &opts, greedy, sizeof greedy, output, &d) != BOBCAT_OK);
     CHECK(!audit.calls && !d.verify_calls);
 }
+// A unique graph column can explain a single high-confidence error even
+// when its cost exceeds the two weakest samples combined. Keep the full
+// verifier prefix in both scratch layouts and append the correction only
+// when DEEP still has room after decoding.
+void impulse(int n, int k, int pos, bool check_trace = false) {
+    static int16_t q8[65536];
+    for (int i = 0; i < bytes(k); ++i)
+        message[i] = Byte(0x5a ^ (i * 13));
+    if (k % 8)
+        message[k / 8] &= Byte((1u << (k % 8)) - 1u);
+    CHECK(bobcat_encode(n, k, message, wire) == BOBCAT_OK);
+    memset(mask, 0, bytes(k));
+    for (int i = 0; i < n; ++i) {
+        int level = i == pos ? -127 : 40;
+        q[i] = int8_t(get(wire, i) ? -level : level);
+        q8[i] = int16_t(16 * q[i]);
+    }
+    auto opts = bobcat_decode_opts_default();
+    opts.verify_cb = verify;
+    for (unsigned flags : {0u, BOBCAT_FLAG_LOW_RAM_32K}) {
+        opts.flags = flags;
+        auto data = flags ? small : full;
+        auto size = flags ? sizeof small : sizeof full;
+        bobcat_diag_t diag{};
+        auto run = [&](bool wide, bool reject, unsigned cap, bobcat_effort_t effort) {
+            audit.calls = 0;
+            audit.reject = reject;
+            opts.max_verify_calls = cap;
+            opts.effort = effort;
+            memset(output, 0xa5, sizeof output);
+            auto rc = wide ? bobcat_decode_soft_q8(n, k, q8, &opts, data, size, output, &diag)
+                           : bobcat_decode_soft(n, k, q, &opts, data, size, output, &diag);
+            CHECK(diag.verify_calls == unsigned(audit.calls) && diag.verify_calls <= cap);
+            if (reject) {
+                CHECK(rc == BOBCAT_ERR_REJECTED_UNVERIFIED || rc == BOBCAT_ERR_BUDGET_EXHAUSTED);
+                for (auto b : output)
+                    CHECK(b == 0xa5);
+            } else {
+                CHECK(rc == BOBCAT_OK && !memcmp(output, message, bytes(k)));
+            }
+        };
+        for (bool wide : {false, true}) {
+            run(wide, false, 64, BOBCAT_EFFORT_DEEP);
+            if (check_trace && !flags && !wide)
+                CHECK(diag.effort_used == BOBCAT_EFFORT_DEEP);
+        }
+        if (check_trace) {
+            static Byte reference[64][8192];
+            run(false, true, 64, BOBCAT_EFFORT_DEEP);
+            int count = audit.calls;
+            if (!flags)
+                CHECK(count > 0 && !memcmp(audit.seen[count - 1], message, bytes(k)));
+            for (int i = 0; i < count; ++i)
+                memcpy(reference[i], audit.seen[i], bytes(k));
+            for (unsigned cap : {2u, 5u, 64u}) {
+                int previous = 0;
+                for (int e = 0; e <= 3; ++e) {
+                    run(false, true, cap, bobcat_effort_t(e));
+                    CHECK(audit.calls >= previous && audit.calls <= count);
+                    if (!flags && e == BOBCAT_EFFORT_BALANCED)
+                        CHECK(audit.calls < count);
+                    for (int i = 0; i < audit.calls; ++i)
+                        CHECK(!memcmp(reference[i], audit.seen[i], bytes(k)));
+                    previous = audit.calls;
+                }
+            }
+        }
+    }
+}
+
 // A saturated error can be less likely than two weak observations,
 // yet the single column can match the syndrome exactly. Put it outside
 // every short reliability window. Also exercise the last data column
@@ -896,6 +966,11 @@ int main(int argc, char **argv) {
         saturated(8193, p);
     saturated(65536, 16, true);
     saturated(65536, 64);
+    impulse(6144, 5952, 1234);
+    impulse(16384, 16256, 8128);
+    impulse(57344, 57232, 26565);
+    impulse(65535, 65343, 10209);
+    impulse(65536, 65424, 4089, true);
     weak_pair();
     competitor();
     four_columns();

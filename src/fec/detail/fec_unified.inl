@@ -1,7 +1,7 @@
 // Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include "fec_channel.inl"
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
 #include "fec_ldpc_wire.hpp"
 #endif
 
@@ -90,7 +90,7 @@ struct Gate {
     }
 };
 
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
 #include "fec_ldpc.inl"
 #endif
 #include "fec_v2_short.inl"
@@ -104,7 +104,7 @@ static __attribute__((noinline)) bobcat_status_t search_frame(
     const bool low = opts.flags & BOBCAT_FLAG_LOW_RAM_32K;
     bool pinned = opts.known_mask && !greedy;
     for (int j = 0; pinned && j < k; ++j)
-        pinned = wire::formula::bit_bytes(opts.known_mask, j);
+        pinned = v2short::bit_bytes(opts.known_mask, j);
     if (pinned) {
         memcpy(arena, opts.known_bits, (k + 7) / 8);
         if (k % 8)
@@ -112,7 +112,7 @@ static __attribute__((noinline)) bobcat_status_t search_frame(
         gate.offer(arena);
     } else if (v2::use_short(engine, n)) {
         short_decode(n, k, y, arena, gate, low, greedy, cache);
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     } else if (engine == v2::Engine::Rates) {
         const auto match = ldpc::rates::select(n, k);
         if (!match.base)

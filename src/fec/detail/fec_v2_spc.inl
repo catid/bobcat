@@ -520,7 +520,7 @@ static __attribute__((noinline)) bool decode(int n, const Channel &y, u8 *m, Gat
     {
         u32 best = ~0u;
         int first = k;
-        __builtin_memset(m, 0, (k + 7) / 8);
+        __builtin_memset(m, 0, (unsigned(k) + 7u) / 8u);
         for (int i = 0, j = 0; i < n; ++i) {
             const int q = y[j];
             int b = q < 0;

@@ -30,11 +30,6 @@ inline constexpr int kMaxT = kMaxN;
 BOBCAT_OSD_INLINE static constexpr int bit_bytes(const u8 *buf, int i) noexcept {
     return (buf[i >> 3] >> (i & 7)) & 1;
 }
-inline constexpr void set_bit_bytes(u8 *buf, int i, int b) noexcept {
-    const u8 m = u8(1u << (i & 7));
-    if (b & 1) buf[i >> 3] |= m;
-    else       buf[i >> 3] &= u8(~m);
-}
 inline constexpr void flip_bit(u8 *buf, int i) noexcept {
     buf[i >> 3] ^= u8(1u << (i & 7));
 }

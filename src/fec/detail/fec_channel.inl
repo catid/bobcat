@@ -102,7 +102,7 @@ struct Channel {
         if (q8)
             return bf::narrow(q8[i], llr_frac_bits);
 #endif
-        return wire::formula::bit_bytes(hard, i) ? -32 : 32;
+        return v2short::bit_bytes(hard, i) ? -32 : 32;
     }
 #if defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK <= 2048
     __attribute__((noinline))

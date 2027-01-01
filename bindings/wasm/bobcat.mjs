@@ -1827,11 +1827,16 @@ export class BobcatFecWasm {
                   const view = new Uint8Array(self.memory.buffer, candPtr >>> 0, kb);
                   // A callback may retain or edit its argument. Keep the
                   // decoder's candidate and temporary WASM memory private.
-                  return self._activeVerifyFn(view.slice(), kBits >>> 0) ? 1 : 0;
+                  const accepted = self._activeVerifyFn(view.slice(), kBits >>> 0);
+                  if (typeof accepted !== "boolean") {
+                    throw new TypeError("verifyFn must return a synchronous boolean");
+                  }
+                  return accepted ? 1 : 0;
                 }
                 return 0;
               } catch (err) {
-                self._cbError = err;
+                // JavaScript allows throwing null or undefined.
+                self._cbError = { error: err };
                 return 0;
               }
             },
@@ -2184,7 +2189,7 @@ export class BobcatFecWasm {
       const cbErr = this._cbError;
       this._cbError = null;
       if (cbErr !== null) {
-        throw cbErr;
+        throw cbErr.error;
       }
       const diag = packFecDiag(this._dv(), this._diagPtr);
       this._check(st, op, diag);
@@ -2218,7 +2223,7 @@ export class BobcatFecWasm {
       const cbErr = this._cbError;
       this._cbError = null;
       if (cbErr !== null) {
-        throw cbErr;
+        throw cbErr.error;
       }
       const diag = packFecDiag(this._dv(), this._diagPtr);
       this._check(st, "bobcat_decode_hard", diag);

@@ -173,12 +173,34 @@ struct BCH {
     }
 };
 
-#include "fec_high_rate_tables.inl"
+struct Peg {
+    int layers, hubs, bridges, degree;
+    const Byte *arcs;
+};
+
+inline Peg select_peg(int n, int p) {
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
+    using namespace ::bobcat::fec_detail::v2;
+    switch (mode(Engine::High, n, n - p)) {
+    case Mode::Peg3584: return {14, 69, 139, 13, ::bobcat::fec_detail::graphs::high_rate::arcs_3584};
+    case Mode::Peg5120: return {12, 55, 0, 12, ::bobcat::fec_detail::graphs::high_rate::arcs_5120};
+    case Mode::Peg6144: return {12, 67, 0, 12, ::bobcat::fec_detail::graphs::high_rate::arcs_6144};
+    case Mode::Peg8192: return {24, 130, 150, 17, ::bobcat::fec_detail::graphs::high_rate::arcs_8192};
+    case Mode::Peg16384: return {16, 173, 325, 13, ::bobcat::fec_detail::graphs::high_rate::arcs_16384};
+    case Mode::Peg65535: return {12, 143, 327, 12, ::bobcat::fec_detail::graphs::high_rate::arcs_65535};
+    default: break;
+    }
+#else
+    (void)n;
+    (void)p;
+#endif
+    return {};
+}
 
 // Uniform PEG lifts use an unlagged staircase. The general graph
 // distributes the remainder p % L over the first layers.
 struct Matrix {
-    static constexpr int max_layers = 24;
+    [[maybe_unused]] static constexpr int max_layers = 24;
     int k, p, L, z, blocks, hubs, triples, hub_degree;
     bool lag, expanded;
     const Byte *peg;

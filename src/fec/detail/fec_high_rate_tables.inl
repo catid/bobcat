@@ -3,15 +3,8 @@
 // One byte per QC edge. Each byte is layer * z + turn. Blocks are
 // ordered by degree (hubs, bridges, triples), then by layer within a block.
 // The tables include the turn repairs made after check-pair minimization.
-struct Peg {
-    int layers, hubs, bridges, degree;
-    const Byte *arcs;
-};
-#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
-// The wire and each ISA live in distinct private namespaces. Give
-// immutable graph bytes one hidden C linkage name per block length so
-// the linker can coalesce all copies, including the two WebAssembly TUs.
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_3584[] = {
+namespace bobcat::fec_detail::graphs::high_rate {
+const uint8_t arcs_3584[] = {
     7, 12, 22, 28, 33, 44, 53, 59, 71, 76, 83, 94, 104, 4, 15, 21, 24, 44, 51, 60,
     67, 79, 85, 88, 101, 110, 4, 8, 18, 27, 36, 42, 55, 56, 69, 76, 86, 95, 99, 0,
     10, 22, 27, 39, 43, 62, 71, 73, 86, 88, 98, 108, 4, 13, 20, 26, 32, 53, 63, 65,
@@ -120,7 +113,7 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     105, 4, 22, 46, 25, 52, 76, 12, 47, 88, 82, 99, 109, 23, 24, 60, 7, 67, 82, 35,
     54, 93, 12, 73, 97, 46, 57, 104, 1, 18, 77,
 };
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_5120[] = {
+const uint8_t arcs_5120[] = {
     12, 17, 40, 48, 70, 89, 102, 116, 135, 157, 166, 178, 13, 31, 36, 58, 75, 81, 104, 115,
     135, 154, 169, 182, 2, 19, 47, 57, 68, 83, 105, 113, 143, 157, 165, 189, 6, 25, 47, 50,
     71, 94, 102, 114, 139, 156, 172, 187, 11, 31, 45, 57, 65, 91, 106, 116, 142, 151, 172, 179,
@@ -193,7 +186,7 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     91, 117, 144, 58, 133, 189, 26, 68, 106, 14, 35, 171, 35, 73, 183, 17, 56, 143, 99, 119,
     158, 6, 81, 172, 42, 85, 138, 112, 153, 190, 2, 69, 165, 21, 63, 111, 108, 143, 189,
 };
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_6144[] = {
+const uint8_t arcs_6144[] = {
     12, 17, 40, 48, 70, 89, 102, 116, 135, 157, 166, 178, 13, 31, 36, 58, 75, 81, 104, 115,
     135, 154, 169, 182, 2, 19, 47, 57, 68, 83, 105, 113, 143, 157, 165, 189, 6, 25, 47, 50,
     71, 94, 102, 114, 139, 156, 172, 187, 11, 31, 45, 57, 65, 91, 106, 116, 142, 151, 172, 179,
@@ -281,7 +274,7 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     27, 65, 92, 121, 152, 182, 47, 108, 134, 8, 51, 160, 62, 117, 150, 15, 21, 69, 142, 174,
     180, 34, 90, 108, 46, 93, 102, 140, 154, 185, 18, 63, 168, 3, 66, 124, 29, 75, 159,
 };
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_8192[] = {
+const uint8_t arcs_8192[] = {
     5, 11, 20, 25, 39, 46, 55, 56, 73, 87, 88, 123, 138, 151, 157, 160, 184, 3, 15, 39,
     46, 52, 66, 75, 84, 96, 111, 118, 124, 135, 141, 168, 182, 191, 6, 17, 27, 39, 60, 69,
     86, 89, 101, 105, 117, 133, 146, 156, 166, 172, 183, 15, 18, 27, 47, 56, 71, 78, 93, 99,
@@ -532,7 +525,7 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     48, 140, 170, 92, 145, 157, 61, 79, 120, 72, 85, 131, 66, 79, 107, 53, 85, 120, 27, 160,
     184, 22, 117, 155, 119, 144, 168, 11, 44, 88,
 };
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_16384[] = {
+const uint8_t arcs_16384[] = {
     5, 10, 17, 28, 35, 40, 50, 60, 72, 92, 99, 106, 117, 2, 14, 19, 34, 41, 48, 63,
     65, 72, 86, 90, 100, 124, 0, 19, 24, 35, 46, 55, 56, 69, 81, 100, 104, 116, 126, 7,
     10, 25, 44, 55, 59, 65, 78, 80, 91, 109, 118, 121, 4, 15, 18, 24, 37, 66, 78, 82,
@@ -942,7 +935,7 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     115, 22, 58, 65, 29, 93, 98, 66, 109, 126, 73, 91, 117, 51, 79, 98, 9, 24, 123, 0,
     33, 84, 44, 104, 116, 11, 49, 102, 47, 60, 121,
 };
-extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2_high_arcs_65535[] = {
+const uint8_t arcs_65535[] = {
     12, 17, 40, 48, 70, 89, 102, 116, 135, 157, 166, 178, 13, 31, 36, 58, 75, 81, 104, 115,
     135, 154, 169, 182, 2, 19, 47, 57, 68, 83, 105, 113, 143, 157, 165, 189, 6, 25, 47, 50,
     71, 94, 102, 114, 139, 156, 172, 187, 11, 31, 45, 57, 65, 91, 106, 116, 142, 151, 172, 179,
@@ -1638,23 +1631,4 @@ extern "C" __attribute__((visibility("hidden"))) inline constexpr Byte bobcat_v2
     122, 148, 16, 65, 141, 44, 56, 180, 33, 102, 141, 2, 64, 91, 18, 53, 171, 127, 157, 180,
     58, 108, 191, 17, 42, 137,
 };
-#endif
-
-inline Peg select_peg(int n, int p) {
-#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
-    using namespace ::bobcat::fec_detail::v2;
-    switch (mode(Engine::High, n, n - p)) {
-    case Mode::Peg3584: return {14, 69, 139, 13, bobcat_v2_high_arcs_3584};
-    case Mode::Peg5120: return {12, 55, 0, 12, bobcat_v2_high_arcs_5120};
-    case Mode::Peg6144: return {12, 67, 0, 12, bobcat_v2_high_arcs_6144};
-    case Mode::Peg8192: return {24, 130, 150, 17, bobcat_v2_high_arcs_8192};
-    case Mode::Peg16384: return {16, 173, 325, 13, bobcat_v2_high_arcs_16384};
-    case Mode::Peg65535: return {12, 143, 327, 12, bobcat_v2_high_arcs_65535};
-    default: break;
-    }
-#else
-    (void)n;
-    (void)p;
-#endif
-    return {};
-}
+} // namespace bobcat::fec_detail::graphs::high_rate

@@ -1,13 +1,13 @@
 [package]
 name = "purrfec-bobcat"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 license = "BSD-3-Clause"
 repository = "https://github.com/catid/bobcat"
 homepage = "https://purrfec.com"
 documentation = "https://docs.rs/purrfec-bobcat"
 readme = "README.md"
-description = "Safe, zero-allocation Rust bindings for Bobcat 1.0 arbitrary-(n, k) soft/hard Bit-FEC, Layer-2 channel helpers, and companion classical standards codecs"
+description = "Safe, zero-allocation Rust bindings for Bobcat 2.0 arbitrary-(n, k) soft/hard Bit-FEC, Layer-2 channel helpers, and companion classical standards codecs"
 keywords = ["fec", "error-correction", "soft-decision", "ldpc", "simd"]
 categories = ["algorithms", "encoding", "network-programming", "api-bindings"]
 include = [
@@ -23,4 +23,4 @@ default = ["soft-decision"]
 soft-decision = ["purrfec-bobcat-sys/soft-decision"]
 
 [dependencies]
-purrfec-bobcat-sys = { version = "1.0.0", path = "../bobcat-sys", default-features = false }
+purrfec-bobcat-sys = { version = "2.0.0", path = "../bobcat-sys", default-features = false }

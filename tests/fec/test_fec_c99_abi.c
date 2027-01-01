@@ -413,6 +413,39 @@ int main(void) {
     }
 
     {
+        int8_t x[260], saved[260], y[129], ref[129];
+        uint8_t packed[17] = {0x21, 1};
+        int16_t raw[129] = {0};
+        size_t i;
+        for (i = 0; i < sizeof x; ++i) x[i] = (int8_t)((i % 109) - 50);
+        for (i = 0; i < sizeof y; ++i) y[i] = (int8_t)((i % 101) - 40);
+        memcpy(saved, x, sizeof x);
+        /* Shifted aliases must fail in both directions, including a second
+         * source that overlaps an exactly in-place first source. */
+        CHECK(bobcat_boxplus_q4_array(x, y, 129, x + 1) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_boxplus_q4_array(y, x + 1, 129, x) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_boxplus_q4_array(x, x + 1, 129, x) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_combine_xor_q4(129, x, y, packed, x + 1) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_combine_xor_q4(129, NULL, x + 1, packed, x) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_combine_xor_q4(9, NULL, y, (uint8_t *)x, x + 1) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_glare_filter_q4(raw, (uint8_t *)x, 9, x + 1) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_glare_filter_q4(raw, NULL, 129, (int8_t *)(void *)raw) == BOBCAT_ERR_OVERLAP);
+        CHECK(bobcat_glare_filter_q4(raw, NULL, SIZE_MAX, x) == BOBCAT_ERR_OVERFLOW);
+        CHECK(bobcat_glare_filter_quads224_q4(raw, (uint8_t *)x, 12, x + 1) == BOBCAT_ERR_OVERLAP);
+        CHECK(memcmp(saved, x, sizeof x) == 0);
+        CHECK(bobcat_boxplus_q4_array(x, y, 129, x + 129) == BOBCAT_OK);
+        CHECK(bobcat_boxplus_q4_array(x, y, 129, x) == BOBCAT_OK);
+        CHECK(memcmp(x, x + 129, 129) == 0);
+        CHECK(bobcat_boxplus_q4_array(x, x, 129, ref) == BOBCAT_OK);
+        CHECK(bobcat_boxplus_q4_array(x, x, 129, x) == BOBCAT_OK);
+        CHECK(memcmp(x, ref, 129) == 0);
+        CHECK(bobcat_combine_xor_q4(129, x, y, packed, ref) == BOBCAT_OK);
+        CHECK(bobcat_combine_xor_q4(129, x, y, packed, y) == BOBCAT_OK);
+        CHECK(memcmp(y, ref, 129) == 0);
+        CHECK(bobcat_glare_filter_q4(raw, (uint8_t *)x, 9, x + 2) == BOBCAT_OK);
+    }
+
+    {
         static uint8_t storage[16384 + BOBCAT_WORKSPACE_ALIGN];
         void *p = (void *)(((uintptr_t)storage + 63u) & ~(uintptr_t)63u);
         uint8_t m[13] = {42}, c[28], out[13];

@@ -675,9 +675,9 @@ int verify_api_contracts_and_layer2() noexcept {
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, nullptr, 222u, q_out_a) == BOBCAT_ERR_INVALID_ARG);
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, nullptr, 228u, q_out_a) == BOBCAT_ERR_INVALID_ARG);
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, nullptr, 224u, reinterpret_cast<int8_t *>(q_in)) ==
-                 BOBCAT_ERR_INVALID_ARG);
+                 BOBCAT_ERR_OVERLAP);
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, q_sat, 224u, reinterpret_cast<int8_t *>(q_sat)) ==
-                 BOBCAT_ERR_INVALID_ARG);
+                 BOBCAT_ERR_OVERLAP);
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, nullptr, 224u, q_out_a) == BOBCAT_OK);
         C_ASSERT(bobcat_glare_filter_quads224_q4(q_in, q_sat_zero, 224u, q_out_b) == BOBCAT_OK);
         C_ASSERT(memcmp(q_out_a, q_out_b, 224u) == 0);

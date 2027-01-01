@@ -559,12 +559,18 @@ template <class T, bool rotating = false> struct Decoder {
         memcpy(dst, &bytes, sizeof bytes);
 #endif
     }
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+    // Keep the four live minima in registers across the box corrections.
+#define BC_RATE_BOX_INLINE __attribute__((always_inline))
+#else
+#define BC_RATE_BOX_INLINE
+#endif
     // In Q4, approximate log(1 + exp(-x)) by two linear segments.
     // Combining the four least reliable inputs accounts for ties and
     // for the term at a+b, which matters at low channel reliability.
-    template <bool mean_index = false> static V combine(V a, V b) {
+    template <bool mean_index = false> static BC_RATE_BOX_INLINE V combine(V a, V b) {
         // The inputs are ordered. The result lies between zero and a.
-        auto correct = [](V x) {
+        auto correct = [](V x) BC_RATE_BOX_INLINE {
 #ifdef WIDE
             // Both terms are constant between adjacent even breakpoints.
             // Upward division by two therefore preserves the exact result.
@@ -638,7 +644,7 @@ template <class T, bool rotating = false> struct Decoder {
                 memcpy(q, &v, lanes);
             }
         };
-        auto combine = [](V a, V b) {
+        auto combine = [](V a, V b) BC_RATE_BOX_INLINE {
             if constexpr (lanes == Decoder::lanes)
                 return Decoder::combine(a, b);
             else {
@@ -721,6 +727,7 @@ template <class T, bool rotating = false> struct Decoder {
             }
     }
 
+#undef BC_RATE_BOX_INLINE
 #include "fec_rate_sweeps.inl"
 
 #ifdef WIDE

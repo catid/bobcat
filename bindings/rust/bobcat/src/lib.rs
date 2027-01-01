@@ -1,7 +1,7 @@
-//! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_1.0` + companion
+//! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_2.0` + companion
 //! `BOBCAT_SOFT_DECISION_1.0`).
 //!
-//! - **Primary `BOBCAT_1.0` Arbitrary-`(n, k)` Bit-FEC (`23` C99 exports, always available):**
+//! - **Primary `BOBCAT_2.0` Arbitrary-`(n, k)` Bit-FEC (`26` C99 exports, always available):**
 //!   Stateless, zero-allocation LSB-first bit-level encoder and Q4 (`i8`) soft/hard decoder
 //!   covering `1 <= k <= n <= 65,536` bits with 64-byte-aligned [`FecScratch`], plus
 //!   opt-in Layer-2 channel and `Sip40` authenticated framing helpers.
@@ -20,6 +20,9 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 pub use sys::{
+    bobcat_plan_info_t as FecPlanInfo, BOBCAT_SD_ABI_VERSION,
+    BOBCAT_WIRE_INVALID, BOBCAT_WIRE_IDENTITY, BOBCAT_WIRE_REPETITION, BOBCAT_WIRE_SPC,
+    BOBCAT_WIRE_FWHT, BOBCAT_WIRE_ALGEBRAIC, BOBCAT_WIRE_TRELLIS, BOBCAT_WIRE_RATES, BOBCAT_WIRE_HIGH,
     BOBCAT_ABI_VERSION, BOBCAT_DEFAULT_VERIFY_CALLS, BOBCAT_DIAG_FLAG_BUDGET_HIT,
     BOBCAT_DIAG_FLAG_LOW_RAM_32K, BOBCAT_DIAG_FLAG_UNVERIFIED_BEST, BOBCAT_DIAG_FLAG_VERIFIED,
     BOBCAT_FLAG_ALLOW_UNVERIFIED, BOBCAT_FLAG_GREEDY_ONLY, BOBCAT_FLAG_LOW_RAM_32K, BOBCAT_MAX_N_BITS,
@@ -165,7 +168,7 @@ impl Isa {
     }
 }
 
-/// Returns the Bobcat library version string (`"1.0.0"`).
+/// Returns the Bobcat library version string (`"2.0.0"`).
 pub fn version_string() -> &'static str {
     sys::enforce_abi_link_guard();
     let ptr = unsafe { sys::bobcat_version_string() };
@@ -176,7 +179,7 @@ pub fn version_string() -> &'static str {
     }
 }
 
-/// Returns the compiled C99 ABI version (`BOBCAT_ABI_VERSION`, `0x0001_0000`).
+/// Returns the compiled C99 ABI version (`BOBCAT_ABI_VERSION`, `0x0002_0000`).
 pub fn abi_version() -> u32 {
     sys::enforce_abi_link_guard();
     unsafe { sys::bobcat_abi_version() }
@@ -187,7 +190,7 @@ pub fn workspace_alignment() -> usize {
     unsafe { sys::bobcat_workspace_alignment() }
 }
 
-/// Returns the highest compiled and host-supported `BOBCAT_1.0` ISA tier.
+/// Returns the highest compiled and host-supported `BOBCAT_2.0` ISA tier.
 pub fn detected_isa() -> Isa {
     Isa::from_raw(unsafe { sys::bobcat_detected_isa() }).unwrap_or(Isa::Scalar)
 }
@@ -288,7 +291,7 @@ impl Drop for AlignedBuf {
 }
 
 // ==========================================================================
-// Primary BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC & Layer-2 Safe API
+// Primary BOBCAT_2.0 Arbitrary-(n, k) Bit-FEC & Layer-2 Safe API
 // ==========================================================================
 
 /// Packed LSB-first byte length `ceil(bits / 8)` matching `bobcat_packed_bytes`.
@@ -303,7 +306,7 @@ pub fn params_valid(n_bits: u32, k_bits: u32) -> bool {
     unsafe { sys::bobcat_params_valid(n_bits, k_bits) }
 }
 
-/// Search effort tier for `BOBCAT_1.0` soft/hard decoding (`bobcat_effort_t`).
+/// Search effort tier for `BOBCAT_2.0` soft/hard decoding (`bobcat_effort_t`).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Effort {
@@ -341,7 +344,7 @@ pub fn scratch_bytes(n_bits: u32, k_bits: u32, effort: Effort, flags: u32) -> Re
     }
 }
 
-/// Reusable 64-byte-aligned scratch memory for zero-allocation `BOBCAT_1.0` decode calls.
+/// Reusable 64-byte-aligned scratch memory for zero-allocation `BOBCAT_2.0` decode calls.
 ///
 /// `FecScratch` is `Send`; concurrent worker threads each hold their own `FecScratch`.
 #[derive(Debug)]
@@ -421,7 +424,7 @@ impl FecScratch {
     }
 }
 
-/// Diagnostic summary returned by `BOBCAT_1.0` soft and hard decode calls (`bobcat_diag_t`).
+/// Diagnostic summary returned by `BOBCAT_2.0` soft and hard decode calls (`bobcat_diag_t`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FecDiag {
     raw: sys::bobcat_diag_t,
@@ -581,7 +584,7 @@ where
     }
 }
 
-/// Safe configuration builder for `BOBCAT_1.0` [`decode_soft`] and [`decode_hard`].
+/// Safe configuration builder for `BOBCAT_2.0` [`decode_soft`] and [`decode_hard`].
 #[derive(Clone, Copy, Debug)]
 pub struct DecodeOpts<'a> {
     pub effort: Effort,
@@ -740,6 +743,13 @@ impl FecPlan {
         Ok(Self { n, k, buf })
     }
 
+    /// Returns a snapshot of the wire, engine, and per-policy scratch sizes.
+    pub fn info(&self) -> Result<FecPlanInfo> {
+        let mut info = FecPlanInfo::default();
+        check(unsafe { sys::bobcat_plan_info(self.buf.ptr.as_ptr().cast(), &mut info) })?;
+        Ok(info)
+    }
+
     pub fn encode(&self, msg: &[u8], out: &mut [u8]) -> Result<()> {
         if msg.len() < packed_bytes(self.k) || out.len() < packed_bytes(self.n) {
             return Err(Error { code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL });
@@ -751,7 +761,31 @@ impl FecPlan {
 
     pub fn decode_soft(&self, llr: &[i8], opts: &DecodeOpts<'_>, scratch: &mut FecScratch,
                        out: &mut [u8]) -> Result<FecDiag> {
-        decode_impl(self.n, self.k, llr, opts, scratch, out, Some(self))
+        decode_impl(SoftCode::Planned(self), Samples::Q4(llr), opts, scratch, out, None)
+    }
+
+    /// Decode native signed Q8 samples with this immutable plan.
+    pub fn decode_soft_q8(&self, llr: &[i16], opts: &DecodeOpts<'_>, scratch: &mut FecScratch,
+                          out: &mut [u8]) -> Result<FecDiag> {
+        decode_impl(SoftCode::Planned(self), Samples::Q8(llr), opts, scratch, out, None)
+    }
+
+    /// Decode signed Q4 samples with a per-call verifier.
+    pub fn decode_soft_with<F>(&self, llr: &[i8], opts: &DecodeOpts<'_>, verify_fn: F,
+                                 scratch: &mut FecScratch, out: &mut [u8]) -> Result<FecDiag>
+    where
+        F: FnMut(&[u8], u32) -> bool,
+    {
+        decode_with(SoftCode::Planned(self), Samples::Q4(llr), opts, verify_fn, scratch, out)
+    }
+
+    /// Decode signed Q8 samples with a per-call verifier.
+    pub fn decode_soft_q8_with<F>(&self, llr: &[i16], opts: &DecodeOpts<'_>, verify_fn: F,
+                                 scratch: &mut FecScratch, out: &mut [u8]) -> Result<FecDiag>
+    where
+        F: FnMut(&[u8], u32) -> bool,
+    {
+        decode_with(SoftCode::Planned(self), Samples::Q8(llr), opts, verify_fn, scratch, out)
     }
 }
 
@@ -767,24 +801,55 @@ pub fn decode_soft(
     scratch: &mut FecScratch,
     msg_out: &mut [u8],
 ) -> Result<FecDiag> {
-    decode_impl(n_bits, k_bits, llr_q4, opts, scratch, msg_out, None)
+    decode_impl(SoftCode::Direct(n_bits, k_bits), Samples::Q4(llr_q4), opts, scratch, msg_out, None)
 }
 
-fn decode_impl(
+/// Decode signed Q8 samples. The scratch size is identical to Q4.
+pub fn decode_soft_q8(
     n_bits: u32,
     k_bits: u32,
-    llr_q4: &[i8],
+    llr_q8: &[i16],
     opts: &DecodeOpts<'_>,
     scratch: &mut FecScratch,
     msg_out: &mut [u8],
-    plan: Option<&FecPlan>,
 ) -> Result<FecDiag> {
+    decode_impl(SoftCode::Direct(n_bits, k_bits), Samples::Q8(llr_q8), opts, scratch, msg_out, None)
+}
+
+#[derive(Clone, Copy)]
+enum SoftCode<'a> {
+    Direct(u32, u32),
+    Planned(&'a FecPlan),
+}
+
+#[derive(Clone, Copy)]
+enum Samples<'a> {
+    Q4(&'a [i8]),
+    Q8(&'a [i16]),
+}
+
+fn decode_impl(
+    code: SoftCode<'_>,
+    samples: Samples<'_>,
+    opts: &DecodeOpts<'_>,
+    scratch: &mut FecScratch,
+    msg_out: &mut [u8],
+    verifier: Option<(sys::bobcat_verify_fn, *mut c_void)>,
+) -> Result<FecDiag> {
+    let (n_bits, k_bits) = match code {
+        SoftCode::Direct(n, k) => (n, k),
+        SoftCode::Planned(plan) => (plan.n, plan.k),
+    };
+    let count = match samples {
+        Samples::Q4(x) => x.len(),
+        Samples::Q8(x) => x.len(),
+    };
     if !params_valid(n_bits, k_bits) {
         return Err(Error {
             code: sys::BOBCAT_ERR_INVALID_ARG,
         });
     }
-    if llr_q4.len() < (n_bits as usize) || msg_out.len() < packed_bytes(k_bits) {
+    if count < (n_bits as usize) || msg_out.len() < packed_bytes(k_bits) {
         return Err(Error {
             code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL,
         });
@@ -797,7 +862,9 @@ fn decode_impl(
         whiten_key: core::ptr::null(),
     };
     let (verify_cb, verify_ctx): (sys::bobcat_verify_fn, *mut c_void) =
-        if let Some(sip) = opts.sip40 {
+        if let Some(cb) = verifier {
+            cb
+        } else if let Some(sip) = opts.sip40 {
             if sip.n_bits != n_bits {
                 return Err(Error {
                     code: sys::BOBCAT_ERR_INVALID_ARG,
@@ -826,13 +893,21 @@ fn decode_impl(
     };
     let mut diag = FecDiag::default();
     let st = unsafe {
-        match plan {
-            Some(p) => sys::bobcat_decode_soft_with_plan(
-                p.buf.ptr.as_ptr().cast(), llr_q4.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+        match (code, samples) {
+            (SoftCode::Planned(p), Samples::Q4(q)) => sys::bobcat_decode_soft_with_plan(
+                p.buf.ptr.as_ptr().cast(), q.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
                 scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
             ),
-            None => sys::bobcat_decode_soft(
-                n_bits, k_bits, llr_q4.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+            (SoftCode::Planned(p), Samples::Q8(q)) => sys::bobcat_decode_soft_q8_with_plan(
+                p.buf.ptr.as_ptr().cast(), q.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+                scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
+            ),
+            (SoftCode::Direct(n, k), Samples::Q4(q)) => sys::bobcat_decode_soft(
+                n, k, q.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
+                scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
+            ),
+            (SoftCode::Direct(n, k), Samples::Q8(q)) => sys::bobcat_decode_soft_q8(
+                n, k, q.as_ptr(), &raw_opts, scratch.as_mut_ptr(),
                 scratch.len(), msg_out.as_mut_ptr(), &mut diag.raw,
             ),
         }
@@ -850,6 +925,36 @@ pub fn decode_soft_with<F>(
     k_bits: u32,
     llr_q4: &[i8],
     opts: &DecodeOpts<'_>,
+    verify_fn: F,
+    scratch: &mut FecScratch,
+    msg_out: &mut [u8],
+) -> Result<FecDiag>
+where
+    F: FnMut(&[u8], u32) -> bool,
+{
+    decode_with(SoftCode::Direct(n_bits, k_bits), Samples::Q4(llr_q4), opts, verify_fn, scratch, msg_out)
+}
+
+/// Decode signed Q8 samples with a per-call verifier. Panics resume after the C call.
+pub fn decode_soft_q8_with<F>(
+    n_bits: u32,
+    k_bits: u32,
+    llr_q8: &[i16],
+    opts: &DecodeOpts<'_>,
+    verify_fn: F,
+    scratch: &mut FecScratch,
+    msg_out: &mut [u8],
+) -> Result<FecDiag>
+where
+    F: FnMut(&[u8], u32) -> bool,
+{
+    decode_with(SoftCode::Direct(n_bits, k_bits), Samples::Q8(llr_q8), opts, verify_fn, scratch, msg_out)
+}
+
+fn decode_with<F>(
+    code: SoftCode<'_>,
+    samples: Samples<'_>,
+    opts: &DecodeOpts<'_>,
     mut verify_fn: F,
     scratch: &mut FecScratch,
     msg_out: &mut [u8],
@@ -857,49 +962,24 @@ pub fn decode_soft_with<F>(
 where
     F: FnMut(&[u8], u32) -> bool,
 {
-    if !params_valid(n_bits, k_bits) || opts.sip40.is_some() {
-        return Err(Error {
-            code: sys::BOBCAT_ERR_INVALID_ARG,
-        });
+    if opts.sip40.is_some() {
+        return Err(Error { code: sys::BOBCAT_ERR_INVALID_ARG });
     }
-    if llr_q4.len() < (n_bits as usize) || msg_out.len() < packed_bytes(k_bits) {
-        return Err(Error {
-            code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL,
-        });
-    }
-    let (km_ptr, kb_ptr) = opts.validate_known_slices(k_bits)?;
     let mut cb_ctx = ClosureVerifyCtx {
         cb: &mut verify_fn,
         panic_payload: None,
     };
-    let raw_opts = sys::bobcat_decode_opts_t {
-        effort: opts.effort as sys::bobcat_effort_t,
-        flags: opts.flags,
-        max_verify_calls: opts.max_verify_calls,
-        isa: opts.isa as sys::bobcat_isa_t,
-        verify_cb: Some(closure_verify_trampoline::<F>),
-        verify_ctx: (&mut cb_ctx as *mut ClosureVerifyCtx<'_, F>).cast::<c_void>(),
-        known_mask: km_ptr,
-        known_bits: kb_ptr,
-    };
-    let mut diag = FecDiag::default();
-    let st = unsafe {
-        sys::bobcat_decode_soft(
-            n_bits,
-            k_bits,
-            llr_q4.as_ptr(),
-            &raw_opts,
-            scratch.as_mut_ptr(),
-            scratch.len(),
-            msg_out.as_mut_ptr(),
-            &mut diag.raw,
-        )
-    };
+    let result = decode_impl(
+        code, samples, opts, scratch, msg_out,
+        Some((
+            Some(closure_verify_trampoline::<F>),
+            (&mut cb_ctx as *mut ClosureVerifyCtx<'_, F>).cast::<c_void>(),
+        )),
+    );
     if let Some(payload) = cb_ctx.panic_payload {
         resume_unwind(payload);
     }
-    check(st)?;
-    Ok(diag)
+    result
 }
 
 /// Decodes `n_bits` LSB-first hard-decision codeword bits into `k_bits` message bits (`0` heap allocations).

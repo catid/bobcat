@@ -1136,14 +1136,15 @@ fn probe_prebuilt_abi_symbol(
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+struct bobcat_plan_info_t;
 #ifdef __cplusplus
 extern "C"
 #else
 extern
 #endif
-bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits);
+int bobcat_plan_info(const void *plan, struct bobcat_plan_info_t *info);
 int main(void) {
-    return bobcat_params_valid(64u, 32u) ? 0 : 1;
+    return bobcat_plan_info(NULL, NULL) == 0;
 }
 "#;
     fs::write(&probe_c, src).expect("write bobcat_abi_probe.c");
@@ -1180,7 +1181,7 @@ int main(void) {
     if neg_out.status.success() {
         panic!(
             "ABI link probe negative control unexpectedly succeeded WITHOUT Bobcat archive using `{cc}` \
-             (compiler/linker did not enforce unresolved-symbol rejection for `bobcat_params_valid`)"
+             (compiler/linker did not enforce unresolved-symbol rejection for `bobcat_plan_info`)"
         );
     }
 
@@ -1214,7 +1215,7 @@ int main(void) {
 
     let output = cmd.output().unwrap_or_else(|e| {
         panic!(
-            "failed to invoke C linker `{cc}` to probe {} for bobcat_params_valid: {e}",
+            "failed to invoke C linker `{cc}` to probe {} for bobcat_plan_info: {e}",
             artifact_path.display()
         )
     });
@@ -1226,7 +1227,7 @@ int main(void) {
         let stdout = String::from_utf8_lossy(&output.stdout);
         panic!(
             "prebuilt artifact {} (BOBCAT_LIB_DIR={lib_dir}) failed ABI link probe for \
-             required symbol `bobcat_params_valid` (incompatible library or mismatched \
+             required symbol `bobcat_plan_info` (incompatible library or mismatched \
              static/shared archive; produced={produced}):\nstdout: {stdout}\nstderr: {stderr}",
             artifact_path.display()
         );
@@ -1581,7 +1582,7 @@ fn main() {
     let fec_priv_inc = src_dir.join("fec");
     let sd_priv_inc = src_dir.join("soft_decision");
 
-    // 1. Primary BOBCAT_1.0 Arbitrary-(n, k) Bit-FEC (`src/fec`)
+    // 1. Primary BOBCAT_2.0 Arbitrary-(n, k) Bit-FEC (`src/fec`)
     let mut fec_core_sources: Vec<String> = Vec::new();
     let fec_sources_cmake = fec_priv_inc.join("sources.cmake");
     if fec_sources_cmake.is_file() {
@@ -1731,7 +1732,7 @@ fn main() {
         isa_cfg.common_flags.push("-mcpu=generic".to_string());
     }
 
-    let mut fec_dispatch_defs: Vec<String> = Vec::new();
+    let mut fec_dispatch_defs = vec!["BOBCAT_HAS_FEC_SCALAR=1".to_string()];
     let mut sd_dispatch_defs: Vec<String> = Vec::new();
     let mut jobs: Vec<CompileJob> = Vec::new();
     let mut objs: Vec<PathBuf> = Vec::new();
@@ -1776,6 +1777,17 @@ fn main() {
     // Keep the FEC assertion and vectorization contract aligned with CMake.
     // The jobs collected so far belong exclusively to the primary library.
     let release_build = env::var("PROFILE").as_deref() == Ok("release");
+    let gcc_release = release_build && !is_clang && matches!(target_arch.as_str(), "x86_64" | "aarch64");
+    let fallback_flags = |variable: &str| -> Vec<String> {
+        let text = fs::read_to_string(&fec_sources_cmake).expect("read FEC compiler flags");
+        for stmt in parse_cmake_statements(&text) {
+            let mut words = stmt.args.split_whitespace();
+            if stmt.cmd == "set" && words.next() == Some(variable) {
+                return words.map(str::to_string).collect();
+            }
+        }
+        panic!("missing {variable} in src/fec/sources.cmake");
+    };
     for (index, job) in jobs.iter_mut().enumerate() {
         job.flags.extend([
             "-UNDEBUG".to_string(),
@@ -1783,6 +1795,15 @@ fn main() {
             "-fno-tree-vectorize".to_string(),
             "-fno-tree-slp-vectorize".to_string(),
         ]);
+        if gcc_release {
+            match job.src.file_name().and_then(|name| name.to_str()) {
+                Some("bobcat_fec_scalar.cpp") => job.flags.extend(fallback_flags("BOBCAT_FEC_SCALAR_FLAGS")),
+                Some("bobcat_fec_avx2.cpp" | "bobcat_fec_ssse3.cpp") => {
+                    job.flags.extend(fallback_flags("BOBCAT_FEC_NARROW_FLAGS"));
+                }
+                _ => {}
+            }
+        }
         if index >= fec_simd_count || is_clang {
             continue;
         }

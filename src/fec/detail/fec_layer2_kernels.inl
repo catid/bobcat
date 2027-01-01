@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA Layer-2 Kernels (`fec_layer2_kernels.inl`):
+ * Bobcat (BOBCAT_2.0) — Per-ISA Layer-2 Kernels (`fec_layer2_kernels.inl`):
  *   1. `boxplus_q4_array_impl` (`FNV-1a = 0x836152349828b74b` exact integer Jacobian, six shuffle constants on V128)
  *   2. `combine_xor_q4_impl` (`C_P = C_A ^ C_B` soft LLR combining with `kCap = 60` peak normalization)
  *   3. `glare_filter_q4_impl` (`0`-float, `0`-div integer Huber/Tukey saturation attenuation,
@@ -270,20 +270,18 @@ void boxplus_q4_array_impl(
         const __mmask64 neg = _mm512_cmplt_epi8_mask(_mm512_xor_si512(va, vb), z0);
         _mm512_storeu_si512(out_q4 + i, _mm512_mask_sub_epi8(m, neg, z0, m));
     }
-#elif O14A_V128 && !(defined(BOBCAT_WASM_ONLY) && BOBCAT_MAX_BLOCK == 256 && \
-                      !BOBCAT_ENABLE_REGIME_SHORT && BOBCAT_ENABLE_REGIME_TBCC && !BOBCAT_ENABLE_REGIME_LDPC)
-    // The TBCC-only AirGap reactor uses the scalar tail to stay within 39,000 compressed bytes.
+#elif BOBCAT_FEC_TU_ISA != 0
     // Row r identifies the first x for which the scalar rule subtracts r+1.
     // In row zero d=0..7 share a threshold. All other rows vanish by d=13.
     struct Thresholds {
-        I8 row[6][16]{};
+        int8_t row[6][16]{};
         constexpr Thresholds() {
             for (int r = 0; r < 6; ++r) {
                 for (int j = 0; j < 16; ++j) {
                     const int d = j + (r == 0 ? 7 : 0);
                     int x = 1;
                     while (x <= 128 && exact_boxplus_reduction_q4(x, d) <= r) ++x;
-                    row[r][j] = I8(x - 2);
+                    row[r][j] = int8_t(x - 2);
                 }
             }
         }

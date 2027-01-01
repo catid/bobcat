@@ -1,4 +1,4 @@
-// Bobcat 1.0 freestanding memory primitives
+// Bobcat 2.0 freestanding memory primitives
 #include <stddef.h>
 #include <stdint.h>
 extern "C" {

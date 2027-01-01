@@ -447,16 +447,19 @@ static void test_glare_filter_quads224_and_vectorized_sat() {
     std::memset(arena, 0x11, sizeof(arena));
     auto *a_raw = reinterpret_cast<int16_t *>(arena + 256u);
     CHECK(bobcat_glare_filter_quads224_q4(a_raw, nullptr, 224u, reinterpret_cast<int8_t *>(arena + 256u)) ==
-          BOBCAT_ERR_INVALID_ARG);
+          BOBCAT_ERR_OVERLAP);
     CHECK(bobcat_glare_filter_quads224_q4(a_raw, nullptr, 224u, reinterpret_cast<int8_t *>(arena + 256u + 447u)) ==
-          BOBCAT_ERR_INVALID_ARG);
+          BOBCAT_ERR_OVERLAP);
     CHECK(bobcat_glare_filter_quads224_q4(a_raw, nullptr, 224u, reinterpret_cast<int8_t *>(arena + 256u - 223u)) ==
-          BOBCAT_ERR_INVALID_ARG);
+          BOBCAT_ERR_OVERLAP);
     auto *a_sat = arena + 768u;
     CHECK(bobcat_glare_filter_quads224_q4(a_raw, a_sat, 224u, reinterpret_cast<int8_t *>(a_sat)) ==
-          BOBCAT_ERR_INVALID_ARG);
+          BOBCAT_ERR_OVERLAP);
     CHECK(bobcat_glare_filter_quads224_q4(a_raw, a_sat, 224u, reinterpret_cast<int8_t *>(a_sat + 27u)) ==
-          BOBCAT_ERR_INVALID_ARG);
+          BOBCAT_ERR_OVERLAP);
+
+    for (auto byte : arena)
+        CHECK(byte == 0x11);
 
     // 2. Reference parity across partial & full tiles, clean AWGN, glare pedestal, steep slope, extreme clamps & sat_lsb
     static constexpr uint32_t kValidSizes[] = {4u, 8u, 16u, 64u, 112u, 128u, 144u, 192u, 220u, 224u};

@@ -815,7 +815,7 @@ struct Engine {
 
         const bool verified = gate.opts.verify_cb != nullptr;
         const int cap = verified ? (compact && !w.r ? 2 << mode : kLimits[mode]) : 1;
-        // Match Bobcat 1.0 seam_count scaling: v=10 -> 48..96, v=12 -> 24..60
+        // Before the memory cap, v10 ranks 48 to 96 seam states and v12 ranks 24 to 60.
         K = (w.v <= 10) ? smaller(256, smaller(s, (12 + 4 * mode) * (4096 / s)))
                         : smaller(256, 24 + 12 * mode);
         if (w.scale_repeats()) K = 64 + 32 * mode;

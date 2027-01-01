@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 namespace bobcat::fec_detail {
 namespace {
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
 #include "fec_ldpc_wire.hpp"
 #endif
 
@@ -23,7 +23,7 @@ struct PlanHeader {
 static_assert(sizeof(PlanHeader) <= header_size);
 
 // A plan is local to this version and profile. Only the public wire
-// fingerprint is portable. In particular never read a v1 cache as a v2 plan.
+// fingerprint is portable. The plan tag rejects incompatible storage.
 static constexpr uint64_t plan_tag(uint32_t n, uint32_t k, uint64_t id) {
     return 0x626f626361742102ULL ^ (uint64_t(n) << 32) ^ k ^ id ^
            (uint64_t(BOBCAT_MAX_BLOCK) << 16);
@@ -34,7 +34,7 @@ static size_t plan_size(uint32_t n, uint32_t k) {
     size_t extra = 0;
     if (v2::use_short(e, n))
         extra = v2short::cache_bytes(n, k);
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     else if (e == Engine::Rates)
         extra = ldpc::rates::cache_bytes;
 #endif
@@ -61,7 +61,7 @@ static void build_plan(int n, int k, uint8_t *p) {
     const Engine e = v2::classify(n, k);
     if (v2::use_short(e, n))
         v2short::cache(n, k, p);
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     else if (e == Engine::Rates)
         ldpc::rates::cache(ldpc::rates::select(n, k), p);
 #endif
@@ -86,7 +86,7 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
     add(unsigned(e));
     if (v2::use_short(e, n))
         v2short::fingerprint(n, k, add);
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     else if (e == Engine::High || e == Engine::Algebraic)
         ldpc::high::fingerprint(n, k, add);
     else if (e == Engine::Rates) {
@@ -111,7 +111,7 @@ static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw,
             cw[n / 8] &= (1 << (n % 8)) - 1;
     } else if (v2::use_short(e, n)) {
         v2short::encode(n, k, m, cw, cache);
-#if BOBCAT_ENABLE_REGIME_LDPC
+#if BOBCAT_MAX_BLOCK > 640
     } else if (e == Engine::Rates) {
         const auto match = ldpc::rates::select(n, k);
         if (!match.base)

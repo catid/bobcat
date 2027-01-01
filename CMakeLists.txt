@@ -143,6 +143,20 @@ set(BOBCAT_FEC_DISPATCH_DEFS "")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/fec/simd.cmake")
 
+# Share the GCC Release settings with the bundled Rust build. Keep the
+# public API, AVX-512 and NEON kernels at the default -O3 settings.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND (BOBCAT_IS_X86_64 OR BOBCAT_IS_ARM64))
+    foreach(_flag IN LISTS BOBCAT_FEC_SCALAR_FLAGS)
+        set_property(SOURCE src/fec/bobcat_fec_scalar.cpp APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:${_flag}>")
+    endforeach()
+    if(BOBCAT_IS_X86_64)
+        foreach(_flag IN LISTS BOBCAT_FEC_NARROW_FLAGS)
+            set_property(SOURCE src/fec/bobcat_fec_ssse3.cpp src/fec/bobcat_fec_avx2.cpp
+                APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:${_flag}>")
+        endforeach()
+    endif()
+endif()
+
 if(BOBCAT_FEC_DISPATCH_DEFS)
     target_compile_definitions(bobcat_fec_core_obj PRIVATE ${BOBCAT_FEC_DISPATCH_DEFS})
 endif()

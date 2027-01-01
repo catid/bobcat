@@ -252,6 +252,9 @@ BOBCAT_API bobcat_status_t bobcat_decode_hard(
 /* 20–26. Opt-in Layer-2 channel & framing helpers (zero Layer-1 wire coupling) */
 BOBCAT_API int8_t bobcat_boxplus_q4_i8(int8_t a_q4, int8_t b_q4);
 
+/* Boxplus and XOR may overwrite either Q4 input at the same address.
+ * Partial overlap with either input or any overlap with the packed
+ * partner returns BOBCAT_ERR_OVERLAP before output is written. */
 BOBCAT_API bobcat_status_t bobcat_boxplus_q4_array(
     const int8_t *a_q4,
     const int8_t *b_q4,
@@ -265,6 +268,8 @@ BOBCAT_API bobcat_status_t bobcat_combine_xor_q4(
     const uint8_t *partner_codeword_bytes,
     int8_t *out_llr_q4);
 
+/* Both glare filters require output disjoint from the raw samples
+ * and optional packed mask. Overlap returns BOBCAT_ERR_OVERLAP. */
 BOBCAT_API bobcat_status_t bobcat_glare_filter_q4(
     const int16_t *raw_samples_q3,
     const uint8_t *sat_mask_bytes,

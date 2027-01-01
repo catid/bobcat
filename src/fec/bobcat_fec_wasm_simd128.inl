@@ -6,8 +6,6 @@
  */
 
 #include "internal.hpp"
-#define BOBCAT_WIRE_TU_NS wire_wasm128
-#include "fec_short_wire.hpp"
 
 #if defined(__wasm_simd128__)
 #include <wasm_simd128.h>
