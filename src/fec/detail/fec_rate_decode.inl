@@ -38,7 +38,8 @@ struct Input {
     // Only complete transmission periods are accelerated. The five-sixths
     // profile has a shortened data column and a punctured parity sequence.
     bool accelerated() const {
-        return long_frames && !(m.base->K == 64 && m.base->P == 64 && n >= 32768) && n >= 4096 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
+        return long_frames && !(m.base->K == 64 && m.base->P == 64 && n >= 32768) &&
+               n >= 4096 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
                !(opts.flags & BOBCAT_FLAG_LOW_RAM_32K) && opts.effort == BOBCAT_EFFORT_DEEP &&
                (8 * k == n || 4 * k == n || 2 * k == n || 4 * k == 3 * n || k == (5 * n + 3) / 6 ||
                 8 * k == 7 * n);
@@ -1733,7 +1734,7 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             if (!b.E) {
                 Decoder<int16_t> word(input, mem + offset, a);
                 if (gate.opts.verify_cb) {
-                    Params t{3, 10, 40, 1, 6, 0, 0, 64, 0, 0, 0, 160};
+                    static constexpr Params t{3, 10, 40, 1, 6, 0, 0, 64, 0, 0, 0, 160};
                     word.reset(t.scale);
                     bool exact = word.advance(t, 10);
                     word.pack(mem);
@@ -1755,7 +1756,7 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             offsets(m, input.p, a);
         // All verified efforts share the same first two byte checkpoints.
         Decoder<Llr> bdec(input, mem + offset, a);
-        Params bt{0, 60, 11, 1, 7, 0, 0, 64, 0, 0, 0, 44};
+        static constexpr Params bt{0, 60, 11, 1, 7, 0, 0, 64, 0, 0, 0, 44};
         bdec.reset(bt.scale);
         bool b_closed = false;
         if (gate.opts.verify_cb) {
@@ -1793,7 +1794,7 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         gate.stage = BOBCAT_EFFORT_BALANCED;
         Decoder<int16_t> wdec(input, mem + offset, a);
         wdec.transfer_from_bytes(bdec.msg, byte_shortened);
-        Params wt{3, 80, 42, 1, 7, 0, 0, 64, 0, 0, 0, 152};
+        static constexpr Params wt{3, 80, 42, 1, 7, 0, 0, 64, 0, 0, 0, 152};
         bool w_closed = wdec.advance(wt, 80);
         wdec.pack(mem);
         if ((w_closed || gate.opts.verify_cb) && gate.offer(mem))
@@ -1984,13 +1985,19 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
     } else {
         y.pack(0, k, mem);
     }
-    if (greedy || !gate.opts.verify_cb || gate.cap == 1 || n <= 2048) {
+    if (greedy || !gate.opts.verify_cb || gate.cap == 1 || (n <= 2048 && m.base->K < m.base->P)) {
         if (input.consistent(mem, greedy) && gate.offer(mem))
             return true;
         if (greedy)
             return false;
-    } else if (gate.offer(mem))
-        return true;
+    } else {
+        if (gate.opts.known_mask)
+            for (int i = 0; i < k; ++i)
+                if (input.pinned(i) && get(mem, i) != get(gate.opts.known_bits, i))
+                    flip(mem, i);
+        if (gate.offer(mem))
+            return true;
+    }
 
     // A pin must dominate the entire incident check sum. The byte
     // kernel cannot represent that bias, so use one of the wider sums.
@@ -2013,6 +2020,40 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
 #endif
     }
 
-    return search(input, mem, gate, low, pins, wide_bytes, available, offset, cache);
+    if (search(input, mem, gate, low, pins, wide_bytes, available, offset, cache))
+        return true;
+    if (n > 2048 || !gate.opts.verify_cb || gate.opts.effort != BOBCAT_EFFORT_DEEP)
+        return false;
+    // Finish the short-frame list around the systematic slice. Enumerate
+    // the six weakest free signs in Gray order without any extra sweeps.
+    int pick[6], score[6], used = 0;
+    memset(mem, 0, bytes(k));
+    for (int i = 0; i < k; ++i) {
+        int v = input.raw_sum(i);
+        if (input.pinned(i) ? get(gate.opts.known_bits, i) : v < 0)
+            flip(mem, i);
+        if (input.pinned(i))
+            continue;
+        int j = used;
+        while (j && score[j - 1] > std::abs(v)) {
+            if (j < 6) {
+                score[j] = score[j - 1];
+                pick[j] = pick[j - 1];
+            }
+            --j;
+        }
+        if (j < 6) {
+            score[j] = std::abs(v);
+            pick[j] = i;
+            used = smaller(used + 1, 6);
+        }
+    }
+    for (int pattern = 0; pattern < (1 << used); ++pattern) {
+        if (pattern)
+            flip(mem, pick[__builtin_ctz(pattern)]);
+        if (gate.offer(mem))
+            return true;
+    }
+    return false;
 }
 } // namespace rates

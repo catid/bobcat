@@ -25,7 +25,9 @@ struct Match {
             return base->K == 107 ? 6 : 5;
         if (base->K == 40 || base->K == 48 || base->K == 60 || (base->K == 56 && base->P == 10))
             return 2;
-        if (base->K == 66 && base->P == 64) return 10;
+        // Keep the same shared columns on either side of half rate.
+        if ((base->K == 64 || base->K == 66) && base->P == 64)
+            return 10;
         if (base->K == 36 && base->P == 32) return 3;
         return 8;
     }
@@ -166,13 +168,11 @@ inline Match select(int n, int k) {
         if (2 * k <= n)
             return fit(half);
         auto h = fit(half_kplus2);
-        if (h.base && (2 * k <= n || k <= 66 * ((n + 8192) / 16384 * 128)))
+        if (h.base && k <= 66 * ((n + 8192) / 16384 * 128))
             return h;
-        if (2 * k > n) {
-            auto br = fit(bridge_9_17);
-            if (br.base)
-                return br;
-        }
+        auto br = fit(bridge_9_17);
+        if (br.base)
+            return br;
         if (h.base)
             return h;
     }
