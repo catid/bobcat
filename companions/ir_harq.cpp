@@ -94,7 +94,7 @@ struct bobcat_ir_plan {
 
 bobcat_status_t bobcat_ir_create(bobcat_ir_plan **out, unsigned n, unsigned k) try {
     if (!out || n < 648 || n > 21840 || k <= 256 || k >= n-1 ||
-        k+3*n > 65536 || n%8 || k%8) return BOBCAT_ERR_INVALID_ARG;
+        !bobcat_params_valid(k+3*n,k) || n%8 || k%8) return BOBCAT_ERR_INVALID_ARG;
     const unsigned full = k+3*n;
     Wire mother(full,k);
     auto p = std::make_unique<bobcat_ir_plan>(n,k);

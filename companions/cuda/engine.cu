@@ -656,7 +656,7 @@ struct bobcat_cuda_plan {
 };
 #define ON_ERROR catch(const std::exception &e) {std::fprintf(stderr,"bobcat_cuda: %s\n",e.what());return -2;}
 int bobcat_cuda_create(bobcat_cuda_plan **out,int n,int k,int capacity) try {
-    if(!out || n<97 || n>65536 || k<1 || k>n || capacity<1 || capacity>8192) return -1;
+    if(!out || n<97 || k<1 || !bobcat_params_valid(n,k) || capacity<1 || capacity>8192) return -1;
     *out=nullptr;
     auto h=std::make_unique<bobcat_cuda_plan>();
     h->init(n,k,capacity);

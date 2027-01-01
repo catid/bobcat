@@ -3,7 +3,7 @@
 
 bobcat_status_t bobcat_batch_create(bobcat_batch_plan **out, unsigned n,
                                    unsigned k, double db) try {
-    if (!out || n < 648 || n > 65536 || k <= 256 || k >= n-1 ||
+    if (!out || n < 648 || !bobcat_params_valid(n,k) || k <= 256 || k >= n-1 ||
         !(db >= -15 && db <= 15)) return BOBCAT_ERR_INVALID_ARG;
 #ifdef BOBCAT_BATCH_WIDE
     const auto isa = bobcat_detected_isa();
