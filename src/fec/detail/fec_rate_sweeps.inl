@@ -641,7 +641,20 @@
         memset(x + visible * pitch, 0, count - visible * pitch * sizeof(T));
         for (int c = 0; c < visible; ++c) {
             auto *dst = x + c * pitch;
-            auto *src = in.y.soft + c * z;
+            const Llr *src = in.y.soft;
+            if constexpr (small) {
+                if (!src) {
+                    // Before the first row the temporary strip is unused.
+                    // Narrow one complete column, keeping all edge storage.
+                    static_assert(work >= max_lift);
+                    in.y.copy(c * z, z, buf);
+                    src = buf;
+                } else {
+                    src += c * z;
+                }
+            } else {
+                src += c * z;
+            }
             if constexpr (small) {
                 int i = 0;
 #ifdef WIDE

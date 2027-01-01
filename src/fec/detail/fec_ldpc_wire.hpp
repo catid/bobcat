@@ -17,9 +17,6 @@ struct Params {
 struct Link {
     uint16_t src, dst;
 };
-// The smaller fallback graphs need enough independent checks. Use the
-// high-rate matrix for the narrow bridge just above the algebraic band.
-inline bool tight(int n, int k) { return n <= 2048 ? n - k < std::max(65, n / 8) : 16 * (n - k) <= n + 7; }
 #include "fec_high_rate_wire.hpp"
 static inline __attribute__((noinline)) void encode_high(int n, int k, const Byte *msg, Byte *word) {
     if (word != msg)

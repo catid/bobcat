@@ -360,7 +360,9 @@ template <class T, bool rotating = false> struct Decoder {
             else
                 gain *= 4;
         }
-        if ((small || gain == 16 || gain == 32) && !in.opts.known_mask && in.y.llr_frac_bits == 4 && in.y.soft && !in.y.repeat && z >= 64 && full())
+        const bool stream_half = small && long_frames && in.n >= 32768 && 2 * in.k == in.n && !in.y.hard;
+        if ((small || gain == 16 || gain == 32) && !in.opts.known_mask && in.y.llr_frac_bits == 4 &&
+            (in.y.soft || stream_half) && !in.y.repeat && z >= 64 && full())
             return contiguous(small ? scale : gain / 16);
 #ifdef WIDE
         if constexpr (!rotating) {
