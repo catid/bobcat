@@ -158,7 +158,7 @@ struct FoldedSearch : Folded {
     };
     struct Full : Lookup {
         Work w;
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
         int16_t samples[8 * (ticks + memory)], left[states], right[states];
         bool narrow_cost;
 #endif
@@ -171,7 +171,7 @@ struct FoldedSearch : Folded {
         int decision(int i, int s) const { return branch[index(i, s)] & 1; }
         int excess(int i, int s, int) const {
             int at = index(i, s);
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
             if (narrow_cost)
                 return branch[at] >> 1;
 #endif
@@ -179,7 +179,109 @@ struct FoldedSearch : Folded {
         }
     };
     static_assert(sizeof(Compact) <= 32768 && sizeof(Full) <= 524288);
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
+#if !defined(__AVX512BW__)
+    __attribute__((noinline)) void narrow_step(int i, const int16_t *q, int mag, const int16_t *prev,
+                                               int16_t *curr, Full &f) const {
+        // Each half-symbol selects a nonnegative cost. Split its
+        // 16 word entries by byte so a single byte shuffle can
+        // address all entries on each of the narrower targets.
+        using Bytes = uint8_t __attribute__((vector_size(16)));
+        using Half = uint16_t __attribute__((vector_size(16)));
+        struct Table {
+            Bytes lo, hi;
+        };
+        auto table = [](const int16_t *v) {
+            Half sum{};
+            for (int b = 0; b < 3; ++b) {
+                const Half bits = {0, 1, 2, 3, 4, 5, 6, 7};
+                const Half pos = Half{} + uint16_t(bounded_max(0, int(v[b])));
+                const Half neg = Half{} + uint16_t(bounded_max(0, -v[b]));
+                const uint16_t bit = uint16_t(1u << b);
+                sum += (bits & bit) != 0 ? pos : neg;
+            }
+            auto l = Bytes(sum + uint16_t(bounded_max(0, -v[3])));
+            auto h = Bytes(sum + uint16_t(bounded_max(0, int(v[3]))));
+            return Table{__builtin_shufflevector(l, h, 0, 2, 4, 6, 8, 10, 12, 14,
+                                                  16, 18, 20, 22, 24, 26, 28, 30),
+                         __builtin_shufflevector(l, h, 1, 3, 5, 7, 9, 11, 13, 15,
+                                                  17, 19, 21, 23, 25, 27, 29, 31)};
+        };
+        auto lookup = [](Bytes t, Bytes idx) {
+#if defined(__AVX2__)
+            return Bytes(_mm_shuffle_epi8((__m128i)t, (__m128i)idx));
+#elif defined(__ARM_NEON)
+            return vqtbl1q_u8(t, idx);
+#else
+            return Bytes(wasm_i8x16_swizzle((v128_t)t, (v128_t)idx));
+#endif
+        };
+        const Table low = table(q), high = table(q + 4);
+        for (int j = 0; j < states / 2; j += 16) {
+            Bytes idx;
+            memcpy(&idx, f.sym + j, sizeof idx);
+            const Bytes l = idx & 15, h = idx >> 4;
+            const Bytes ll = lookup(low.lo, l), lh = lookup(low.hi, l);
+            const Bytes hl = lookup(high.lo, h), hh = lookup(high.hi, h);
+#if defined(__AVX2__)
+            using V = uint16_t __attribute__((vector_size(32)));
+            auto join = [](Bytes a, Bytes b) {
+                return V(__builtin_shufflevector(a, b, 0, 16, 1, 17, 2, 18, 3, 19,
+                                                  4, 20, 5, 21, 6, 22, 7, 23,
+                                                  8, 24, 9, 25, 10, 26, 11, 27,
+                                                  12, 28, 13, 29, 14, 30, 15, 31));
+            };
+#else
+            using V = Half;
+#endif
+            auto step = [&](int s, V x) {
+                V a, b;
+                memcpy(&a, prev + 2 * s, sizeof a);
+                memcpy(&b, prev + 2 * s + sizeof a / 2, sizeof b);
+#if defined(__AVX2__)
+                const V p = __builtin_shufflevector(a, b, 0, 2, 4, 6, 8, 10, 12, 14,
+                                                    16, 18, 20, 22, 24, 26, 28, 30);
+                const V v = __builtin_shufflevector(a, b, 1, 3, 5, 7, 9, 11, 13, 15,
+                                                    17, 19, 21, 23, 25, 27, 29, 31);
+#else
+                const V p = __builtin_shufflevector(a, b, 0, 2, 4, 6, 8, 10, 12, 14);
+                const V v = __builtin_shufflevector(a, b, 1, 3, 5, 7, 9, 11, 13, 15);
+#endif
+                const V z = uint16_t(mag) - x;
+                auto write = [&](int at, V first, V second) {
+                    V best = first;
+                    if (i < k + checks) {
+                        // Both candidates fit signed words. Subtract the all-ones
+                        // mask to set the low bit only on a strict win.
+                        using Signed = int16_t __attribute__((vector_size(sizeof(V))));
+                        const auto win = Signed(second) < Signed(first);
+                        best = win ? second : first;
+                        const V gap = win ? first - second : second - first;
+                        const V data = (gap + gap) - V(win);
+                        memcpy(f.branch + Full::index(i, at), &data, sizeof data);
+                    }
+                    memcpy(curr + at, &best, sizeof best);
+                };
+                write(s, p + x, v + z);
+                write(s + states / 2, p + z, v + x);
+            };
+#if defined(__AVX2__)
+            step(j, join(ll, lh) + join(hl, hh));
+#else
+            auto lower = [](Bytes a, Bytes b) {
+                return V(__builtin_shufflevector(a, b, 0, 16, 1, 17, 2, 18, 3, 19,
+                                                  4, 20, 5, 21, 6, 22, 7, 23));
+            };
+            auto upper = [](Bytes a, Bytes b) {
+                return V(__builtin_shufflevector(a, b, 8, 24, 9, 25, 10, 26, 11, 27,
+                                                  12, 28, 13, 29, 14, 30, 15, 31));
+            };
+            step(j, lower(ll, lh) + lower(hl, hh));
+            step(j + 8, upper(ll, lh) + upper(hl, hh));
+#endif
+        }
+    }
+#endif
     // Any complete path pays at most the sum of the absolute folded
     // observations. On this path both the costs and their differences
     // fit signed words. Twice the gap plus the decision fits unsigned.
@@ -194,10 +296,12 @@ struct FoldedSearch : Folded {
         }
         auto *prev = f.left, *curr = f.right;
         memset(prev, 0, sizeof f.left);
+#if defined(__AVX512BW__)
         const auto even = _mm512_set_epi16(62, 60, 58, 56, 54, 52, 50, 48, 46, 44, 42, 40, 38, 36, 34, 32,
                                            30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0);
         const auto one = _mm512_set1_epi16(1);
         const auto odd = _mm512_add_epi16(even, one);
+#endif
         for (int i = length / 8 - 1; i >= 0; --i) {
             auto *q = f.samples + 8 * i;
             int mag = 0;
@@ -213,6 +317,7 @@ struct FoldedSearch : Folded {
                     f.branch[Full::index(i, j)] = 2 * std::abs(a - b) + (b < a);
                 }
             } else {
+#if defined(__AVX512BW__)
                 // Each nibble selects a signed sum. Duplicate both tables
                 // in the upper lanes so index bit four is immaterial.
                 auto table = [](const int16_t *v) {
@@ -254,6 +359,9 @@ struct FoldedSearch : Folded {
                     write(j, _mm512_add_epi16(p, x), _mm512_add_epi16(v, z));
                     write(j + states / 2, _mm512_add_epi16(p, z), _mm512_add_epi16(v, x));
                 }
+#else
+                narrow_step(i, q, mag, prev, curr, f);
+#endif
             }
             std::swap(prev, curr);
         }
@@ -272,7 +380,7 @@ struct FoldedSearch : Folded {
             store.sym[j] = Byte(symbol(2 * j));
         for (int j = 0; j < k; ++j)
             store.check[j] = Byte(column(j));
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
         if constexpr (!low) {
             store.narrow_cost = !gate.opts.known_mask && narrow(n, y, store);
             if (store.narrow_cost)
