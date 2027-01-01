@@ -37,14 +37,6 @@ struct Receiver {
             : source(y), soft(y.soft), repeat(y.repeat) {}
         int operator[](int i) const { return source[i]; }
 #endif
-        void pack(int start, int length, Byte *dst) const {
-            if (soft || source.hard)
-                return source.pack(start, length, dst);
-            memset(dst, 0, bytes(length));
-            for (int i = 0; i < length; ++i)
-                if ((*this)[start + i] < 0)
-                    flip(dst, i);
-        }
     } y;
     Gate &gate;
     bool single;
@@ -113,7 +105,9 @@ struct Receiver {
         return y[i];
     }
     void hard() const {
-        y.pack(0, n, word);
+        // Decide signs before Q4 conversion. A nonzero observation
+        // can carry a reliable sign even when its Q4 cost rounds to zero.
+        y.source.pack(0, n, word);
         if (gate.opts.known_mask)
             for (int i = 0; i < k; ++i)
                 if (pinned(i) && get(word, i) != get(gate.opts.known_bits, i))
@@ -377,7 +371,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
         if (weight)
             return false;
         for (int i = 0; i < f.n; ++i)
-            if (!f.y[i])
+            if (!f.y.source[i])
                 return false;
     }
     if (weight) {
@@ -5714,7 +5708,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     // A systematic payload can pass independently of parity errors.
     // Preserve the short clean path when verification can try again.
     if (!greedy && gate.opts.verify_cb && gate.cap > 1) {
-        Receiver::Samples(y).pack(0, k, data);
+        y.pack(0, k, data);
         if (gate.opts.known_mask)
             for (int i = 0; i < k; ++i)
                 if (get(gate.opts.known_mask, i) && get(gate.opts.known_bits, i) != get(data, i))
@@ -5747,7 +5741,7 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     }
     Arena compact_mem = mem;
     if (greedy)
-        f.y.pack(0, n, f.word);
+        y.pack(0, n, f.word);
     else {
         f.list = mem.take<Byte>(f.slots * bytes(k));
         assert(f.list);
