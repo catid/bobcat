@@ -529,9 +529,10 @@ struct alignas(64) EbchShortWorkspaceL1 {
                  + static_cast<int>(byte_cost[4][static_cast<uint8_t>(miss >> 32u)])
                  + static_cast<int>(byte_cost[5][static_cast<uint8_t>(miss >> 40u)]);
         }
-        if (nb_par == 2 || nb_par == 4) {
+        if (nb_par >= 2 && nb_par <= 4) {
             int cost = byte_cost[0][uint8_t(miss)] + byte_cost[1][uint8_t(miss >> 8)];
-            if (nb_par == 4) cost += byte_cost[2][uint8_t(miss >> 16)] + byte_cost[3][uint8_t(miss >> 24)];
+            if (nb_par >= 3) cost += byte_cost[2][uint8_t(miss >> 16)];
+            if (nb_par == 4) cost += byte_cost[3][uint8_t(miss >> 24)];
             return cost;
         }
         int s = 0;
@@ -1332,7 +1333,8 @@ struct alignas(64) EbchShortWorkspaceL1 {
         u_stage.bma_pool.link[z] = u_mem.head[bucket];
         u_mem.head[bucket] = static_cast<uint16_t>(z);
         const uint8_t pq = static_cast<uint8_t>((prune_tuple <= 0) ? 0 : ((prune_tuple >= 508) ? 254 : (prune_tuple >> 1)));
-        if (pq < u_stage.bma_pool.bkt_min_q[bucket]) u_stage.bma_pool.bkt_min_q[bucket] = pq;
+        auto &prior = u_stage.bma_pool.bkt_min_q[bucket];
+        prior = prior < pq ? prior : pq;
         if (prune_tuple < min_box_prune) min_box_prune = prune_tuple;
     }
 
@@ -1826,6 +1828,36 @@ struct alignas(64) EbchShortWorkspaceL1 {
                 }
                 if (max_right <= 1) continue;
 
+                if (max_right == 2 && min_right <= 2) {
+                    for (int j = i + 1; j < width; ++j) {
+                        const int limit = top.cut - r_prune;
+                        const int floor = allow_direct_pair ? 0 : min_box_prune;
+                        if (all_nonneg_prune && suf_min_prune[j] + floor >= limit)
+                            break;
+                        const int h1 = h ^ label[j];
+                        const int bmq = u_stage.bma_pool.bkt_min_q[h1];
+                        if (bmq == 255 && !(allow_direct_pair && !h1))
+                            continue;
+                        const int pj = prune_cost[j];
+                        const bool direct = allow_direct_pair && !h1 && (!all_nonneg_prune || pj < limit);
+                        // Determine the hit before a direct offer can lower the cutoff.
+                        const bool hit = bmq < 255 && (!all_nonneg_prune ||
+                            (pj + floor < limit && pj + 2 * bmq < limit));
+                        if (!direct && !hit)
+                            continue;
+                        const int cost = r_cost + delta_cost[j];
+                        for (int w = 0; w < pw; ++w)
+                            p_np[w] = xor_u64_scalar(r_np[w], item_np[j][w]);
+                        const int flips[2] = {index[i], index[j]};
+                        if (direct && cost < top.cut)
+                            offer_cand(cost + np_metric(p_np), p_np, flips, 2);
+                        if (hit) {
+                            box_hit<A>(p_np, cost, flips, 2, h1);
+                            if (remaining < 0) { save_stop(start_p, end_p, i); return; }
+                        }
+                    }
+                    continue;
+                }
                 for (int j = i + 1; j < width; ++j) {
                     if (all_nonneg_prune) {
                         const int min_j = r_prune + suf_min_prune[j];

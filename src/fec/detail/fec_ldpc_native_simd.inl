@@ -268,7 +268,7 @@ template <class T> struct Update : Lane<T> {
         V lim = val(byte ? 56 : 480);
         return {lo(lim, t0), lo(lim, t1), lo(lim, t2)};
     }
-    BC_INLINE V signed_rev(Three q, Three h, V sg, V v, V previous) {
+    template <int Lift = 0> BC_INLINE V signed_rev(Three q, Three h, V sg, V v, V previous) {
         V w = mag(v);
         V m = w == q.a ? h.b : (w == q.b ? h.c : h.a);
 #if BOBCAT_FEC_TU_ISA == 3
@@ -278,8 +278,14 @@ template <class T> struct Update : Lane<T> {
         const auto direction = (__m512i)(sg ^ v);
         const auto change = (__m512i)previous ^ direction;
         if constexpr (byte) {
-            const auto reversed =
-                _mm512_movepi8_mask(change) & _mm512_cmpneq_epi8_mask((__m512i)previous, zero);
+            __mmask64 reversed;
+            if constexpr (Lift == 512) {
+                // A zero previous delta must never trigger damping.
+                auto flip = _mm512_movm_epi8(_mm512_movepi8_mask(direction));
+                reversed = _mm512_cmplt_epi8_mask((__m512i)previous ^ flip, flip);
+            } else {
+                reversed = _mm512_movepi8_mask(change) & _mm512_cmpneq_epi8_mask((__m512i)previous, zero);
+            }
             const auto damped = _mm512_mask_avg_epu8((__m512i)m, reversed, (__m512i)m, zero);
             return (V)_mm512_mask_sub_epi8(damped, _mm512_movepi8_mask(direction), zero, damped);
         } else {
@@ -463,6 +469,10 @@ template <class T> struct Update : Lane<T> {
                     off = base + ((rel + i) & 511u);
                 } else
                     off += i;
+#if BOBCAT_FEC_TU_ISA == 3
+                if constexpr (byte && Lift == 512)
+                    return hi(val(-127), (V)_mm512_subs_epi8((__m512i)load(x + off), (__m512i)previous));
+#endif
                 return add(load(x + off), -previous);
             };
             V in_0 = read(0, a0), in_1 = read(1, a1), in_2 = read(2, a2), in_3 = read(3, a3),
@@ -493,12 +503,12 @@ template <class T> struct Update : Lane<T> {
                 m5 = write(5, in_5, signed_bp(r4, in_4, sg, in_5, a5, damp));
             } else {
                 auto q = min3(in_0, in_1, in_2, in_3, in_4, in_5), h = corrections(q);
-                m0 = write(0, in_0, signed_rev(q, h, sg, in_0, a0));
-                m1 = write(1, in_1, signed_rev(q, h, sg, in_1, a1));
-                m2 = write(2, in_2, signed_rev(q, h, sg, in_2, a2));
-                m3 = write(3, in_3, signed_rev(q, h, sg, in_3, a3));
-                m4 = write(4, in_4, signed_rev(q, h, sg, in_4, a4));
-                m5 = write(5, in_5, signed_rev(q, h, sg, in_5, a5));
+                m0 = write(0, in_0, signed_rev<Lift>(q, h, sg, in_0, a0));
+                m1 = write(1, in_1, signed_rev<Lift>(q, h, sg, in_1, a1));
+                m2 = write(2, in_2, signed_rev<Lift>(q, h, sg, in_2, a2));
+                m3 = write(3, in_3, signed_rev<Lift>(q, h, sg, in_3, a3));
+                m4 = write(4, in_4, signed_rev<Lift>(q, h, sg, in_4, a4));
+                m5 = write(5, in_5, signed_rev<Lift>(q, h, sg, in_5, a5));
             }
             if constexpr (Pack) {
                 Triple10::pack(msg + i, z, m0, m1, m2);

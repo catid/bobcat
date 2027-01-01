@@ -108,6 +108,14 @@ __attribute__((noinline)) inline void encode(const Graph &g, int n, int k, const
             return a;
         return Ring{(a.a >> s) | (a.b << (64 - s)), (a.b >> s) | (a.a << (64 - s))};
     };
+#if defined(__AVX512BW__) && BOBCAT_FEC_TU_ISA == 3
+    // With all information columns present, pos(i, k) is the identity.
+    // Each packed 128-bit column is already one little-endian ring.
+    static_assert(sizeof(Ring) == 16);
+    if (z == 128 && k == g.K * z)
+        memcpy(x, m, bytes(k));
+    else
+#endif
     if (&g == &half_z64_graph) {
         for (int i = 0; i < 16; ++i)
             memcpy(&x[i].a, m + i * 8, 8);

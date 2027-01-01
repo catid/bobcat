@@ -41,8 +41,8 @@ struct Receiver {
         Bits syndrome;
         Id index[capacity];
         int count, saturated, weak;
-        void add(int i, Bits h, int mag) {
-            if (mag == 127 && saturated++ >= window)
+        void add(int i, Bits h, int mag, int keep) {
+            if (mag == 127 && saturated++ >= keep)
                 return;
             if (count < capacity) {
                 index[count] = Id(i);
@@ -100,7 +100,21 @@ struct Receiver {
     // Exclude that constant from both the metrics and work estimates.
     int measure(int *peak = nullptr) const {
         int value = 0, largest = 0;
-        for (int i = 0; i < n; ++i) {
+        int i = 0;
+#ifdef WIDE
+        if (!peak && !y.repeat && y.soft && !gate.opts.known_mask) {
+            auto sum = _mm512_setzero_si512();
+            for (; i + 64 <= n; i += 64) {
+                Word hard;
+                memcpy(&hard, word + i / 8, sizeof(hard));
+                auto q = _mm512_max_epi8(_mm512_loadu_si512(y.soft + i), _mm512_set1_epi8(-127));
+                auto v = _mm512_maskz_abs_epi8(hard ^ _mm512_movepi8_mask(q), q);
+                sum = _mm512_add_epi64(sum, _mm512_sad_epu8(v, _mm512_setzero_si512()));
+            }
+            value = int(_mm512_reduce_add_epi64(sum));
+        }
+#endif
+        for (; i < n; ++i) {
             int q = y[i];
             if (get(word, i) != (q < 0) && !pinned(i)) {
                 value += std::abs(q);
@@ -193,14 +207,30 @@ struct Receiver {
     }
 };
 
+inline void parity_syndrome(const Matrix &g, const Byte *word, Word *s) {
+    int a = 0;
+    for (int t = 0; t < g.p; ++t) {
+        int r = g.index(t), b = get(word, g.k + r);
+        if (g.lag && t >= 7)
+            a ^= get(word, g.k + g.index(t - 7));
+        if (a != b)
+            s[r / 64] ^= bit(r);
+        a = b;
+    }
+}
+
 inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
+#ifdef WIDE
+    if (g.z >= 4 && g.z <= 31) {
+#else
     if (g.z >= 8 && g.z <= 31 && g.k >= 12000) {
+#endif
         // Accumulate rotations before folding the wrap. Read each data
         // block once, including the shortened last block.
         Word row[16]{};
         for (int c = 0; c < g.blocks; ++c) {
             int i = c * g.z, len = std::min(g.z, g.k - i);
-            // The full hard word includes at least 128 parity bits,
+            // The full hard word includes at least 64 parity bits,
             // so even the final load is within the buffer.
             Word raw;
             memcpy(&raw, word + i / 8, sizeof(raw));
@@ -217,15 +247,7 @@ inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
         }
     } else
         g.reduce(word, s);
-    int a = 0;
-    for (int t = 0; t < g.p; ++t) {
-        int r = g.index(t), b = get(word, g.k + r);
-        if (g.lag && t >= 7)
-            a ^= get(word, g.k + g.index(t - 7));
-        if (a != b)
-            s[r / 64] ^= bit(r);
-        a = b;
-    }
+    parity_syndrome(g, word, s);
 }
 
 // For p=2,3,4 the register repeats every 3,7,15 columns. Fold in
@@ -284,7 +306,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
     if (algebraic(f.n, f.k)) {
         BCH code(f.n, f.k);
         Bits b = f.all ? collect(f, code)
-                 : f.p <= 4 && f.k >= 12000 ? short_parity(code, f.k, f.word)
+                 : f.p <= 4 && (f.p == 2 || f.k >= 2048) ? short_parity(code, f.k, f.word)
                                             : code.parity(f.k, f.word);
         for (int i = 0; i < f.p; ++i)
             if (get(f.word, f.k + i))
@@ -308,17 +330,22 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
     if (weight) {
         if (!algebraic(f.n, f.k) && weight != 1 && weight != 2 && weight != 3 && weight != 4 && weight != 13)
             return false;
-        int a = 256, b = 256;
-        for (int i = 0; i < f.n; ++i) {
-            int q = std::abs(f.input(i));
-            if (q < b) {
-                b = std::max(a, q);
-                a = std::min(a, q);
-                if (b == 0)
-                    break;
+        auto minimum_pair = [&]() {
+            int a = 256, b = 256;
+            for (int i = 0; i < f.n; ++i) {
+                int q = std::abs(f.input(i));
+                if (q < b) {
+                    b = std::max(a, q);
+                    a = std::min(a, q);
+                    if (b == 0)
+                        break;
+                }
             }
-        }
-        int match = -1, cost = algebraic(f.n, f.k) ? 127 : a + b;
+            return a + b;
+        };
+        // A graph syndrome names at most one column. Defer the two
+        // minima until there is a possible correction to compare.
+        int match = -1, cost = 127;
         auto test = [&](int i) {
             int c = std::abs(f.input(i));
             if (c <= cost && !f.pinned(i)) {
@@ -336,13 +363,16 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             auto &c = *f.columns;
             c.syndrome = {s[0], f.p > 64 ? s[1] : 0};
             c.count = c.saturated = c.weak = 0;
+            // Beyond 16384 there is no broad trial. The only unjittered
+            // prefix has at most 112 information columns and p pivots.
+            int keep = f.n > 16384 ? 112 + f.p : Receiver::Columns::window;
             bch_columns(BCH(f.n, f.k), f.k, [&](int i, Bits h) {
-                c.add(i, h, std::abs(f.y[i]));
+                c.add(i, h, std::abs(f.y[i]), keep);
                 if (h.lo == s[0] && (f.p <= 64 || h.hi == s[1]))
                     test(i);
             });
             for (int r = 0; r < f.p; ++r)
-                c.add(f.k + r, Bits::unit(r), std::abs(f.y[f.k + r]));
+                c.add(f.k + r, Bits::unit(r), std::abs(f.y[f.k + r]), keep);
             if (weight == 1 && f.single)
                 test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
         } else if (algebraic(f.n, f.k)) {
@@ -361,11 +391,14 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
         }
         if (match < 0)
             return false;
+        int pair = minimum_pair();
+        if (!algebraic(f.n, f.k) && cost > pair)
+            return false;
         flip(f.word, match);
         // The syndrome can locate a saturated error outside every
         // reliability window. Retain the complete word and compare it
         // with the re-encoded choices before spending a lone call.
-        if (cost > a + b) {
+        if (cost > pair) {
             f.save(cost);
             return false;
         }
@@ -398,6 +431,28 @@ struct Beliefs {
     Arc *arc;
     Soft *x, *sum, *sign;
     Llr *msg;
+#ifdef WIDE
+    // A block occurs once per layer. Cache the extrinsic values
+    // contiguously to avoid a masked scatter followed by wider loads.
+    Soft *row = nullptr;
+    int cached = 0;
+    void cache_row(Arena mem) {
+        if (g.width(0) > 16)
+            return;
+        int count = 0;
+        for (int r = 0; r < 16; ++r)
+            count = std::max(count, first[r + 1] - first[r]);
+        // This buffer expires before the next search. It cannot
+        // affect the choice of a basis or the number of trials.
+        int w = g.width(0) <= 8 ? 8 : 16;
+        cached = std::min(count, std::max(0, (mem.left / 2 - 32) / w));
+        row = mem.take<Soft>(w * cached + 32);
+        if (!row)
+            cached = 0;
+        else
+            row += ((64 - (uintptr_t(row) & 63)) & 63) / 2;
+    }
+#endif
     // When full messages fit, keep the posterior at the far end for
     // re-encoding. The schedule names only data arcs in each layer.
     // One byte encodes the number of absent columns and the rotation.
@@ -500,7 +555,16 @@ struct Beliefs {
         return g.width(r) - arc[e].turn;
     }
     void reset(const Receiver &f) const {
-        for (int i = 0; i < f.n; ++i)
+        int i = 0;
+#ifdef WIDE
+        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+            for (; i + 32 <= f.n; i += 32) {
+                auto q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(f.y.soft + i));
+                _mm512_storeu_si512(x + i, _mm512_cvtepi8_epi16(_mm256_max_epi8(q, _mm256_set1_epi8(-127))));
+            }
+        }
+#endif
+        for (; i < f.n; ++i)
             x[i] = Soft(f.input(i));
         memset(msg, 0, g.edges());
     }
@@ -531,6 +595,11 @@ struct Beliefs {
         i = _mm512_min_epi16(i, _mm512_add_epi16(_mm512_srli_epi16(t, 7), _mm512_set1_epi16(48)));
         auto h = _mm512_permutex2var_epi16(_mm512_loadu_si512(inv), i, _mm512_loadu_si512(inv + 32));
         h = _mm512_mask_sub_epi16(h, _mm512_movepi16_mask(signs), _mm512_setzero_si512(), h);
+        if (damp == 1 || damp == 2) {
+            auto d = _mm512_sub_epi16(m0, h);
+            d = _mm512_add_epi16(d, _mm512_srli_epi16(_mm512_srai_epi16(d, 15), damp == 2 ? 13 : 12));
+            return _mm512_add_epi16(h, _mm512_srai_epi16(d, damp == 2 ? 3 : 4));
+        }
         auto d = _mm512_mullo_epi16(_mm512_sub_epi16(m0, h), _mm512_set1_epi16(damp));
         // Signed division by 16 truncates towards zero.
         d = _mm512_add_epi16(d, _mm512_srli_epi16(_mm512_srai_epi16(d, 15), 12));
@@ -1169,6 +1238,8 @@ struct Beliefs {
             compact = _mm512_mask_add_epi16(compact, mask, compact, _mm512_set1_epi16(W - b.g.z));
         }
         auto m = b.msg;
+        auto *const post = b.x;
+        const auto *const arcs = b.arc;
         for (int r = 0; r < 16; ++r) {
             if constexpr (narrow)
                 b.layer<W>(r);
@@ -1190,8 +1261,9 @@ struct Beliefs {
             auto select = [&](const Arc *a, bool write) {
                 if constexpr (!partial)
                     return write ? rotation<width, true>(a, seq) : rotation<width, false>(a, seq);
-                auto arcs = _mm_maskz_loadu_epi32((1 << (32 / width)) - 1, a);
-                auto shift = _mm512_permutexvar_epi16(idx, _mm512_castsi128_si512(arcs));
+                auto links = width == 16 ? _mm_loadl_epi64(reinterpret_cast<const __m128i *>(a))
+                                         : _mm_loadu_si128(reinterpret_cast<const __m128i *>(a));
+                auto shift = _mm512_permutexvar_epi16(idx, _mm512_castsi128_si512(links));
                 if (!write)
                     shift = _mm512_sub_epi16(mod, shift);
                 auto v = _mm512_add_epi16(slot, shift);
@@ -1199,15 +1271,15 @@ struct Beliefs {
             };
             auto store = [&](const Arc *a, __m512i v) {
                 if constexpr (!partial)
-                    scatter<width>(b.x, a, v);
+                    scatter<width>(post, a, v);
                 else if constexpr (width == 8) {
-                    _mm_mask_storeu_epi16(b.x + a[0].base, used, _mm512_castsi512_si128(v));
-                    _mm_mask_storeu_epi16(b.x + a[1].base, used, _mm512_extracti32x4_epi32(v, 1));
-                    _mm_mask_storeu_epi16(b.x + a[2].base, used, _mm512_extracti32x4_epi32(v, 2));
-                    _mm_mask_storeu_epi16(b.x + a[3].base, used, _mm512_extracti32x4_epi32(v, 3));
+                    _mm_mask_storeu_epi16(post + a[0].base, used, _mm512_castsi512_si128(v));
+                    _mm_mask_storeu_epi16(post + a[1].base, used, _mm512_extracti32x4_epi32(v, 1));
+                    _mm_mask_storeu_epi16(post + a[2].base, used, _mm512_extracti32x4_epi32(v, 2));
+                    _mm_mask_storeu_epi16(post + a[3].base, used, _mm512_extracti32x4_epi32(v, 3));
                 } else {
-                    _mm256_mask_storeu_epi16(b.x + a[0].base, used, _mm512_castsi512_si256(v));
-                    _mm256_mask_storeu_epi16(b.x + a[1].base, used, _mm512_extracti64x4_epi64(v, 1));
+                    _mm256_mask_storeu_epi16(post + a[0].base, used, _mm512_castsi512_si256(v));
+                    _mm256_mask_storeu_epi16(post + a[1].base, used, _mm512_extracti64x4_epi64(v, 1));
                 }
             };
             if constexpr (W) {
@@ -1216,19 +1288,23 @@ struct Beliefs {
                 constexpr int group = 32 / W;
                 int end = b.first[r + 1] - 3 - int(b.g.lag);
                 for (; start + group <= end; start += group, u += stride) {
-                    const auto *a = b.arc + start;
-                    auto q = _mm512_sub_epi16(gather<W>(b.x, a), expand(u));
-                    store(a, q);
+                    const auto *a = arcs + start;
+                    auto q = _mm512_sub_epi16(gather<W>(post, a), expand(u));
+                    if (!narrow && start - b.first[r] + group <= b.cached)
+                        _mm512_store_si512(b.row + W * (start - b.first[r]), q);
+                    else
+                        store(a, q);
                     auto sel = select(a, false);
-                    auto value = lookup32(q);
-                    if constexpr (partial) {
-                        q = _mm512_maskz_mov_epi16(used, q);
-                        value = _mm512_maskz_mov_epi16(used, value);
-                    }
-                    signs = _mm512_xor_si512(signs, _mm512_permutexvar_epi16(sel, q));
-                    auto t = _mm512_add_epi16(total, _mm512_permutexvar_epi16(sel, value));
-                    total = _mm512_min_epi16(t, _mm512_set1_epi16(8192));
+                    // Positive 63 contributes neither sign nor phi. Rotate
+                    // once for both reductions, even in a wider layer.
+                    if constexpr (partial)
+                        q = _mm512_mask_mov_epi16(_mm512_set1_epi16(63), used, q);
+                    auto v = _mm512_permutexvar_epi16(sel, q);
+                    signs = _mm512_xor_si512(signs, v);
+                    total = _mm512_adds_epi16(total, lookup32(v));
                 }
+                // All summands are nonnegative. Clip once before folding.
+                total = _mm512_min_epi16(total, _mm512_set1_epi16(8192));
                 signs = _mm512_xor_si512(signs, _mm512_shuffle_i32x4(signs, signs, 0x4e));
                 total = _mm512_add_epi16(total, _mm512_shuffle_i32x4(total, total, 0x4e));
                 total = _mm512_min_epi16(total, _mm512_set1_epi16(8192));
@@ -1241,12 +1317,12 @@ struct Beliefs {
             for (int e = start; e < b.first[r + 1]; ++e) {
                 int len = b.length(e, r);
                 __mmask32 active = 0xffffffffu >> (32 - len);
-                auto v = b.x + b.arc[e].base;
+                auto v = post + arcs[e].base;
                 auto q = _mm512_sub_epi16(_mm512_maskz_loadu_epi16(active, v),
                                           _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(active, u)));
                 _mm512_mask_storeu_epi16(v, active, q);
                 auto p = _mm512_maskz_mov_epi16(active, lookup32(q));
-                auto index = turn(w - b.arc[e].turn);
+                auto index = turn(w - arcs[e].turn);
                 signs = _mm512_xor_si512(signs, _mm512_permutexvar_epi16(index, q));
                 auto t = _mm512_add_epi16(total, _mm512_permutexvar_epi16(index, p));
                 total = _mm512_min_epi16(t, _mm512_set1_epi16(8192));
@@ -1257,14 +1333,33 @@ struct Beliefs {
                 auto repeat = _mm512_and_si512(seq, _mm512_set1_epi16(W - 1));
                 total = _mm512_permutexvar_epi16(repeat, total);
                 signs = _mm512_permutexvar_epi16(repeat, signs);
+                // phi[61..63] is zero. When all active inputs are in
+                // this range the inverse sum is shared by every arc.
+                auto common = update32(total, signs, _mm512_setzero_si512(), 0);
                 for (int i = b.first[r]; i < start; i += 32 / W, m += stride) {
-                    const auto *a = b.arc + i;
+                    const auto *a = arcs + i;
                     auto m0 = expand(m);
-                    auto q = gather<W>(b.x, a);
+                    auto q = !narrow && i - b.first[r] + 32 / W <= b.cached ?
+                        _mm512_load_si512(b.row + W * (i - b.first[r])) : gather<W>(post, a);
                     auto sel = select(a, true);
-                    auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(sel, signs), q);
-                    auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(sel, total), lookup32(q));
-                    auto h = update32(t, s, m0, damp);
+                    __m512i h;
+                    if constexpr (partial && W == 16 && (damp == 1 || damp == 2)) {
+                        if (!_mm512_mask_cmplt_epi16_mask(used, _mm512_abs_epi16(q), _mm512_set1_epi16(61))) {
+                            h = _mm512_permutexvar_epi16(sel, common);
+                            h = _mm512_mask_sub_epi16(h, _mm512_movepi16_mask(q), _mm512_setzero_si512(), h);
+                            auto d = _mm512_sub_epi16(m0, h);
+                            d = _mm512_add_epi16(d, _mm512_srli_epi16(_mm512_srai_epi16(d, 15), damp == 2 ? 13 : 12));
+                            h = _mm512_add_epi16(h, _mm512_srai_epi16(d, damp == 2 ? 3 : 4));
+                        } else {
+                            auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(sel, signs), q);
+                            auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(sel, total), lookup32(q));
+                            h = update32(t, s, m0, damp);
+                        }
+                    } else {
+                        auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(sel, signs), q);
+                        auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(sel, total), lookup32(q));
+                        h = update32(t, s, m0, damp);
+                    }
                     store(a, _mm512_add_epi16(q, h));
                     if constexpr (partial)
                         h = _mm512_permutexvar_epi16(compact, h);
@@ -1274,10 +1369,10 @@ struct Beliefs {
             for (int e = start; e < b.first[r + 1]; ++e) {
                 int len = b.length(e, r);
                 __mmask32 active = 0xffffffffu >> (32 - len);
-                auto v = b.x + b.arc[e].base;
+                auto v = post + arcs[e].base;
                 auto q = _mm512_maskz_loadu_epi16(active, v);
                 auto m0 = _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(active, m));
-                auto index = turn(b.arc[e].turn);
+                auto index = turn(arcs[e].turn);
                 auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(index, signs), q);
                 auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(index, total), lookup32(q));
                 auto h = update32(t, s, m0, damp);
@@ -1704,6 +1799,52 @@ template <int D> struct Reencode {
         return s;
     }
 
+#ifdef WIDE
+    // The first two long-graph trials use respectively 32 accumulated
+    // sweeps and a blend of six sweeps with the raw channel. A
+    // terminal posterior is unscaled and needs no blending.
+    __attribute__((noinline)) void rank_long(const int *sum, const Soft *post, int trial, Id *bucket) {
+        auto seq = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        auto penalty = _mm512_setzero_si512();
+        for (int i = 0; i < f.n; i += 16) {
+            __mmask16 mask = 65535u >> (16 - std::min(16, f.n - i));
+            auto a = post ? _mm512_cvtepi16_epi32(_mm256_maskz_loadu_epi16(mask, post + i)) :
+                            _mm512_maskz_loadu_epi32(mask, sum + i);
+            auto q = _mm512_cvtepi8_epi32(_mm_maskz_loadu_epi8(mask, f.y.soft + i));
+            q = _mm512_max_epi32(q, _mm512_set1_epi32(-127));
+            auto key = post ? _mm512_slli_epi32(_mm512_abs_epi32(a), 2) :
+                              _mm512_srli_epi32(_mm512_abs_epi32(a), 3);
+            if (trial) {
+                auto raw = _mm512_mullo_epi32(q, _mm512_set1_epi32(6));
+                auto outlier = _mm512_cmpgt_epi32_mask(_mm512_abs_epi32(a), _mm512_set1_epi32(1200));
+                a = _mm512_add_epi32(a, raw);
+                a = _mm512_srai_epi32(_mm512_add_epi32(a, _mm512_srli_epi32(a, 31)), 1);
+                a = _mm512_mask_mov_epi32(a, outlier, raw);
+                // |a| <= 981. Multiply by 2/3 with exact truncation.
+                key = _mm512_srli_epi32(_mm512_mullo_epi32(_mm512_abs_epi32(a), _mm512_set1_epi32(43691)), 16);
+                auto h = _mm512_xor_si512(seq, _mm512_set1_epi32(int(0x9e3779b9u)));
+                seq = _mm512_add_epi32(seq, _mm512_set1_epi32(16));
+                h = _mm512_mullo_epi32(_mm512_xor_si512(h, _mm512_srli_epi32(h, 16)), _mm512_set1_epi32(0x7feb352d));
+                h = _mm512_mullo_epi32(_mm512_xor_si512(h, _mm512_srli_epi32(h, 15)), _mm512_set1_epi32(0x846ca68b));
+                h = _mm512_xor_si512(h, _mm512_srli_epi32(h, 16));
+                auto mul = _mm512_set1_epi32(0x38e38e39);
+                auto even = _mm512_srli_epi64(_mm512_mul_epu32(h, mul), 34);
+                auto odd = _mm512_srli_epi64(_mm512_mul_epu32(_mm512_srli_epi64(h, 32), mul), 34);
+                auto div = _mm512_or_si512(even, _mm512_slli_epi64(odd, 32));
+                key = _mm512_add_epi32(key, _mm512_sub_epi32(h, _mm512_mullo_epi32(div, _mm512_set1_epi32(18))));
+            }
+            Id signs = Id(_mm512_cmplt_epi32_mask(a, _mm512_setzero_si512()));
+            f.word[i / 8] = Byte(signs);
+            if (i + 8 < f.n)
+                f.word[i / 8 + 1] = Byte(signs >> 8);
+            auto diff = _mm512_cmplt_epi32_mask(_mm512_xor_si512(a, q), _mm512_setzero_si512());
+            penalty = _mm512_mask_add_epi32(penalty, diff, penalty, _mm512_abs_epi32(q));
+            key = _mm512_min_epi32(key, _mm512_set1_epi32(511));
+            _mm256_mask_storeu_epi16(bucket + i, mask, _mm512_cvtepi32_epi16(key));
+        }
+        base = _mm512_reduce_add_epi32(penalty);
+    }
+#endif
     bool basis(Arena &mem, const Matrix *g, Estimate soft, int scale, int trial, int window) {
         int p = f.p, extent = p + window;
         // A short posterior can occupy the far end of the arena. Keep
@@ -1726,7 +1867,7 @@ template <int D> struct Reencode {
         inverse = transient.take<Vec>(p);
         if (!soft.last)
             sorted = transient.take<Id>(extent + (previous != nullptr));
-        auto bucket = g && !soft.last ? transient.take<Id>(f.n) : nullptr;
+        auto bucket = g && (!soft.last || f.n > 16384) ? transient.take<Id>(f.n) : nullptr;
         auto dense = g || f.all ? nullptr : transient.take<Bits>(extent);
         if (!pivot || !order || !info || !keys || !inverse || !col || !change || !delta || !sorted ||
             (!g && !f.all && !dense))
@@ -1764,6 +1905,29 @@ template <int D> struct Reencode {
             // The temporary keys expire before inverse construction.
             auto rank_key = transient.take<Id>(f.n);
             assert(rank_key);
+#ifdef WIDE
+            // Exclude magnitudes above 96 only if enough cheaper
+            // columns remain even after the largest tie perturbation.
+            if (!trial && f.samples && !f.unsaturated) {
+                for (int i = 0; i < f.n; i += 64) {
+                    auto q = _mm512_maskz_loadu_epi8(~Word(0) >> (64 - std::min(64, f.n - i)), f.y.soft + i);
+                    Word mask = _mm512_cmple_epu8_mask(_mm512_abs_epi8(q), _mm512_set1_epi8(96));
+                    mask &= ~Word(0) >> (64 - std::min(64, f.n - i));
+                    if (f.unsaturated > 4096 - 64) {
+                        f.samples = nullptr;
+                        break;
+                    }
+                    while (mask) {
+                        int j = i + first_set64(mask), mag = std::abs(int(f.y.soft[j]));
+                        f.samples[f.unsaturated++] = uint32_t((mag << 16) | j);
+                        f.weak += mag <= 82;
+                        mask &= mask - 1;
+                    }
+                }
+            }
+            bool subset = f.samples && (trial ? f.weak : f.unsaturated) >= extent;
+            int size = subset ? f.unsaturated : f.n;
+#else
             // A key from |q| <= 112 is at most 4*112+58, strictly
             // below every saturated key. Preserve input order for ties.
             if (!trial && f.samples && !f.unsaturated) {
@@ -1777,6 +1941,7 @@ template <int D> struct Reencode {
             }
             bool subset = f.samples && (trial ? f.weak : f.unsaturated) >= extent;
             int size = subset ? f.unsaturated : f.n;
+#endif
             for (int j = 0; j < size; ++j) {
                 int i = subset ? Id(f.samples[j]) : j;
                 int q = subset ? int(f.samples[j] >> 16) : std::max(-127, int(f.y.soft[i]));
@@ -1819,6 +1984,16 @@ template <int D> struct Reencode {
                 }
             }
         } else {
+#ifdef WIDE
+            if (g && f.n >= 12000 && bucket && !cache && !previous && !compact && f.y.soft &&
+                !f.y.repeat && !f.gate.opts.known_mask &&
+                ((soft.last && !trial && scale == 1) ||
+                 (soft.sum && ((!trial && scale == 32) || (trial == 1 && scale == 6))))) {
+                rank_long(soft.sum, soft.last, trial, bucket);
+                for (int i = 0; i < f.n; ++i)
+                    ++count[bucket[i]];
+            } else
+#endif
             if (previous && bucket) {
                 syndrome_bits = rank_block(*g, soft.sum, trial, bucket);
                 for (int i = 0; i < f.n; ++i)
@@ -1977,11 +2152,41 @@ template <int D> struct Reencode {
         residual = transform(syndrome_bits);
         col[0] = {};
         delta[0] = keys[0] = 0;
-        for (int i = 1; i <= width; ++i) {
-            if (previous && previous->rows && info[i] < f.k)
-                col[i] = previous->transform(*g, inverse, info[i]);
-            else
-                col[i] = transform(col[i]);
+#ifdef WIDE
+        bool expanded = false;
+        // Expand four inverse columns at a time for a broad dense basis.
+        if constexpr (D == 2) {
+            if (f.all && width >= 1024) {
+                auto tab = transient;
+                if (Vec *t = tab.take<Vec>(16 * ((p + 3) / 4))) {
+                    for (int r = 0; r < p; r += 4) {
+                        Vec *u = t + 4 * r;
+                        u[0] = {};
+                        for (int j = 0; j < 4 && r + j < p; ++j)
+                            for (int a = 0; a < (1 << j); ++a) {
+                                u[(1 << j) + a] = u[a];
+                                u[(1 << j) + a] ^= inverse[r + j];
+                            }
+                    }
+                    for (int j = 1; j <= width; ++j) {
+                        Vec v{};
+                        for (int r = 0; r < p; r += 4)
+                            v ^= t[4 * r + ((col[j].w[r / 64] >> (r % 64)) & 15)];
+                        col[j] = v;
+                    }
+                    expanded = true;
+                }
+            }
+        }
+        if (!expanded)
+#endif
+        {
+            for (int i = 1; i <= width; ++i) {
+                if (previous && previous->rows && info[i] < f.k)
+                    col[i] = previous->transform(*g, inverse, info[i]);
+                else
+                    col[i] = transform(col[i]);
+            }
         }
         // The transformed columns now own everything needed for scoring.
         // Reuse the inverse and the sort area for byte sums and matches.
@@ -2199,8 +2404,13 @@ template <int D> struct Reencode {
         const Soft *delta = nullptr;
         int bound = 0;
         __attribute__((noinline)) bool setup(const Reencode &m, Arena mem) {
+#ifdef WIDE
+            if (m.f.p < groups * 32 && !(m.f.all && m.f.p >= 32))
+                return false;
+#else
             if (m.f.p < groups * 32)
                 return false;
+#endif
             delta = m.delta;
             for (auto &b : bits)
                 if (!(b = mem.take<uint32_t>(m.width + 1)))
@@ -2225,6 +2435,11 @@ template <int D> struct Reencode {
             auto head = _mm512_xor_si512(_mm512_maskz_loadu_epi16(mask, m.residual.w),
                                          _mm512_maskz_loadu_epi16(mask, m.opposite.w));
             for (int h = 0; h < groups; ++h) {
+                if (32 * (h + 1) > m.f.p) {
+                    weights[h] = 0;
+                    bits[h] = bits[0];
+                    continue;
+                }
                 auto r = _mm512_loadu_si512(ids + 32 * h);
                 auto index = _mm512_srli_epi16(r, 4);
                 auto shift = _mm512_andnot_si512(r, _mm512_set1_epi16(15));
@@ -2425,10 +2640,14 @@ template <int D> struct Reencode {
     }
     // Select independent, well populated control rows from the reliable
     // end of the pivot order. Match partial re-encodings on those rows.
+#ifdef WIDE
+    Vec selected_rows{};
+#endif
     int project(int bits) {
         Word span[64]{};
         int key = 0, used = 0;
 #ifdef WIDE
+        selected_rows = {};
         Byte selected[16]{};
         assert(bits <= 16);
 #else
@@ -2451,6 +2670,7 @@ template <int D> struct Reencode {
                         span[a] = u;
 #ifdef WIDE
                         selected[used] = Byte(r);
+                        selected_rows.toggle(r);
 #endif
                         int v = 1 << used++;
                         key |= residual.test(r) * v;
@@ -2497,10 +2717,189 @@ template <int D> struct Reencode {
     }
 #endif
 
+#ifdef WIDE
+    struct Bins {
+        static constexpr int slots = 4;
+        uint32_t *slot[slots], *head, *projection;
+        int weight, longest = 0;
+
+        __attribute__((noinline)) bool init(Reencode &m, Arena &mem, int bits) {
+            int n = 1 << bits;
+            head = mem.take<uint32_t>(n);
+            projection = mem.take<uint32_t>(m.width + 1);
+            for (auto &s : slot)
+                s = mem.take<uint32_t>(n);
+            if (!head || !projection || !slot[slots - 1])
+                return false;
+            memset(head, 0, 4 * n);
+            for (auto s : slot)
+                memset(s, 255, 4 * n);
+            // Select the 24 costliest rows outside the match key.
+            // A group of eight contributes at least its population
+            // times its smallest magnitude. Each cell packs the three
+            // groups below a rounded-down half cost (at most 190).
+            auto rows = mem.take<Id>(32);
+            if (!rows)
+                return false;
+            memset(rows, 0, 32 * sizeof(Id));
+            Id cnt[128]{};
+            for (int i = 0; i < m.f.p; ++i)
+                if (!m.selected_rows.test(i))
+                    ++cnt[int(m.change[i])];
+            int used = 0;
+            for (int i = 127; i >= 0; --i) {
+                int p = cnt[i];
+                cnt[i] = Id(used);
+                used += p;
+            }
+            for (int i = 0; i < m.f.p; ++i)
+                if (!m.selected_rows.test(i)) {
+                    int j = cnt[int(m.change[i])]++;
+                    if (j < 24)
+                        rows[j] = Id(i);
+                }
+            weight = m.change[rows[7]] + 256 * m.change[rows[15]] + 65536 * m.change[rows[23]];
+            auto r = _mm512_loadu_si512(rows);
+            auto index = _mm512_srli_epi16(r, 4);
+            auto shift = _mm512_andnot_si512(r, _mm512_set1_epi16(15));
+            for (int i = 0; i <= m.width; ++i) {
+                auto col = _mm512_maskz_loadu_epi16(255, i ? m.col[i].w : m.residual.w);
+                auto q = _mm512_sllv_epi16(_mm512_permutexvar_epi16(index, col), shift);
+                projection[i] = _mm512_movepi16_mask(q) & 0xffffff;
+            }
+            return true;
+        }
+
+        Id add(int key, int index, uint32_t v, int cost) {
+            uint32_t old = head[key];
+            int n = old >> 16;
+            if (n < slots) {
+                slot[n][key] = v | (uint32_t(cost / 2) << 24);
+                longest = std::max(longest, n + 1);
+            }
+            head[key] = ((n + 1) << 16) | index;
+            return Id(old);
+        }
+
+        // Each lane corresponds to one right pair. Charge even the
+        // discarded collisions. Replay every overflow chain in full.
+        __attribute__((noinline)) int scan(const Reencode &m, int key, int i, int end, Id *flags) const {
+            auto lut = _mm512_broadcast_i32x4(_mm_setr_epi32(0x02010100, 0x03020201, 0x03020201, 0x04030302));
+            auto nibble = _mm512_set1_epi8(15);
+            auto sum = _mm512_setzero_si512();
+            auto x = _mm512_set1_epi32(int(projection[0] ^ projection[i]));
+            auto base = _mm512_set1_epi32(m.base + m.delta[i]);
+            for (int j = i + 1; j <= end; j += 16) {
+                __mmask16 valid = 65535u >> (16 - std::min(16, end - j + 1));
+                auto y = _mm512_xor_si512(x, _mm512_maskz_loadu_epi32(valid, projection + j));
+                auto d = _mm512_cvtepi16_epi32(_mm256_maskz_loadu_epi16(valid, m.delta + j));
+                auto b = _mm512_add_epi32(base, d);
+                auto labels = _mm256_maskz_loadu_epi16(valid, m.keys + j);
+                auto addr = _mm512_cvtepu16_epi32(_mm256_xor_si256(labels, _mm256_set1_epi16(Soft(key))));
+                auto count = _mm512_srli_epi32(_mm512_i32gather_epi32(addr, head, 4), 16);
+                sum = _mm512_mask_add_epi32(sum, valid, sum, count);
+                auto admit = _mm512_cmpgt_epi32_mask(count, _mm512_set1_epi32(slots));
+                for (int l = 0; l < longest; ++l) {
+                    auto active = _mm512_cmpgt_epi32_mask(count, _mm512_set1_epi32(l));
+                    // Test in a GPR to keep KORTESTW out of the AVX-512 dispatch tier.
+                    unsigned occupied = active;
+                    __asm__("" : "+r"(occupied));
+                    if (!occupied)
+                        break;
+                    auto row = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, addr, slot[l], 4);
+                    auto v = _mm512_xor_si512(y, row);
+                    auto lo = _mm512_shuffle_epi8(lut, _mm512_and_si512(v, nibble));
+                    auto hi = _mm512_shuffle_epi8(lut, _mm512_and_si512(_mm512_srli_epi16(v, 4), nibble));
+                    auto w = _mm512_maddubs_epi16(_mm512_add_epi8(lo, hi), _mm512_set1_epi32(weight));
+                    auto q = _mm512_madd_epi16(w, _mm512_set1_epi16(1));
+                    auto cost = _mm512_add_epi32(b, _mm512_slli_epi32(_mm512_srli_epi32(row, 24), 1));
+                    auto lower = _mm512_add_epi32(q, cost);
+                    admit |= _mm512_mask_cmplt_epi32_mask(active, lower, _mm512_set1_epi32(m.f.bound));
+                }
+                *flags++ = Id(admit & valid);
+            }
+            return _mm512_reduce_add_epi32(sum);
+        }
+    };
+
+    // Only the dense hard basis has nonnegative information deltas and
+    // zero rebate. A loose list bound rarely rejects a whole chain, so
+    // keep the direct walk in that case. Neither path drops a collision.
+    __attribute__((noinline)) bool screen_join(Arena mem, int bits, int span, int left, int limit, int count) {
+        if (width > 1024 || f.bound > 410)
+            return false;
+        struct Link {
+            Id next;
+            Byte u, v, w;
+        };
+        int n = std::min(width, left);
+        int size = count == 1 ? n : n * (n - 1) / 2;
+        if (count == 3)
+            size = size * (n - 2) / 3;
+        assert(size < 65536 && left < 256);
+        auto links = mem.take<Link>(size + 1);
+        if (!links)
+            return false;
+        int target = project(bits), used = 0;
+        Bins bins;
+        if (!bins.init(*this, mem, bits))
+            return false;
+        for (int i = count == 1 ? 2 : 3; i <= width && 2 * i < span; ++i) {
+            int u = i - 1;
+            if (u <= n) {
+                for (int v = count > 1; v < (count == 1 ? 1 : u); ++v) {
+                    auto a = bins.projection[u] ^ (v ? bins.projection[v] : 0);
+                    for (int w = count == 3; w < (count == 3 ? v : 1); ++w) {
+                        int key = keys[u] ^ keys[v] ^ keys[w];
+                        auto x = a ^ (w ? bins.projection[w] : 0);
+                        int q = delta[u] + delta[v] + delta[w];
+                        auto next = bins.add(key, ++used, x, q);
+                        links[used] = {next, Byte(u), Byte(v), Byte(w)};
+                    }
+                }
+            }
+            int end = std::min(width, span - i), key = target ^ keys[i];
+            Id flags[64];
+            int hits = bins.scan(*this, key, i, end, flags);
+            // Only the last row may stop in the middle of a chain.
+            // Walk that row in full to stop at the identical hit.
+            bool last = hits >= limit;
+            if (!last)
+                limit -= hits;
+            for (int g = i + 1; g <= end; g += 16) {
+                unsigned mask = last ? 65535u >> (16 - std::min(16, end - g + 1)) : flags[(g - i - 1) / 16];
+                for (; mask; mask &= mask - 1) {
+                    int j = g + first_set32(mask);
+                    for (int k = Id(bins.head[key ^ keys[j]]); k; k = links[k].next) {
+                        auto &s = links[k];
+                        int v = base + delta[i] + delta[j] + delta[s.u] + delta[s.v] + delta[s.w];
+                        if (v < f.bound) {
+                            Vec c = residual;
+                            c ^= col[i];
+                            c ^= col[j];
+                            c ^= col[s.u];
+                            c ^= col[s.v];
+                            c ^= col[s.w];
+                            consider(c, v, i, j, s.u, s.v, s.w);
+                        }
+                        if (last && !--limit)
+                            return true;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+#endif
     // Match a single left change against two ordered right changes.
     // The linked lists retain collisions on a shorter projection. Both
     // the outer triangle and the number of full scores are bounded.
     void triples(Arena mem, int bits, int span, int prefix, int limit) {
+#ifdef WIDE
+        if constexpr (D == 2)
+            if (f.all && screen_join(mem, bits, span, prefix, limit, 1))
+                return;
+#endif
         auto head = mem.take<Id>(1 << bits);
         auto next = mem.take<Id>(width + 1);
         if (!head || !next)
@@ -2564,7 +2963,9 @@ template <int D> struct Reencode {
             auto data = _mm512_i32gather_epi32(addr, head, 2);
             auto mask = _mm512_test_epi32_mask(data, low);
             auto hit = _mm512_or_si512(_mm512_and_si512(data, low), index);
-            _mm512_mask_compressstoreu_epi32(hits + count, mask, hit);
+            // A full store fits: count never exceeds the number of
+            // preceding labels. The next group overwrites the padding.
+            _mm512_storeu_si512(hits + count, _mm512_maskz_compress_epi32(mask, hit));
             // Count the low 16 bits without a call across live vectors.
             unsigned k = mask;
             k -= (k >> 1) & 0x5555u;
@@ -2775,6 +3176,11 @@ template <int D> struct Reencode {
         if (five)
             size = size * (n - 2) / 3;
         assert(size < 65536 && left < 256);
+#ifdef WIDE
+        if constexpr (D == 2)
+            if (m.f.all && m.screen_join(mem, bits, span, left, limit, five ? 3 : 2))
+                return;
+#endif
         auto hits = mem.take<uint32_t>(m.width);
         auto head = mem.take<Id>((1 << bits) + 2);
         auto links = mem.take<Link>(size + 1);
@@ -3047,6 +3453,9 @@ static __attribute__((noinline)) void refine(Receiver &f, Arena mem, Beliefs &b,
     } else
         saved = nullptr;
     int shown = INT_MAX;
+#ifdef WIDE
+    b.cache_row(mem);
+#endif
     for (int t = 0; t < budget; ++t) {
         uint32_t id = 0;
         int depth = 0;
@@ -3215,13 +3624,42 @@ static __attribute__((noinline)) void trio(Receiver &f, const Matrix &g, int t, 
     }
 }
 
+// Reuse the full layered schedule while it is live. Each data arc
+// contributes one shifted block. At least 64 parity bits follow the
+// data, so even the final unaligned word load stays in the frame.
+static __attribute__((noinline)) void scheduled(const Beliefs &b, const Byte *word, Word *s) {
+    const Matrix &g = b.g;
+    assert(g.p >= 64 && g.p <= 512);
+    memset(s, 0, words(g.p) * sizeof(Word));
+    for (int r = 0; r < 16; ++r) {
+        Word row = 0;
+        int end = b.first[r + 1] - 2 - int(g.lag);
+        for (int e = b.first[r]; e < end; ++e) {
+            int i = b.arc[e].base;
+            Word v;
+            memcpy(&v, word + i / 8, sizeof v);
+            v = (v >> (i & 7)) & (bit(std::min(g.z, g.k - i)) - 1);
+            row ^= v << b.arc[e].turn;
+        }
+        int w = g.width(r), i = g.start(r), shift = i & 63;
+        Word v = (row ^ (row >> w)) & (bit(w) - 1);
+        s[i / 64] |= v << shift;
+        if (shift + w > 64)
+            s[i / 64 + 1] |= v >> (64 - shift);
+    }
+}
+
 // A data error can cancel all but one of its checks against a parity
 // error. Rank adjacent data columns by residual weight, promoting exact
 // matches and matches leaving a single parity column. Score each trial
 // against the original posterior, including every induced parity flip.
-static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g) {
+static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g, const Beliefs *b = nullptr) {
     Word s[64];
-    syndrome(g, f.word, s);
+    if (b && g.p >= 64 && g.p <= 512) {
+        scheduled(*b, f.word, s);
+        parity_syndrome(g, f.word, s);
+    } else
+        syndrome(g, f.word, s);
     int weight = 0;
     for (int j = 0; j < words(g.p); ++j)
         weight += __builtin_popcountll(s[j]);
@@ -3366,8 +3804,8 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g)
     return result;
 }
 
-inline bool alternative(Receiver &f, const Matrix &g) {
-    auto trial = repair(f, g);
+inline bool alternative(Receiver &f, const Matrix &g, const Beliefs *b = nullptr) {
+    auto trial = repair(f, g, b);
     if (trial.first < 0)
         return false;
     trial.apply(f.word);
@@ -3377,10 +3815,24 @@ inline bool alternative(Receiver &f, const Matrix &g) {
 }
 
 // Complete an estimate by systematic re-encoding before comparing costs.
-inline void complete(Receiver &f) {
+inline void complete(Receiver &f, const Beliefs *b = nullptr) {
     f.trim();
     memset(f.word + bytes(f.k), 0, bytes(f.n) - bytes(f.k));
-    encode(f.n, f.k, f.word, f.word);
+    if (b && f.p >= 64 && f.p <= 512) {
+        const Matrix &g = b->g;
+        Word s[8];
+        scheduled(*b, f.word, s);
+        int a = 0;
+        for (int t = 0; t < g.p; ++t) {
+            int r = g.index(t);
+            a ^= int((s[r / 64] >> (r % 64)) & 1);
+            if (g.lag && t >= 7)
+                a ^= get(f.word, g.k + g.index(t - 7));
+            if (a)
+                flip(f.word, g.k + r);
+        }
+    } else
+        encode(f.n, f.k, f.word, f.word);
     f.save(f.measure());
 }
 
@@ -3468,6 +3920,9 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
     auto *acc = mem.take<int>(f.n);
     if (acc)
         memset(acc, 0, f.n * sizeof(int));
+#ifdef WIDE
+    b.cache_row(mem);
+#endif
     b.reset(f);
     constexpr int steps[] = {6, 14, 24, 32};
     int done = 0;
@@ -3486,9 +3941,9 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
         }
         if (!f.single || stage == int(f.gate.opts.effort)) {
             b.pack(f);
-            if (stage == 3 && alternative(f, b.g))
+            if (stage == 3 && alternative(f, b.g, &b))
                 return;
-            complete(f);
+            complete(f, &b);
             if (!f.single && f.emit(1))
                 return;
         }
@@ -3497,6 +3952,27 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
         refine(f, mem, b, acc, done);
     if (!f.gate.accepted)
         f.emit(64);
+    // Long graphs have only one list slot while BP is live. After
+    // every original proposal failed, recycle its workspace for one
+    // posterior basis and a short list. Keep the gate history intact.
+    if (f.n > 16384 && f.p >= 128 && f.p <= 256 && !f.single && !f.gate.accepted &&
+        f.gate.opts.effort == BOBCAT_EFFORT_DEEP && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask &&
+        f.gate.diag.verify_calls < std::min(f.gate.cap, f.gate.ceiling) && free.left > 350000) {
+        f.slots = 8;
+        f.used = f.worst = 0;
+        f.sent = 0;
+        f.best = f.bound = INT_MAX;
+        f.list = free.take<Byte>(f.slots * bytes(f.k));
+        assert(f.list);
+
+        // The list reservation writes no bytes. Move x to the far end
+        // before the first list insertion or basis allocation.
+        auto posterior = reinterpret_cast<Soft *>(free.data + free.left) - f.n;
+        memmove(posterior, b.x, sizeof(Soft) * f.n);
+        free.left -= sizeof(Soft) * f.n;
+        Reencode<4>::run(f, free, &b.g, {nullptr, posterior}, 1, 0, 360, 154, 4000, 435);
+        f.emit(64);
+    }
 }
 
 // Flooding offset min-sum for frames too large for the layered state.
@@ -4661,13 +5137,18 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     // Even the broad 4096-column elimination and the full match
     // buckets fit independently in the remaining 172 KiB.
     int hi_bytes = n - k > 64 ? int(Receiver::Columns::capacity * sizeof(Word)) : 0;
-    if (!low && !greedy && n >= 12288 && n <= 16384 && f.p > 64 && algebraic(n, k) &&
+    if (!low && !greedy && n >= 6144 && n <= 16384 && f.p >= 49 && algebraic(n, k) &&
         y.soft && !gate.opts.known_mask &&
         mem.left - f.slots * bytes(k) >= n * (f.p > 96 ? 16 : 12) + 176160) {
         f.all = mem.take<Word>(n);
         f.upper = mem.take<uint32_t>(f.p > 96 ? 2 * n : n);
+#ifdef WIDE
+        if (mem.left - f.slots * bytes(k) >= 4096 * 4 + 176160)
+            f.samples = mem.take<uint32_t>(4096);
+#else
         if (mem.left - f.slots * bytes(k) >= n * 4 + 176160)
             f.samples = mem.take<uint32_t>(n);
+#endif
     } else if (!low && !greedy && algebraic(n, k) && n >= 1536 && y.soft && !gate.opts.known_mask &&
         mem.left - f.slots * bytes(k) >= int(sizeof(Receiver::Columns)) + hi_bytes + 176128) {
         f.columns = mem.take<Receiver::Columns>(1);

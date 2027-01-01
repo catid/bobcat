@@ -152,8 +152,15 @@ struct Row {
             Vec l, r;
             if constexpr (reverse) {
                 Vec x = load(a + 2 * j), y = load(a + 2 * j + width);
+#ifdef __AVX512BW__
+                Z even, odd;
+                tbcc::unzip((Z)x, (Z)y, even, odd);
+                l = (Vec)even;
+                r = (Vec)odd;
+#else
                 l = unzip<0>(x, y, Lanes{});
                 r = unzip<1>(x, y, Lanes{});
+#endif
             } else {
                 l = load(a + j);
                 r = load(a + h + j);
@@ -168,16 +175,28 @@ struct Row {
                 put(z + j, u);
                 put(z + h + j, v);
             } else {
+#ifdef __AVX512BW__
+                tbcc::zip(z + 2 * j, (Z)u, (Z)v);
+#else
                 put(z + 2 * j, zip<0>(u, v, Lanes{}));
                 put(z + 2 * j + width, zip<1>(u, v, Lanes{}));
+#endif
             }
             if constexpr (emit) {
                 auto store = [&](int k, Vec p0, Vec q0, Vec least) {
+#ifdef __AVX512BW__
+                    u64 mask = _mm512_cmplt_epu8_mask((Z)q0, (Z)p0);
+#else
                     u64 mask = mask_of((Vec)(q0 < p0));
+#endif
                     copy(plane + k / 8, &mask, width / 8);
                     if constexpr (reverse) {
                         put(alt + k, p0 > q0 ? p0 : q0);
+#ifdef __AVX512BW__
+                        u64 pass = _mm512_cmple_epu8_mask((Z)sum(load(prefix + k), least), (Z)splat(limit));
+#else
                         u64 pass = mask_of((Vec)(sum(load(prefix + k), least) <= splat(limit)));
+#endif
                         copy((u8 *)active + k / 8, &pass, width / 8);
                     }
                 };
@@ -469,11 +488,20 @@ struct Search {
     static int node(u32 link) { return link & 2047; }
     static int syndrome(u32 link) { return (link >> 11) & 2047; }
     static bool live(u32 link, int tick) { return link != invalid && (link >> 22) == (u32(tick) & 1023); }
-    __attribute__((noinline)) void prune(int limit, u32 *links, u16 *map) {
+#if defined(__AVX512BW__)
+    using Index = u32;
+    u16 *freq = nullptr;
+#else
+    using Index = u16;
+#endif
+    __attribute__((noinline)) void prune(int limit, u32 *links, Index *map, int tick) {
+        (void)tick;
         // Drop complete upper buckets. Redirect removed forks to their winner.
+#if !defined(__AVX512BW__)
         u16 freq[128] = {};
         for (int j = K; j < count; j++)
             freq[events[j].base]++;
+#endif
         int n = count;
         while (n > limit)
             n -= freq[threshold--];
@@ -484,6 +512,26 @@ struct Search {
             auto e = events[j];
             e.a = map[e.a];
             e.b = map[e.b];
+#if defined(__AVX512BW__)
+            // Children precede their parent. A discarded fork redirects
+            // to its winner and leaves this output slot for the next fork.
+            bool keep = e.base <= threshold;
+            map[j] = keep ? n : e.a;
+            events[n] = e;
+            n += keep;
+        }
+        // Only current links can be read again. The other slots can
+        // still carry a stamp and index from an older, larger event set.
+        for (int j = 0; j < s; j += 16) {
+            auto v = _mm512_loadu_si512(links + j);
+            auto live = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(v, 22), _mm512_set1_epi32(tick));
+            auto mask = _mm512_set1_epi32(2047);
+            auto id = _mm512_and_si512(v, mask);
+            auto remap = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), live, id, map, 4);
+            auto updated = _mm512_or_si512(_mm512_andnot_si512(mask, v), remap);
+            _mm512_mask_storeu_epi32(links + j, live, updated);
+        }
+#else
             if (e.base <= threshold) {
                 map[j] = n;
                 events[n++] = e;
@@ -493,6 +541,7 @@ struct Search {
         for (int j = 0; j < s; j++)
             if (links[j] != invalid)
                 links[j] = (links[j] & ~2047u) | map[node(links[j])];
+#endif
         count = n;
     }
 #if defined(__AVX512BW__)
@@ -505,19 +554,24 @@ struct Search {
         const auto stamp = _mm512_set1_epi32(i << 22);
         const auto tick = _mm512_set1_epi32(i + 1);
         const auto *src = next + ((2 * base) & (s - 1));
+        u64 valid_pair = 0;
         for (int j = 0; j < 64; j += 16) {
             auto choice = __mmask16(decisions >> j);
+            auto lo = _mm512_loadu_si512(src + 2 * j);
+            auto hi = _mm512_loadu_si512(src + 2 * j + 16);
             auto index = _mm512_mask_add_epi32(even, choice, even, _mm512_set1_epi32(1));
-            auto win = _mm512_permutex2var_epi32(_mm512_loadu_si512(src + 2 * j), index,
-                                                 _mm512_loadu_si512(src + 2 * j + 16));
+            auto win = _mm512_permutex2var_epi32(lo, index, hi);
+            auto lose = _mm512_permutex2var_epi32(lo, _mm512_xor_si512(index, _mm512_set1_epi32(1)), hi);
             auto valid = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(win, 22), tick);
+            auto other = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(lose, 22), tick);
+            valid_pair |= u64(valid & other) << j;
             win = _mm512_mask_xor_epi32(win, choice, win, _mm512_set1_epi32(col));
             win = _mm512_or_si512(stamp, _mm512_and_si512(win, _mm512_set1_epi32((1 << 22) - 1)));
             _mm512_mask_storeu_epi32(head + base + j, __mmask16(active >> j),
                                      _mm512_mask_mov_epi32(_mm512_set1_epi32(-1), valid, win));
         }
         Vec d = sum(load(row.alt + base), load(row.prefix + base));
-        return active & mask_of((Vec)(d <= splat(row.limit)));
+        return valid_pair & active & mask_of((Vec)(d <= splat(row.limit)));
     }
 #endif
     // Use one checkpoint per eight rows, overwritten by traceback decisions
@@ -527,7 +581,13 @@ struct Search {
         auto next = a.take<u32>(s), head = a.take<u32>(s);
         row.alt = a.take<u8>(s);
         row.active = a.take<u64>(s / 64);
-        auto map = a.take<u16>(capacity);
+        auto map = a.take<Index>(capacity);
+#if defined(__AVX512BW__)
+        // Pruning only discards whole high buckets, never a subset of
+        // one. Lower counts are still exact after the threshold drops.
+        freq = a.take<u16>(128);
+        clear(freq, 128 * sizeof(u16));
+#endif
         copy(x, charge, s);
         offset[0] = 0;
         for (int i = 0; i < t; i++) {
@@ -565,7 +625,7 @@ struct Search {
             }
             for (int i = top - 1; i >= start; i--) {
                 if (count >= 1900)
-                    prune(1500, next, map);
+                    prune(1500, next, map, i + 1);
                 int adjust = offset[i] + bo - best;
                 if (adjust > 0 || threshold < 0)
                     return false;
@@ -577,9 +637,27 @@ struct Search {
                 for (int g = 0; g < s / 64; g++) {
                     u64 bits = row.active[g];
 #if defined(__AVX512BW__)
-                    if (bits & (bits >> 1))
-                        bits = winners(64 * g, i, col, bits, next, head);
-#endif
+                    if (!bits)
+                        continue;
+                    bits = winners(64 * g, i, col, bits, next, head);
+                    // Both suffixes are live and the alternative is in band.
+                    // Winners were already propagated, including beyond capacity.
+                    for (; bits && count < capacity; bits &= bits - 1) {
+                        int z = g * 64 + first_set64(bits);
+                        int d = row.alt[z] + row.prefix[z] + adjust;
+                        int gap = row.alt[z] - y[z];
+                        if (d < gap)
+                            continue;
+                        ++freq[d];
+                        int b = bit(row.plane, z);
+                        int p = (2 * z & (s - 1)) + (b ^ 1);
+                        u32 win = head[z], lose = next[p];
+                        events[count] = {u16(node(win)), u16(node(lose)), u16(i),
+                                         u16(syndrome(win ^ lose ^ (b ? 0 : col))),
+                                         u8(gap), u8(d)};
+                        head[z] = (win & ~2047u) | u32(count++);
+                    }
+#else
                     for (; bits; bits &= bits - 1) {
                         int z = g * 64 + first_set64(bits), b = bit(row.plane, z);
                         int p = 2 * z & (s - 1);
@@ -602,6 +680,7 @@ struct Search {
                         }
                         head[z] = pack(i, syndrome(win), id);
                     }
+#endif
                 }
                 swap_values(next, head);
                 swap_values(x, y);
@@ -723,13 +802,21 @@ struct Search {
         }
         return false;
     }
-    __attribute__((noinline)) bool run(Arena a) {
-        int maximum = w.peak(q);
+    __attribute__((noinline)) bool run(Arena a, bool retry) {
+        // long_trellis enters verified tiers consecutively from zero.
+        // Leave room for clean() to rebuild its t rows or packed word
+        // before another tier, then keep all tier-independent data ahead
+        // of the variable-sized rank and traceback allocations.
+        a.take<u32>(ticks);
+        auto saved = a.take<u8>(1 + 32);
         obs = a.take<Branch>(t);
-        for (int i = 0; i < t; i++)
-            w.observe(i, q, obs[i], maximum);
         row.sym = a.take<u8>(s / 2);
-        row.labels(w);
+        if (!retry) {
+            int maximum = w.peak(q);
+            for (int i = 0; i < t; i++)
+                w.observe(i, q, obs[i], maximum);
+            row.labels(w);
+        }
         constexpr int starts[] = {6, 12, 18, 32};
         // Only short rings can fit within the 64-step warm interval.
         // A broad starting list on longer rings crowds out later retries.
@@ -739,8 +826,18 @@ struct Search {
         rank = a.take<int>(K);
         Arena early = a;
         planes = a.take<u8>(((t + 7) / 8) * s);
-        if (survivor(a))
-            return true;
+        if (!retry) {
+            if (survivor(a))
+                return true;
+            saved[0] = delivery.previous != nullptr;
+            if (saved[0])
+                copy(saved + 1, remember, (w.k + 7) / 8);
+        } else if (saved[0]) {
+            // Let the gate handle duplicates and pins exactly as before.
+            if (delivery.offer(saved + 1))
+                return true;
+            delivery.previous = saved + 1;
+        }
         choose(early);
         offset = a.take<int>(t + 1);
         events = a.take<Event>(capacity);
@@ -953,26 +1050,43 @@ __attribute__((noinline)) inline bool tiny(const Plan &w, const i8 *q, Arena a, 
                                            int values) {
     int words = 1 << w.k, bins = min2(4096, words);
     auto corr = a.take<int>(bins);
-    auto mask = a.take<u16>(w.n);
-    auto cw = a.take<u8>((w.n + 7) / 8);
+    // Propagate linear forms instead of encoding each basis vector over
+    // the full repeated frame. Each of the last r inputs is one row of
+    // the existing check map, in transmission order.
+    auto mask = a.take<u16>(w.period);
+    auto value = a.take<int>(w.period);
+    u16 input[16 + 11]{};
+    for (int j = 0; j < w.k; ++j) {
+        input[j] = u16(1u << j);
+        for (int i = w.k; i < w.t; ++i)
+            input[i] |= ((w.col[j] >> (w.t - 1 - i)) & 1) << j;
+    }
+    for (int i = 0; i < w.t; ++i)
+        for (int z = w.base[i]; z < w.base[i + 1]; ++z) {
+            int c = 0;
+            for (int g = w.g[w.leg(i, z - w.base[i])]; g; g &= g - 1)
+                c ^= input[(i + w.v * w.t - first_set32(g)) % w.t];
+            mask[z] = u16(c);
+            int v = 0;
+            for (int p = z; p < w.n; p += w.period)
+                v += q[w.position(p)];
+            value[z] = v;
+        }
     struct Item {
         int score;
         u16 value;
     };
     auto list = a.take<Item>(64);
     int used = 0, cap = d.fn ? 64 : 1;
-    clear(mask, 2 * w.n);
-    for (int j = 0; j < w.k; j++) {
-        u8 msg[2] = {};
-        flip(msg, j);
-        w.send(msg, cw);
-        for (int z = 0; z < w.n; z++)
-            mask[z] |= bit(cw, z) << j;
-    }
     for (int base = 0; base < words; base += bins) {
         clear(corr, 4 * bins);
-        for (int z = 0; z < w.n; z++)
-            corr[mask[z] & (bins - 1)] += parity(base & mask[z]) ? -int(q[z]) : int(q[z]);
+        for (int z = 0; z < w.period; z++)
+            corr[mask[z] & (bins - 1)] += parity(base & mask[z]) ? -value[z] : value[z];
+#ifdef __AVX512BW__
+        if (bins >= 16)
+            walsh(corr, bins);
+        else
+#endif
         for (int h = 1; h < bins; h *= 2)
             for (int j = 0; j < bins; j += 2 * h)
                 for (int i = j; i < j + h; i++) {
@@ -982,6 +1096,13 @@ __attribute__((noinline)) inline bool tiny(const Plan &w, const i8 *q, Arena a, 
                 }
         // Visit full payloads in numeric order, preserving earlier ties.
         for (int i = 0; i < bins; i++) {
+#ifdef __AVX512BW__
+            if (!(i & 15) && bins >= 16 && used == cap &&
+                !beats_cutoff(corr + i, list[cap - 1].score)) {
+                i += 15;
+                continue;
+            }
+#endif
             if (((base + i) ^ values) & pinned)
                 continue;
             int v = corr[i];
@@ -1004,8 +1125,132 @@ __attribute__((noinline)) inline bool tiny(const Plan &w, const i8 *q, Arena a, 
     return false;
 }
 
+// Order-three re-encoding on a most reliable basis of a repeated ring.
+// The first period has one byte per tick. Rank with the original signed
+// sums, without the scaling used for byte path metrics.
+struct RepeatedBasis {
+    static constexpr int dimension = 24, bytes = dimension + 4;
+    struct Word {
+        u8 bits[bytes];
+        u32 msg;
+        void add(const Word &x) {
+            for (int j = 0; j < bytes; ++j)
+                bits[j] ^= x.bits[j];
+            msg ^= x.msg;
+        }
+    };
+    struct Item {
+        int cost;
+        u32 msg;
+    };
+    Word row[dimension];
+    int value[8 * bytes], order[8 * bytes];
+    int table[bytes][256];
+    Item list[32];
+    int count;
+
+    __attribute__((noinline)) void score(const Word &x, int t) {
+        int d = 0;
+        for (int j = 0; j < t; ++j)
+            d += table[j][x.bits[j]];
+        if (count == 32 && d >= list[31].cost)
+            return;
+        int pos = count == 32 ? 31 : count++;
+        while (pos && list[pos - 1].cost > d) {
+            list[pos] = list[pos - 1];
+            --pos;
+        }
+        list[pos] = {d, x.msg};
+    }
+
+    __attribute__((noinline)) bool run(const Plan &w, const i8 *q, Delivery &d) {
+        assert(w.r == 4 && w.t <= bytes && w.period == w.t * 8);
+        for (int j = 0; j < w.t; ++j) {
+            auto cost = table[j];
+            int neg = 0;
+            for (int b = 0; b < 8; ++b) {
+                int i = j * 8 + b, sum = 0;
+                for (int p = i; p < w.n; p += w.period)
+                    sum += q[w.position(p)];
+                value[i] = sum;
+                order[i] = i;
+                if (sum < 0)
+                    neg -= sum;
+            }
+            cost[0] = neg;
+            for (int i = 1; i < 256; ++i)
+                cost[i] = cost[i & (i - 1)] + value[8 * j + first_set32(i)];
+        }
+        for (int b = 0; b < w.k; ++b) {
+            Word x{};
+            x.msg = 1u << b;
+            int payload = 1 << b;
+            auto input = [&](int i) {
+                return i < w.k ? (payload >> i) & 1 : (w.col[b] >> (w.t - 1 - i)) & 1;
+            };
+            int state = 0;
+            for (int i = w.t - w.v; i < w.t; ++i)
+                state = 2 * state + input(i);
+            for (int i = 0; i < w.t; ++i) {
+                state = 2 * (state & (w.s - 1)) + input(i);
+                x.bits[i] = u8(w.label(state));
+            }
+            row[b] = x;
+        }
+        int pivot[dimension], rank = 0;
+        for (int i = 0; rank < w.k && i < w.period; ++i) {
+            int best = i;
+            for (int j = i + 1; j < w.period; ++j)
+                if (absval(value[order[j]]) > absval(value[order[best]]))
+                    best = j;
+            swap_values(order[i], order[best]);
+            int col = order[i], h = rank;
+            while (h < w.k && !bit(row[h].bits, col))
+                ++h;
+            if (h == w.k)
+                continue;
+            swap_values(row[h], row[rank]);
+            for (int j = 0; j < w.k; ++j)
+                if (j != rank && bit(row[j].bits, col))
+                    row[j].add(row[rank]);
+            pivot[rank++] = col;
+        }
+        if (rank != w.k)
+            return false;
+        Word base{};
+        for (int j = 0; j < rank; ++j)
+            if (value[pivot[j]] < 0)
+                base.add(row[j]);
+        count = 0;
+        score(base, w.t);
+        for (int i = 0; i < rank; ++i) {
+            Word a = base;
+            a.add(row[i]);
+            score(a, w.t);
+            for (int j = 0; j < i; ++j) {
+                Word b = a;
+                b.add(row[j]);
+                score(b, w.t);
+                for (int h = 0; h < j; ++h) {
+                    Word c = b;
+                    c.add(row[h]);
+                    score(c, w.t);
+                }
+            }
+        }
+        for (int j = 0; j < count; ++j) {
+            u32 x = list[j].msg;
+            u8 msg[] = {u8(x), u8(x >> 8), u8(x >> 16)};
+            if (d.offer(msg))
+                return true;
+        }
+        return false;
+    }
+};
+static_assert(sizeof(RepeatedBasis) <= full);
+
 inline bool decode(const Plan &w, const i8 *q, int tier, u8 *mem, int bytes, u8 *out, Verify fn = nullptr,
-                   void *ctx = nullptr, int pinned = 0, int values = 0, int effort = 3,
+                   Gate *ctx = nullptr, int pinned = 0, int values = 0, int effort = 3,
                    bobcat_effort_t *stage = nullptr) {
     if (tier < 0 || tier > LOW_RAM_32K || bytes < (tier == LOW_RAM_32K ? small : full) || !q || !mem ||
         !out || ((uintptr_t)mem & 63))
@@ -1018,7 +1263,14 @@ inline bool decode(const Plan &w, const i8 *q, int tier, u8 *mem, int bytes, u8 
         return d.offer(msg);
     if (tier == LOW_RAM_32K)
         return compact(w, q, {mem, min2(bytes, 32768)}, d, effort, stage);
-    return Search{w, q, d, tier}.run({mem, bytes});
+    const bool reuse = tier > 0 && ctx && ctx->opts.verify_cb;
+    if (Search{w, q, d, tier}.run({mem, bytes}, reuse))
+        return true;
+    if (tier != DEEP || w.k > 24 || !ctx || !ctx->opts.verify_cb)
+        return false;
+    // The gate retains every rejection and the global call limit.
+    Delivery retry{w, out, fn, ctx};
+    return reinterpret_cast<RepeatedBasis *>(mem)->run(w, q, retry);
 }
 } // namespace extended
 } // namespace tbcc

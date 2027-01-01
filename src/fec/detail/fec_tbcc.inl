@@ -753,7 +753,7 @@ struct Engine {
         // Extract a narrow band with a saturating prefilter.
         // Dense lists can go directly to the full histogram.
         int first = min_pair(l, r, s);
-        for (int d = first + 48; 4 * K < s && d < 255; d += 48) {
+        for (int d = first + 48; 2 * K < s && d < 255; d += 48) {
             count = 0;
             for (int i = 0; i < s; i += 64) {
                 auto cost = _mm512_adds_epu8(_mm512_load_si512(l + i), _mm512_load_si512(r + i));
@@ -957,9 +957,73 @@ struct Engine {
             state[a] = x;
         }
         int least = 511, turn = -1, first = -1;
+#ifdef __AVX512BW__
+        // All four endpoints use the same checkpoint metrics. Rebuild each
+        // interval once, keeping the endpoint histories separate. The single
+        // detour depends on the complete first pass.
+        if (check.policy == Policy::Verify || !w.r) {
+            int pos[4], syn[4]{}, turns[4], excess[4];
+            u8 messages[4][N / 8]{};
+            for (int h = 0; h < 4; ++h) {
+                pos[h] = best[h] < 255 ? state[h] : -1;
+                excess[h] = 511;
+                turns[h] = -1;
+            }
+            for (int top = len; top;) {
+                const int start = (top - 1) / block * block;
+                __builtin_memcpy(bank, checkpoint(start), s);
+                for (int a = start; a + 1 < top; ++a) {
+                    auto src = bank + (a - start) * s;
+                    sweep<false>(row, at(a), src, src + s);
+                    if ((a + 1) % period == 0)
+                        normalize(src + s, s);
+                }
+                for (int h = 0; h < 4; ++h) {
+                    int x = pos[h];
+                    for (int i = top - 1; x >= 0 && i >= start; --i) {
+                        int j = index(i), b = x & 1, y = x >> 1;
+                        const auto &t = obs[j];
+                        int c = t.tab[row.sym[y]];
+                        if (b)
+                            c = t.mag - c;
+                        const auto f = bank + (i - start) * s;
+                        int p = f[y] + c, q = f[y + s / 2] + t.mag - c;
+                        if (std::min(p, q) >= 255) {
+                            x = -1;
+                            break;
+                        }
+                        if (std::max(p, q) < 255 && best[h] + std::abs(p - q) < excess[h]) {
+                            excess[h] = best[h] + std::abs(p - q);
+                            turns[h] = i;
+                        }
+                        if (j < w.k)
+                            messages[h][j / 8] |= b << (j % 8);
+                        syn[h] ^= w.col[j] & -b;
+                        x = y + (q < p ? s / 2 : 0);
+                    }
+                    pos[h] = x;
+                }
+                top = start;
+            }
+            for (int h = 0; h < 4; ++h) {
+                // Even an endpoint invalidated by earlier saturation can
+                // have supplied a detour on its valid suffix.
+                if (excess[h] < least) {
+                    least = excess[h];
+                    turn = turns[h];
+                    first = h;
+                }
+                if (pos[h] == state[h] && !syn[h] && check.verify(messages[h], -1, true))
+                    return true;
+            }
+        }
+        const int begin = check.policy != Policy::Verify && w.r ? 0 : 4;
+#else
+        constexpr int begin = 0;
+#endif
         // An open endpoint with a pending outer check cannot certify the
         // best checked path. Let the cost-ordered search resolve it.
-        for (int h = 0; h < (check.policy != Policy::Verify && w.r ? 1 : 5); h++) {
+        for (int h = begin; h < (check.policy != Policy::Verify && w.r ? 1 : 5); h++) {
             bool detour = h == 4;
             if (detour && turn < 0)
                 break;
@@ -3614,6 +3678,36 @@ static __attribute__((noinline)) CONTROL bool low(const Compact &w, Check &check
     }
     return compact::Solver{w, check, q, mem}.run(e);
 }
+#ifdef __AVX512BW__
+// Keep the 16-lane test in a general register on this ISA tier.
+inline bool beats_cutoff(const int *scores, int cutoff) {
+    unsigned mask = _mm512_cmpgt_epi32_mask(_mm512_load_si512(scores), _mm512_set1_epi32(cutoff));
+    asm("" : "+r"(mask));
+    return mask != 0;
+}
+// Pair each lane with the column whose index differs in one bit.
+// All full-block correlations fit in signed 32 bits.
+__attribute__((noinline)) inline void walsh(int *a, int bins) {
+    for (int i = 0; i < bins; i += 16) {
+        auto x = _mm512_load_si512(a + i);
+        auto step = [&](Z y, __mmask16 upper) {
+            x = _mm512_mask_sub_epi32(_mm512_add_epi32(x, y), upper, y, x);
+        };
+        step(_mm512_shuffle_epi32(x, _MM_PERM_CDAB), 0xaaaa);
+        step(_mm512_shuffle_epi32(x, _MM_PERM_BADC), 0xcccc);
+        step(_mm512_shuffle_i32x4(x, x, 0xb1), 0xf0f0);
+        step(_mm512_shuffle_i32x4(x, x, 0x4e), 0xff00);
+        _mm512_store_si512(a + i, x);
+    }
+    for (int h = 16; h < bins; h *= 2)
+        for (int l = 0; l < bins; l += 2 * h)
+            for (int i = l; i < l + h; i += 16) {
+                Z x = _mm512_load_si512(a + i), y = _mm512_load_si512(a + i + h);
+                _mm512_store_si512(a + i, _mm512_add_epi32(x, y));
+                _mm512_store_si512(a + i + h, _mm512_sub_epi32(x, y));
+            }
+}
+#endif
 static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8 *q, u8 *mem, int e) {
     struct Score {
         int d, word;
@@ -3667,17 +3761,40 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
     auto a = table.corr;
     const int bins = smaller(words, 4096);
     int mag = 0;
-    for (int j = 0; j < w.n; j++)
-        mag += std::abs(int(q[j]));
+    int at = 0;
+#ifdef __AVX512BW__
+    // Absolute byte magnitudes, including 128, are unsigned SAD inputs.
+    auto sums = _mm512_setzero_si512();
+    for (; at + 64 <= w.n; at += 64) {
+        auto v = _mm512_abs_epi8(_mm512_loadu_si512(q + at));
+        sums = _mm512_add_epi64(sums, _mm512_sad_epu8(v, _mm512_setzero_si512()));
+    }
+    mag = int(_mm512_reduce_add_epi64(sums));
+#endif
+    for (; at < w.n; at++)
+        mag += std::abs(int(q[at]));
     int count = 0, cap = e == 0 ? 8 : e == 1 ? 24 : 64;
     if (ck.policy == Policy::Best)
         cap = 1;
     for (int base = 0; base < words; base += bins) {
         __builtin_memset(a, 0, bins * sizeof(int));
+#if defined(__AVX512BW__)
+        // A single transform covers every message. The column is
+        // already a complete bin index and there are no upper signs.
+        if (words == bins) {
+            for (int j = 0; j < w.n; j++)
+                a[table.column[j]] += int(q[j]);
+        } else
+#endif
         for (int j = 0; j < w.n; j++) {
             int mask = table.column[j];
             a[mask & (bins - 1)] += parity(base & mask) ? -int(q[j]) : int(q[j]);
         }
+#ifdef __AVX512BW__
+        if (bins >= 16)
+            walsh(a, bins);
+        else
+#endif
         for (int h = 1; h < bins; h *= 2)
             for (int l = 0; l < bins; l += 2 * h)
                 for (int j = l; j < l + h; j++) {
@@ -3686,6 +3803,13 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
                     a[j + h] = x - y;
                 }
         for (int i = 0; i < bins; i++) {
+#ifdef __AVX512BW__
+            if (!(i & 15) && bins >= 16 && count == cap &&
+                !beats_cutoff(a + i, mag - 2 * list[count - 1].d)) {
+                i += 15;
+                continue;
+            }
+#endif
             if (((base + i) & ck.pinned) != ck.values)
                 continue;
             int d = (mag - a[i]) / 2;
@@ -3708,6 +3832,69 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
     return false;
 }
 #if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+// A complete four-leg ring through sixteen inputs fits in one word.
+// Offer the hard information set followed by its first-order neighbors
+// in reverse pivot order, only after every trellis offer was rejected.
+static __attribute__((noinline)) bool short_basis(const Compact &w, Check &ck, const i8 *q, u8 *mem) {
+    assert(w.k >= 13 && w.k <= 16 && w.period == 4 * w.k && w.n < 224);
+    // At most five observations of magnitude <= 127 per column.
+    auto buckets = reinterpret_cast<u64 *>(mem);
+    __builtin_memset(buckets, 0, (5 * 127 + 1) * sizeof(u64));
+    u64 hard = 0;
+    int maximum = 0;
+    for (int i = 0; i < w.period; ++i) {
+        int sum = 0;
+        for (int j = i; j < w.n; j += w.period)
+            sum += q[j * w.stride % w.n];
+        int cost = std::abs(sum);
+        buckets[cost] |= u64(1) << i;
+        maximum = bounded_max(maximum, cost);
+        hard |= u64(sum < 0) << i;
+    }
+    u64 row[16], pivots[16], x = 0;
+    u16 msg[16];
+    for (int i = 0; i < w.k; ++i)
+        for (int j = 0; j < 4; ++j)
+            x |= u64((w.g[j] >> i) & 1) << (4 * i + j);
+    for (int j = 0; j < w.k; ++j) {
+        row[j] = x;
+        msg[j] = 1u << j;
+        x = (x << 4) | ((x >> (w.period - 4)) & 15);
+    }
+    int rank = 0;
+    for (int c = maximum; c >= 0 && rank < w.k; --c)
+        for (u64 bits = buckets[c]; bits && rank < w.k; bits &= bits - 1) {
+            u64 col = bits & -bits;
+            int j = rank;
+            while (j < w.k && !(row[j] & col))
+                ++j;
+            if (j == w.k)
+                continue;
+            swap_values(row[j], row[rank]);
+            swap_values(msg[j], msg[rank]);
+            for (int i = 0; i < w.k; ++i) {
+                u64 mask = -u64(i != rank && (row[i] & col));
+                row[i] ^= row[rank] & mask;
+                msg[i] ^= msg[rank] & mask;
+            }
+            pivots[rank++] = col;
+        }
+    if (rank != w.k)
+        return false;
+    // The retained columns are now an identity matrix.
+    int base = 0;
+    for (int i = 0; i < rank; ++i)
+        if (hard & pivots[i])
+            base ^= msg[i];
+    for (int i = rank; i >= 0; --i) {
+        int word = i == rank ? base : base ^ msg[i];
+        u8 out[] = {u8(word), u8(word >> 8)};
+        if (ck.verify(out, -1))
+            return true;
+    }
+    return false;
+}
+
 // On short repeated rings a single cut can exclude most valid starts.
 // Use the most reliable independent observations as information symbols
 // and rank re-encoded words against the original, unscaled sums.
@@ -3863,7 +4050,15 @@ CONTROL bool decode(const Compact &w, const i8 *q, int e, u8 *mem, Check &ck, bo
         return reinterpret_cast<Osd *>(mem)->run(w, ck, e);
     if (small)
         return low(w, ck, q, mem, e);
-    return wide(w, ck, q, mem, e);
+    if (wide(w, ck, q, mem, e))
+        return true;
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+    if (e == DEEP && w.k <= 16 && w.n < 224 && ck.policy == Policy::Verify) {
+        ck.reset();
+        return short_basis(w, ck, q, mem);
+    }
+#endif
+    return false;
 }
 
 } // namespace tbcc
