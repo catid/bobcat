@@ -329,8 +329,30 @@ struct Graph {
         }
     }
 
-
-
+    // Stage a complete Q8 column only when it maps directly to the wire.
+    // Split columns select one cyclic residue after narrowing the tile.
+    __attribute__((noinline)) bool stream_column(int c, int groups, int rc, int wrap,
+                                                int scale, i16 limit, i16 *dst) const {
+        if (input.y.hard || input.y.soft || input.opts.known_mask || input.y.repeat ||
+            length != n || input.y.llr_frac_bits != 4)
+            return false;
+        const int offset = c < b->K ? (c - first) * z : k + (c - b->K) * z;
+        if (c < b->K ? offset < 0 || offset + z > k : n - k != b->P * z)
+            return false;
+        alignas(64) i8 tile[max_lift];
+        input.y.copy(offset, z, tile);
+        const int span = z / groups;
+        if (groups != 1 || wrap) {
+            const i8 head = tile[rc];
+            for (int l = 0; l < span - wrap; ++l)
+                tile[l] = tile[(l + wrap) * groups + rc];
+            if (wrap)
+                tile[span - 1] = head;
+        }
+        for (int l = 0; l < span; l += VL16)
+            v16_store(dst + l, scale_clamp_vec(v16_load_i8_sext(tile + l), scale, limit));
+        return true;
+    }
 
     void fill_channel_rc(const i8 *soft, int c, int rc, int wrap, int ch_scale_num, int ch_clip,
                          bool clamp_shared, i16 *dst) const {
@@ -339,6 +361,8 @@ struct Graph {
             return;
         }
         const i16 cap_v = i16(clamp_shared ? std::min(ch_clip, 112) : ch_clip);
+        if (!soft && stream_column(c, wire_groups, rc, wrap, ch_scale_num, cap_v, dst))
+            return;
         auto fill_strided_fast = [&](const i8 *base_ptr) {
             if (wire_groups == 1 && wrap == 0) {
                 for (int l = 0; l < wire_span; l += VL16)
@@ -418,6 +442,8 @@ struct Graph {
             return;
         }
         const i16 cap_v = i16(ch_clip);
+        if (!soft && stream_column(c, 1, 0, 0, ch_scale_num, cap_v, dst))
+            return;
         if (c < b->K) {
             int col_base = (c - first) * z;
             if (col_base + z <= 0 || col_base >= k) {
