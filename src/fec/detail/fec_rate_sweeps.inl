@@ -610,6 +610,10 @@
                             if (b.K < b.P && degree == 5)
                                 return packed_row<words, false, 5>(first, degree, at, q, temp);
                     }
+                    if (live[r] == 6)
+                        return packed_row<words, variable, 6>(first, 6, at, q, temp, damping, degree);
+                    if (live[r] == 7)
+                        return packed_row<words, variable, 7>(first, 7, at, q, temp, damping, degree);
                     packed_row<words, variable>(first, live[r], at, q, temp, damping, degree);
                 };
                 auto dispatch = [&]<bool words>(Llr *q) {
@@ -1540,18 +1544,18 @@
             {882, 64, 4},   {946, 95, 6},   {1041, 96, 6},  {1137, 97, 6},  {1234, 103, 6},
             {1337, 104, 4}, {1441, 44, 4},  {1485, 49, 4},  {1534, 50, 4},  {1584, 54, 4}};
         const bool quarter4k = in.n == 4096 && &b == &quarter;
-        if ((in.n < 8192 && !quarter4k && (in.n != 4096 || &b != &eighth)) || !full() || z > 1024 ||
-            (z & (z - 1)) || (&b != &eighth && &b != &long_quarter && !quarter4k))
+        if ((in.n < 8192 && !quarter4k && (in.n != 4096 || (!long_frames || &b != &eighth))) || !full() || z > 1024 ||
+            (z & (z - 1)) || ((!long_frames || &b != &eighth) && (!long_frames || &b != &long_quarter) && !quarter4k))
             return gate.offer(out);
         const bool multi = gate.opts.verify_cb && gate.cap > 1;
         if (multi && gate.offer(out))
             return true;
-        const int index = in.n == 4096 ? (&b == &eighth ? 8 : 9)
+        const int index = in.n == 4096 ? ((long_frames && &b == &eighth) ? 8 : 9)
                                        : (in.n == 8192    ? 0
                                           : in.n == 16384 ? 1
                                           : in.n == 32768 ? 2
                                                           : 3) +
-                                             (&b == &eighth ? 0 : 4);
+                                             ((long_frames && &b == &eighth) ? 0 : 4);
         static constexpr Byte begin[] = {0, 2, 4, 5, 6, 8, 9, 10, 11, 16, 20};
         // A sum is bounded by 105*127, including an input of -128
         // after channel clipping. Keep the initial word on metric ties.
@@ -1607,7 +1611,7 @@
         return done;
     }
     bool nominate(Byte *out, Gate &gate, bool closed) const {
-        if (closed && b.K < b.P && in.y.soft && !in.y.repeat &&
+        if (closed && b.K < b.P && in.y.llr_frac_bits == 4 && in.y.soft && !in.y.repeat &&
             (!gate.opts.verify_cb || gate.cap == 1 || gate.stage == BOBCAT_EFFORT_DEEP))
             return nearby(out, gate);
         return gate.offer(out);
@@ -2312,7 +2316,7 @@
             for (int j = 0; j < length; ++j) {
 #ifdef WIDE
                 if constexpr (rotating) {
-                    if (&b == &eighth && z == 64 && !(length & 3) && (j & 3) < 2) {
+                    if ((long_frames && &b == &eighth) && z == 64 && !(length & 3) && (j & 3) < 2) {
                         // Extension columns appear only at socket zero. Their
                         // extrinsic values stay constant. Two full sweeps
                         // restore first the outgoing sign (including zero),
@@ -2684,7 +2688,7 @@
         if (in.mid_lift())
             return true;
 #endif
-        return in.n > 8192 || (in.n > 4096 && z >= 128);
+        return long_frames && (in.n > 8192 || (in.n > 4096 && z >= 128));
     }
 
     // Write a whole column in its natural order. Two copies at the
@@ -2878,7 +2882,8 @@
     // syndrome links. Each row keeps its own message interval across
     // both byte tiers. Partial columns still need the -128 sentinel.
     __attribute__((noinline)) bool shortened_bytes(const Params &t, int steps) const {
-        auto *plan = block::activate<Offsets>(buf + work);
+        void *storage = buf + work;
+        auto *plan = static_cast<Offsets *>(memmove(storage, storage, sizeof(Offsets)));
         for (int r = 0; r < b.rows(); ++r) {
             int first = b.start[r], at = first;
             bool partial = false;

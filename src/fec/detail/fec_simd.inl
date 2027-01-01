@@ -390,14 +390,3 @@ __attribute__((noinline)) inline void sanitize_rx_and_stats(
 #else
 #define BOBCAT_FEC_AVX2_OCTAD
 #endif
-
-#if BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640 && defined(BOBCAT_FEC_GCC_X86_RELEASE) && \
-    (BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 3)
-// Keep one byte-copy loop for the LDPC checkpoint and plan sizes.
-static __attribute__((noipa)) void copy_ldpc_bytes(void *dst, const void *src, size_t n) {
-    auto *d = static_cast<uint8_t *>(dst);
-    const auto *s = static_cast<const uint8_t *>(src);
-    for (size_t i = 0; i < n; ++i)
-        d[i] = s[i];
-}
-#endif

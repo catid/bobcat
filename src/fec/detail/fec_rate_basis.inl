@@ -123,7 +123,7 @@ struct Completion {
 // Use the edge buffer only before the first check message is written.
 template <class D> inline bool short_eighth(const D &d) {
     const auto &in = d.in;
-    return !D::small && !D::doubled && &d.b == &eighth && d.z == 64 &&
+    return !D::small && !D::doubled && (long_frames && &d.b == &eighth) && d.z == 64 &&
            in.k >= 161 && in.k <= 260 && 10 * in.k < in.n && !in.opts.known_mask &&
            in.opts.effort == BOBCAT_EFFORT_DEEP && !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
 }
@@ -131,7 +131,7 @@ template <class D> inline bool short_eighth(const D &d) {
 template <class D> __attribute__((noinline)) bool fold_eighth_words(const D &d, int gain) {
     static_assert(!D::doubled);
     const auto &in = d.in;
-    if (!in.y.soft || in.y.repeat)
+    if (in.y.llr_frac_bits != 4 || !in.y.soft || in.y.repeat)
         return false;
     if (in.length == in.n) {
         if (in.m.parts != 1)
