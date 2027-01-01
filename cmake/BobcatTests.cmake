@@ -65,7 +65,7 @@ add_test(NAME test_fec_plans COMMAND test_fec_plans)
     target_compile_features(test_fec_high_rate PRIVATE cxx_std_20)
     target_compile_options(test_fec_high_rate PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_high_rate PRIVATE bobcat::bobcat_fec)
-    add_test(NAME test_fec_high_rate COMMAND test_fec_high_rate)
+    add_test(NAME test_fec_high_rate COMMAND test_fec_high_rate --all)
 
     add_executable(test_fec_native tests/fec/test_fec_native.cpp)
     target_compile_features(test_fec_native PRIVATE cxx_std_20)

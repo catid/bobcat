@@ -1,4 +1,4 @@
-// Bobcat 1.0 public OSD transcript for native and WebAssembly byte comparisons.
+// Bobcat 2.0 public OSD transcript for native and WebAssembly byte comparisons.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "bobcat/soft_decision.h"
 #include "verify/cell_registry.hpp"

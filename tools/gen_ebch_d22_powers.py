@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate or verify src/generated/ebch_d22_powers.inc using pure big-integer 256th-root arithmetic."""
+"""Generate or verify src/soft_decision/generated/ebch_d22_powers.inc using pure big-integer 256th-root arithmetic."""
 
 from __future__ import annotations
 import argparse
@@ -43,7 +43,7 @@ def main() -> int:
     ap.add_argument(
         "--out",
         type=Path,
-        default=Path(__file__).resolve().parent.parent / "src/generated/ebch_d22_powers.inc",
+        default=Path(__file__).resolve().parent.parent / "src/soft_decision/generated/ebch_d22_powers.inc",
     )
     args = ap.parse_args()
     expected = render_table()

@@ -127,7 +127,7 @@ A CRC detects accidental corruption; for untrusted or adversarial links, pair `v
 
 | Need | Documentation |
 | --- | --- |
-| **C99 & C++20 Bit-FEC (`libbobcat`, 23 C99 exports)** | [Integration guide & reusable plans](docs/USAGE.md) · [Decoder walkthrough](codec_details.md) · [SIMD kernels & WASM builds](simd_details.md) |
+| **C99 & C++20 Bit-FEC (`libbobcat`, 26 C99 exports)** | [Integration guide & reusable plans](docs/USAGE.md) · [Decoder walkthrough](codec_details.md) · [SIMD kernels & WASM builds](simd_details.md) |
 | **Language bindings** | [Python](bindings/python/README.md) · [Rust](bindings/rust/README.md) · [Go](bindings/go/README.md) · [WebAssembly](docs/USAGE.md#other-languages) |
 | **Bounded scratch & SIMD tiers** | `8 KiB` greedy, `32 KiB` (`BOBCAT_FLAG_LOW_RAM_32K`), or `≤ 512 KiB` default (`bobcat_scratch_bytes`). Runtime Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON, WASM SIMD128; opt-in `BOBCAT_SVE2` and `BOBCAT_WASM_RELAXED_SIMD`. |
 | **Optional GPU, batch & HARQ modules (`OFF` by default)** | [CUDA, 64-frame Int4 batch LDPC, IR-HARQ & outer KV-RS](docs/CUDA_AND_COMPANIONS.md) |

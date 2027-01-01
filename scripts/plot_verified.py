@@ -30,7 +30,7 @@ def label(fig, x, y, text, size=11, color=INK, weight='normal', align='left'):
 def canvas(title, subtitle):
     fig = plt.figure(figsize=(13, 8.25), facecolor='white')
     label(fig, .045, .948, title, 23, weight='bold')
-    label(fig, .955, .948, 'Bobcat 1.0', 13, TEAL, 'bold', 'right')
+    label(fig, .955, .948, 'Bobcat 2.0', 13, TEAL, 'bold', 'right')
     label(fig, .045, .895, subtitle, 12, SUB)
     return fig
 
@@ -62,7 +62,7 @@ def save(fig, out):
     for item in fig.texts:
         if not box.contains(*item.get_window_extent().min) or not box.contains(*item.get_window_extent().max):
             raise ValueError(f'Outside figure: {item.get_text()}')
-    fig.savefig(out, dpi=165, metadata={'Software': 'Bobcat 1.0'})
+    fig.savefig(out, dpi=165, metadata={'Software': 'Bobcat 2.0'})
     plt.close(fig)
 
 

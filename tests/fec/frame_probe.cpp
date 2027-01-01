@@ -1,4 +1,4 @@
-// Bobcat 1.0 public ABI conformance and clean decode measurements.
+// Bobcat 2.0 public ABI conformance and clean decode measurements.
 // SPDX-License-Identifier: BSD-3-Clause
 #include "bobcat/bobcat.h"
 #ifndef __wasm__

@@ -8,6 +8,9 @@
  */
 
 #include <bobcat/bobcat.h>
+#ifdef bobcat_plan_init
+#error "Bit-FEC must leave the standards plan initializer available"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +100,9 @@ static void verify_decode_limits(void *ws) {
             wide[j] = 512;
         }
         for (j = 0; j < 2; ++j) {
+            /* The erasure agrees with the pinned zero on a sign-only
+             * path. Only explicit erasure handling can reject it. */
+            bits[0] = (uint8_t)(j == 0u);
             if (j) {
                 soft[0] = 0;
                 wide[0] = 0;
@@ -566,7 +572,7 @@ int main(void) {
         opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
         CHECK(bobcat_wire_fingerprint(224, 104) != 0);
         CHECK(bobcat_plan_bytes(224, 104) <= 16384);
-        CHECK(bobcat_plan_init(224, 104, p, 16384) == BOBCAT_OK);
+        CHECK(bobcat_fec_plan_init(224, 104, p, 16384) == BOBCAT_OK);
         CHECK(bobcat_encode_with_plan(p, m, c) == BOBCAT_OK);
         for (i = 0; i < 224; ++i) q[i] = ((c[i/8] >> (i%8)) & 1) ? -127 : 127;
         CHECK(bobcat_decode_soft_with_plan(p, q, &opts, NULL, 0, out, NULL) != BOBCAT_OK);

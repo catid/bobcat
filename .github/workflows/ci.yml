@@ -36,6 +36,9 @@ jobs:
       - name: Run Generator Self-Tests
         run: |
           python3 -B tools/gen_cells.py --self-test
+          python3 -B tools/gen_ebch_d22_powers.py --check
+          python3 -B tools/gen_logadd.py --check
+          python3 -B tools/gen_short_codes.py --check
 
   fec-profiles:
     name: GCC Release FEC cap ${{ matrix.cap }}

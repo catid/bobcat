@@ -1886,6 +1886,26 @@ def parse_shared_readelf(
     return defined_ocelot, non_ocelot, sorted(set(bad_undef)), has_valid_verdef, version_errors
 
 
+def discover_shared_libraries(build_dir: Path, required: bool) -> Tuple[List[Path], List[str]]:
+    """Select one image of each configured library, including versioned sonames."""
+    result: List[Path] = []
+    errors: List[str] = []
+    cache = build_dir / "CMakeCache.txt"
+    config = cache.read_text(encoding="utf-8") if cache.is_file() else ""
+    option = re.search(r"^BOBCAT_BUILD_SOFT_DECISION:BOOL=(.*)$", config, flags=re.M)
+    value = option[1].strip().upper() if option else ""
+    # CMake's if(<variable>) considers an arbitrary non-false value true.
+    enabled = value not in {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"} and not value.endswith("-NOTFOUND")
+    for name in ("libbobcat", "libbobcat_soft_decision"):
+        images = [path for pattern in (name + ".so*", name + ".dylib", name + ".*.dylib")
+                  for path in sorted(build_dir.glob(pattern)) if path.is_file() or path.is_symlink()]
+        if images:
+            result.append(images[0])
+        elif required and option and (name == "libbobcat" or enabled):
+            errors.append(f"--require-shared missing configured {name} in {build_dir}")
+    return result, errors
+
+
 def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, str, List[str]]:
     errors: List[str] = []
     if not so_path.exists():
@@ -2820,6 +2840,26 @@ def run_selftest() -> None:
     # bobcat.map wildcard & drift check + @rsp -march=native check
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
+        config = td_p / "CMakeCache.txt"
+        config.write_text("BOBCAT_BUILD_SOFT_DECISION:BOOL=ON\n", encoding="utf-8")
+        fec, sd = td_p / "libbobcat.so.2", td_p / "libbobcat_soft_decision.dylib"
+        fec.touch()
+        expect(bool(discover_shared_libraries(td_p, True)[1]), "missing Soft Decision library accepted")
+        sd.touch()
+        expect(discover_shared_libraries(td_p, True) == ([fec, sd], []), "configured release pair rejected")
+        fec.unlink()
+        expect(bool(discover_shared_libraries(td_p, True)[1]), "missing FEC library accepted")
+        sd.unlink()
+        fec.touch()
+        for option in ("OFF", "0", "N", "FALSE", "IGNORE", "sd-NOTFOUND", ""):
+            config.write_text(f"BOBCAT_BUILD_SOFT_DECISION:BOOL={option}\n", encoding="utf-8")
+            expect(discover_shared_libraries(td_p, True) == ([fec], []), f"standalone {option} rejected")
+        for option in ("ON", "Y", "1", "2", "true"):
+            config.write_text(f"BOBCAT_BUILD_SOFT_DECISION:BOOL={option}\n", encoding="utf-8")
+            expect(bool(discover_shared_libraries(td_p, True)[1]), f"missing configured {option} accepted")
+        config.unlink()
+        expect(discover_shared_libraries(td_p, True) == ([fec], []), "no-cache standalone audit rejected")
+
         wild_map = td_p / "wild.map"
         wild_map.write_text("BOBCAT_2.0 {\n  global:\n    bobcat_*;\n  local:\n    *;\n};\n", encoding="utf-8")
         _, w_errs = parse_expected_map_symbols(wild_map, EXPECTED_ELF_VERSION_NODE)
@@ -3033,26 +3073,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         errs.extend(obj_errs)
 
         if not so_paths:
-            fec_cands = [
-                p for p in (
-                    list(sorted(build_dir.glob("libbobcat.so*")))
-                    + list(sorted(build_dir.glob("libbobcat.dylib")))
-                    + list(sorted(build_dir.glob("libbobcat.*.dylib")))
-                )
-                if (p.is_file() or p.is_symlink()) and "soft_decision" not in p.name.lower()
-            ]
-            if fec_cands:
-                so_paths.append(fec_cands[0])
-
-            sd_cands = [
-                p for p in (
-                    list(sorted(build_dir.glob("libbobcat_soft_decision.so*")))
-                    + list(sorted(build_dir.glob("libbobcat_soft_decision*.dylib")))
-                )
-                if p.is_file() or p.is_symlink()
-            ]
-            if sd_cands:
-                so_paths.append(sd_cands[0])
+            so_paths, discovery_errors = discover_shared_libraries(build_dir, args.require_shared)
+            errs.extend(discovery_errors)
 
         if args.hooks_off:
             hook_arts: List[Path] = []

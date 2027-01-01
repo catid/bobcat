@@ -1,4 +1,4 @@
-// Bobcat 1.0 noisy frame replay for V8.
+// Bobcat 2.0 noisy frame replay for V8.
 // SPDX-License-Identifier: BSD-3-Clause
 const fs = require('node:fs');
 const [modulePath, length, dimension, low, isa, count, path] = process.argv.slice(2);

@@ -270,13 +270,40 @@ done_scan:
     maxheap_sort_asc(heap, M);
     return M;
 }
-// Fast power-of-2 bit-plane pack + ML 1st offer (Stage 1 for n >= 512 pow2).
-// Leaves `m` holding raw hard-decision payload if 1st offer is rejected, and writes
-// `sum_out` so Stage 2 never re-packs `m`!
+
+#if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
+// Any position omitted from a chunk's first L already has L predecessors.
+// Merge the local lists by (cost, wire index) without a frame-sized copy.
+static __attribute__((noinline)) int select_top_weak_q8(
+    const Channel &y, int n, int L, uint32_t *heap) noexcept {
+    constexpr int span = 2048;
+    alignas(64) int8_t chunk[span]{};
+    uint32_t local[64];
+    const int first = smaller(n, span);
+    y.copy(0, first, chunk);
+    const int count = select_top_weak_soft(chunk, first, L, heap);
+    if (first == n) return count;
+    maxheap_build(heap, count);
+    for (int base = first; base < n && (heap[0] >> 16); base += span) {
+        const int size = smaller(n - base, span);
+        y.copy(base, size, chunk);
+        const int used = select_top_weak_soft(chunk, size, L, local);
+        for (int j = 0; j < used; ++j) {
+            const uint32_t key = local[j] + uint32_t(base);
+            if (key >= heap[0]) break;
+            maxheap_sift_down(heap, count, 0, key);
+        }
+    }
+    maxheap_sort_asc(heap, count);
+    return count;
+}
+#endif
+
 #if defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
-template <class OfferFn>
-static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
-    unsigned n, unsigned step, const int8_t *q, uint8_t *m, int &sum_out, OfferFn &&offer_fn) noexcept {
+// Deinterleave the wire signs and return the parity of the whole word.
+// Leave this frame before starting a list search so its storage is reusable.
+static __attribute__((noinline, aligned(64))) int pack_planes(
+    unsigned n, unsigned step, const Channel &y, uint8_t *m) noexcept {
     const unsigned plane = n / 8u;
     const int shift = int(ctz32(plane));
 #if defined(__AVX512BW__)
@@ -296,15 +323,36 @@ static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
     auto *lane = reinterpret_cast<int8_t *>(signs + plane);
 #endif
     uint64_t sum = 0;
-    for (unsigned i = 0; i < plane; i += width) {
-        U packed{};
-        for (int t = 0; t < 8; ++t) {
-            V v;
-            memcpy(&v, q + i + ((step * unsigned(t)) & 7u) * plane, width);
-            uint8_t bit = uint8_t(1u << t);
-            packed |= U(v < 0) & bit;
+#if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
+    if (y.q8) {
+        // A negative half-unit rounds away from zero. Smaller magnitudes
+        // become erasures and have a clear sign bit.
+        const int s = y.llr_frac_bits;
+        const int16_t cut = s < 8 ? int16_t(1 - (1 << (7 - s))) : int16_t(0);
+        using Bits = uint8_t __attribute__((vector_size(bf::lanes)));
+        for (unsigned i = 0; i < plane; i += bf::lanes) {
+            Bits packed{};
+            for (unsigned t = 0; t < 8; ++t) {
+                bf::Wide v;
+                __builtin_memcpy(&v, y.q8 + i + ((step * t) & 7u) * plane, sizeof v);
+                packed |= Bits(__builtin_convertvector(v < cut, bf::Bytes)) & uint8_t(1u << t);
+            }
+            __builtin_memcpy(signs + i, &packed, sizeof packed);
         }
-        __builtin_memcpy(signs + i, &packed, width);
+    } else
+#endif
+    {
+        const int8_t *q = y.soft;
+        for (unsigned i = 0; i < plane; i += width) {
+            U packed{};
+            for (int t = 0; t < 8; ++t) {
+                V v;
+                memcpy(&v, q + i + ((step * unsigned(t)) & 7u) * plane, width);
+                uint8_t bit = uint8_t(1u << t);
+                packed |= U(v < 0) & bit;
+            }
+            __builtin_memcpy(signs + i, &packed, width);
+        }
     }
     for (unsigned a = 0; a < plane; a += width) {
 #if defined(__ARM_NEON)
@@ -358,85 +406,101 @@ static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
 #endif
     }
     m[plane - 1u] &= 127u;
-    const int parity = __builtin_parityll(sum);
-    sum_out = parity;
-    int flip_pos = -1;
-    if (parity) {
-        // Wire-index tie-break (strictly < best_cost) matches select_top_weak_soft bit-exactly!
-        uint32_t best_cost = 128u;
-        uint32_t best_j = 0u;
+    return __builtin_parityll(sum);
+}
+
+// Equal costs keep the earliest wire index.
+static inline uint32_t weakest_soft(unsigned n, const int8_t *q) noexcept {
+    uint32_t best_cost = 128u;
+    uint32_t best_j = 0u;
 #if defined(__AVX512BW__)
-        const __m512i v127 = _mm512_set1_epi8(127);
-        __m512i v_best = _mm512_set1_epi8(int8_t(128));
-        for (unsigned j = 0; j < n; j += 64u) {
-            __m512i mag = _mm512_min_epu8(_mm512_abs_epi8(_mm512_loadu_si512(q + j)), v127);
-            uint64_t bits = _mm512_cmplt_epu8_mask(mag, v_best);
-            if (__builtin_expect(bits != 0ULL, 0)) {
-                do {
-                    uint32_t lane = ctz64(bits);
-                    bits &= bits - 1ULL;
-                    uint32_t c = clamp_abs_i8(q[j + lane]);
-                    if (c < best_cost) {
-                        best_cost = c;
-                        best_j = j + lane;
-                        if (best_cost == 0u) goto found_min;
-                        v_best = _mm512_set1_epi8(int8_t(best_cost));
-                    }
-                } while (bits != 0ULL);
-            }
+    const __m512i v127 = _mm512_set1_epi8(127);
+    __m512i v_best = _mm512_set1_epi8(int8_t(128));
+    for (unsigned j = 0; j < n; j += 64u) {
+        __m512i mag = _mm512_min_epu8(_mm512_abs_epi8(_mm512_loadu_si512(q + j)), v127);
+        uint64_t bits = _mm512_cmplt_epu8_mask(mag, v_best);
+        if (__builtin_expect(bits != 0ULL, 0)) {
+            do {
+                uint32_t lane = ctz64(bits);
+                bits &= bits - 1ULL;
+                uint32_t c = clamp_abs_i8(q[j + lane]);
+                if (c < best_cost) {
+                    best_cost = c;
+                    best_j = j + lane;
+                    if (best_cost == 0u) return best_j;
+                    v_best = _mm512_set1_epi8(int8_t(best_cost));
+                }
+            } while (bits != 0ULL);
         }
+    }
 #elif defined(__ARM_NEON)
-        for (unsigned j = 0; j < n; j += 64u) {
-            uint8x16_t a0 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j)));
-            uint8x16_t a1 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 16)));
-            uint8x16_t a2 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 32)));
-            uint8x16_t a3 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 48)));
-            uint8x16_t mn = vminq_u8(vminq_u8(a0, a1), vminq_u8(a2, a3));
-            if (__builtin_expect(vminvq_u8(mn) < best_cost, 0)) {
-                for (unsigned k = 0; k < 64u; ++k) {
-                    uint32_t c = clamp_abs_i8(q[j + k]);
-                    if (c < best_cost) {
-                        best_cost = c;
-                        best_j = j + k;
-                        if (best_cost == 0u) goto found_min;
-                    }
+    for (unsigned j = 0; j < n; j += 64u) {
+        uint8x16_t a0 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j)));
+        uint8x16_t a1 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 16)));
+        uint8x16_t a2 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 32)));
+        uint8x16_t a3 = vreinterpretq_u8_s8(vqabsq_s8(vld1q_s8(q + j + 48)));
+        uint8x16_t mn = vminq_u8(vminq_u8(a0, a1), vminq_u8(a2, a3));
+        if (__builtin_expect(vminvq_u8(mn) < best_cost, 0)) {
+            for (unsigned k = 0; k < 64u; ++k) {
+                uint32_t c = clamp_abs_i8(q[j + k]);
+                if (c < best_cost) {
+                    best_cost = c;
+                    best_j = j + k;
+                    if (best_cost == 0u) return best_j;
                 }
             }
         }
+    }
 #elif defined(__wasm_simd128__)
-        const v128_t v127 = wasm_i8x16_splat(127);
-        v128_t v_best = wasm_i8x16_splat(int8_t(128));
-        for (unsigned j = 0; j < n; j += 64u) {
-            v128_t a0 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j)), v127);
-            v128_t a1 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 16)), v127);
-            v128_t a2 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 32)), v127);
-            v128_t a3 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 48)), v127);
-            v128_t mn = wasm_u8x16_min(wasm_u8x16_min(a0, a1), wasm_u8x16_min(a2, a3));
-            if (__builtin_expect(wasm_v128_any_true(wasm_u8x16_lt(mn, v_best)), 0)) {
-                for (unsigned k = 0; k < 64u; ++k) {
-                    uint32_t c = clamp_abs_i8(q[j + k]);
-                    if (c < best_cost) {
-                        best_cost = c;
-                        best_j = j + k;
-                        if (best_cost == 0u) goto found_min;
-                        v_best = wasm_i8x16_splat(int8_t(best_cost));
-                    }
+    const v128_t v127 = wasm_i8x16_splat(127);
+    v128_t v_best = wasm_i8x16_splat(int8_t(128));
+    for (unsigned j = 0; j < n; j += 64u) {
+        v128_t a0 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j)), v127);
+        v128_t a1 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 16)), v127);
+        v128_t a2 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 32)), v127);
+        v128_t a3 = wasm_u8x16_min(wasm_i8x16_abs(wasm_v128_load(q + j + 48)), v127);
+        v128_t mn = wasm_u8x16_min(wasm_u8x16_min(a0, a1), wasm_u8x16_min(a2, a3));
+        if (__builtin_expect(wasm_v128_any_true(wasm_u8x16_lt(mn, v_best)), 0)) {
+            for (unsigned k = 0; k < 64u; ++k) {
+                uint32_t c = clamp_abs_i8(q[j + k]);
+                if (c < best_cost) {
+                    best_cost = c;
+                    best_j = j + k;
+                    if (best_cost == 0u) return best_j;
+                    v_best = wasm_i8x16_splat(int8_t(best_cost));
                 }
             }
         }
+    }
 #else
-        for (unsigned j = 0; j < n; ++j) {
-            uint32_t c = clamp_abs_i8(q[j]);
-            if (c < best_cost) {
-                best_cost = c;
-                best_j = j;
-                if (best_cost == 0u) break;
-            }
+    for (unsigned j = 0; j < n; ++j) {
+        uint32_t c = clamp_abs_i8(q[j]);
+        if (c < best_cost) {
+            best_cost = c;
+            best_j = j;
+            if (best_cost == 0u) break;
         }
+    }
 #endif
-#if defined(__AVX512BW__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
-    found_min:
+    return best_j;
+}
+
+// For a rejected first proposal, restore the original decisions for offer_list.
+template <class OfferFn>
+static __attribute__((noinline, aligned(64))) bool spc_planes_fast(
+    unsigned n, unsigned step, const Channel &y, uint8_t *m, int &sum_out, OfferFn &&offer_fn) noexcept {
+    sum_out = pack_planes(n, step, y, m);
+    int flip_pos = -1;
+    if (sum_out) {
+        uint32_t best_j;
+#if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
+        if (y.q8) {
+            uint32_t key;
+            select_top_weak_q8(y, int(n), 1, &key);
+            best_j = key & 65535u;
+        } else
 #endif
+            best_j = weakest_soft(n, y.soft);
         uint32_t inv = modinv_u32(step, n);
         flip_pos = int((inv * best_j) & (n - 1u));
         if (flip_pos < int(n - 1u))
@@ -509,10 +573,13 @@ static __attribute__((noinline)) bool decode(int n, const Channel &y, u8 *m, Gat
     const int limit = int(gate.cap);
     int sum = 0;
 #if BOBCAT_MAX_BLOCK > 256
-    const bool direct = y.soft && !gate.opts.known_mask;
+    bool direct = y.soft && !gate.opts.known_mask;
+#if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
+    direct = direct || (y.q8 && !gate.opts.known_mask);
+#endif
 #if defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__)
     if (direct && !greedy && n >= 512 && !(n & (n - 1))) {
-        if (spc_planes_fast(n, stride, y.soft, m, sum, [&](const u8 *v) { return gate.offer(v); }))
+        if (spc_planes_fast(n, stride, y, m, sum, [&](const u8 *v) { return gate.offer(v); }))
             return true;
     } else
 #endif
@@ -549,7 +616,12 @@ static __attribute__((noinline)) bool decode(int n, const Channel &y, u8 *m, Gat
 #if BOBCAT_MAX_BLOCK > 256
     if (direct) {
         u32 heap[64];
-        count = select_top_weak_soft(y.soft, n, limit, heap);
+#if BOBCAT_MAX_BLOCK > 2048 && BOBCAT_FEC_TU_ISA != 0
+        if (y.q8)
+            count = select_top_weak_q8(y, n, limit, heap);
+        else
+#endif
+            count = select_top_weak_soft(y.soft, n, limit, heap);
         u32 inv = modinv_u32(stride, n);
         for (int i = 0; i < count; ++i) {
             pos[i] = u16((inv * (heap[i] & 65535u)) % u32(n));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the public Bobcat 1.0 tagged BPSK panel. See BENCHMARKS.md for the build."""
+"""Run the public Bobcat 2.0 tagged BPSK panel. See BENCHMARKS.md for the build."""
 import argparse
 import csv
 from concurrent.futures import ThreadPoolExecutor

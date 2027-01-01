@@ -194,12 +194,6 @@ BOBCAT_API bobcat_status_t bobcat_fec_plan_init(
 BOBCAT_API bobcat_status_t bobcat_plan_info(
     const void *plan_buf, bobcat_plan_info_t *info_out);
 
-/* The standards library owns the C symbol bobcat_plan_init. Bit-FEC-only
- * translation units may use the short spelling. With both headers use
- * bobcat_fec_plan_init for Bit-FEC, independent of include order. */
-#ifndef BOBCAT_SOFT_DECISION_H
-#define bobcat_plan_init bobcat_fec_plan_init
-#endif
 BOBCAT_API bobcat_status_t bobcat_encode_with_plan(
     const void *plan_buf, const uint8_t *msg_bytes, uint8_t *codeword_bytes);
 BOBCAT_API bobcat_status_t bobcat_decode_soft_with_plan(

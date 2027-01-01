@@ -2,7 +2,7 @@
 
 For a standalone Bit-FEC build, set `BOBCAT_LIB_PATH` to the installed shared library and add `bindings/python` to `PYTHONPATH`. Use `from bobcat_ctypes import FecPlan` for reusable Bit-FEC plans. The full Python package also exports `bobcat.FecPlan` and `bobcat.wire_fingerprint`. The plan’s `decode_unverified` allocates scratch per call and returns a candidate that the application must verify.
 
-Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_2.0`, 23 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_2.0`, 67 C99 exports).
+Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_2.0`, 26 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_2.0`, 67 C99 exports).
 
 ```sh
 python3 -m pip install purrfec-bobcat

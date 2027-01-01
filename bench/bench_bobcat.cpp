@@ -6068,8 +6068,13 @@ int main(int argc, char **argv) {
                 if (cfg.baseline_fixture_mode) {
                     in_h.update(l0, sizeof(l0));
                 } else {
+                    // The pinned fixture hashes a 32-byte little-endian
+                    // record and its format discriminator independently of
+                    // the native bobcat_qrn_params_t layout and ABI cookie.
+                    constexpr uint32_t kQrnFixtureRecordBytes = 32u;
+                    constexpr uint32_t kQrnFixtureFormat = 65536u;
                     const uint32_t qrn_cfg_words[14] = {
-                        32u, 0x00010000u, qp.symbols, qp.tones,
+                        kQrnFixtureRecordBytes, kQrnFixtureFormat, qp.symbols, qp.tones,
                         qp.pilots, qp.floor_q24, qp.nominal_q24, 0u,
                         vp.k, vp.rate, vp.control, vp.session,
                         vp.sequence, 0u

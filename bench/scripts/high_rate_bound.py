@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Bobcat 1.0
+# Bobcat 2.0
 # SPDX-License-Identifier: BSD-3-Clause
 """Numerical single-output converse at the short edge of the 31/32 band."""
 

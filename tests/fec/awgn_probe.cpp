@@ -1,4 +1,4 @@
-// Bobcat 1.0 deterministic BPSK channel sample. This is a host test only.
+// Bobcat 2.0 deterministic BPSK channel sample. This is a host test only.
 // SPDX-License-Identifier: BSD-3-Clause
 #ifdef NDEBUG
 #error "Channel measurement requires assertions"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic table generator for M1 bobcat_golay_short (src/generated/short_codes.inc).
+"""Deterministic table generator for bobcat_golay_short (src/soft_decision/generated/short_codes.inc).
 
 Generates and self-verifies immutable lookup tables for all 8 BOBCAT_SHORT_* profiles:
   1. BOBCAT_SHORT_M17       (24,12) Extended Golay 0xc75 + Turyn (A0,A1,A2)/(H,T) maps
@@ -13,6 +13,7 @@ Generates and self-verifies immutable lookup tables for all 8 BOBCAT_SHORT_* pro
 """
 
 from __future__ import annotations
+import argparse
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
@@ -195,6 +196,9 @@ def fmt_array(ctype: str, name: str, vals: Sequence[int], hex_width: int = 0, pe
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Check the generated include without writing it")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
 
     # 1. M17 Extended Golay (24,12), g = 0xc75
@@ -508,8 +512,14 @@ def main() -> None:
         out += fmt_array("uint16_t", f"kTrellis{nm}BridgeSrc0", tr["bridge_src0"], 0, 16)  # type: ignore[arg-type]
         out += fmt_array("uint16_t", f"kTrellis{nm}BridgeSrc1", tr["bridge_src1"], 0, 16)  # type: ignore[arg-type]
 
-    inc_path = root / "src/generated/short_codes.inc"
-    inc_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    inc_path = root / "src/soft_decision/generated/short_codes.inc"
+    generated = "\n".join(out) + "\n"
+    if args.check:
+        if inc_path.read_text(encoding="utf-8") != generated:
+            raise SystemExit(f"Generated table differs from {inc_path}")
+        print(f"PASS: {inc_path} matches the generator")
+        return
+    inc_path.write_text(generated, encoding="utf-8")
     print(f"Generated {inc_path} ({inc_path.stat().st_size} bytes) cleanly.")
 
 

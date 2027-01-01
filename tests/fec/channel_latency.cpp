@@ -1,4 +1,4 @@
-// Bobcat 1.0 noisy frame replay. The host loads a message and signed observations.
+// Bobcat 2.0 noisy frame replay. The host loads a message and signed observations.
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 #ifdef __wasm__

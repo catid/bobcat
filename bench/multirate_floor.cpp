@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 // Independent BPSK/AWGN panel. The callback knows only the framing keys
 // and the frame identifier. Compare the payload separately after admission.

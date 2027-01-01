@@ -4,7 +4,7 @@ Choose a Go package by the format you receive. Both packages use cgo and provide
 
 | Import path | Native API | Use it for |
 | --- | --- | --- |
-| `github.com/catid/bobcat/bindings/go/bobcat` | `BOBCAT_2.0`, 23 C99 exports | Bit frames with 1 ≤ k ≤ n ≤ 65,536, channel helpers and Sip40 |
+| `github.com/catid/bobcat/bindings/go/bobcat` | `BOBCAT_2.0`, 26 C99 exports | Bit frames with 1 ≤ k ≤ n ≤ 65,536, channel helpers and Sip40 |
 | `github.com/catid/bobcat/bindings/go/bobcat/softdecision` | `BOBCAT_2.0`, 67 C99 exports | Standard formats such as Reed–Solomon, Golay, QR and HF radio |
 
 ## Building the native archives

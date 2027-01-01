@@ -4,7 +4,7 @@ Use this crate to call the two C99 interfaces of [Bobcat 2.0.0](https://github.c
 
 | Header | Availability | C99 symbols | Entry points |
 | --- | --- | ---: | --- |
-| `bobcat/bobcat.h` | Always enabled | 23 · `BOBCAT_2.0` | `bobcat_encode`, `bobcat_decode_soft`, `bobcat_decode_hard`, scratch sizing and framing |
+| `bobcat/bobcat.h` | Always enabled | 26 · `BOBCAT_2.0` | `bobcat_encode`, `bobcat_decode_soft`, `bobcat_decode_hard`, scratch sizing and framing |
 | `bobcat/soft_decision.h` | Default feature `soft-decision` | 67 · `BOBCAT_2.0` | Contexts, plans, standard codecs and `bobcat_verify` |
 
 For safe borrowed slices, 64-byte-aligned `FecScratch` / `Workspace`, and `Result` wrappers, use [`purrfec-bobcat`](../bobcat/README.md).

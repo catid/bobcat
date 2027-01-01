@@ -1,6 +1,8 @@
 // Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
-// Offline distance check for the long sparse codes. Link no library.
+// Offline weight-four census for generated 16-layer High graphs.
+// The projection and degree argument here is specific to that family.
+// The high-rate CTest checks the stored PEG graphs separately. Link no library.
 #include <bobcat/bobcat.h>
 #include "../../src/fec/detail/fec_platform.hpp"
 #if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
@@ -73,7 +75,9 @@ struct Graph {
     int min_row = 0, max_row = 0;
     Word visits = 0;
     Graph(int n_, int k_) : n(n_), k(k_), col(n), rows(n - k) {
-        require(n <= 65536 && !high::algebraic(n, k));
+        namespace v2 = bobcat::fec_detail::v2;
+        require(v2::classify(n, k) == v2::Engine::High);
+        require(v2::mode(v2::Engine::High, n, k) == v2::Mode::Generated);
         high::Matrix g(n, k);
         int units = 0;
         std::vector<Id> types;
@@ -207,7 +211,9 @@ int main() {
               "three_checks_only,first_a,first_b,first_c,first_d,all_pairs_checked");
     auto visit = [](int n, int p) {
         int k = n - p;
-        if (high::algebraic(n, k))
+        namespace v2 = bobcat::fec_detail::v2;
+        const auto engine = v2::classify(n, k);
+        if (engine != v2::Engine::High || v2::mode(engine, n, k) != v2::Mode::Generated)
             return;
         Graph graph(n, k);
         auto z = graph.count(false);

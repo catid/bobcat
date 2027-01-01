@@ -1,4 +1,4 @@
-// Bobcat 1.0 public decode measurements. Host channel and client code only.
+// Bobcat 2.0 public decode measurements. Host channel and client code only.
 // SPDX-License-Identifier: BSD-3-Clause
 #include <stdint.h>
 

@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 const fs=require('node:fs');
 const mod=new WebAssembly.Module(fs.readFileSync(process.argv[2]));
 if(WebAssembly.Module.imports(mod).length)throw Error('Unexpected imports');

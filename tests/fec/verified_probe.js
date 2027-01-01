@@ -1,4 +1,4 @@
-// Bobcat 1.0 timing client for an unmodified public wasm32 module.
+// Bobcat 2.0 timing client for an unmodified public wasm32 module.
 // SPDX-License-Identifier: BSD-3-Clause
 'use strict';
 const assert = require('node:assert/strict');

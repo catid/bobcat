@@ -75,4 +75,4 @@ For application-defined CRC, MAC, or header checks, pass a Rust closure to `deco
 
 The default `soft-decision` feature exposes the 67-export `BOBCAT_2.0` library through `purrfec_bobcat::soft_decision`. Use `Context`, `Plan` and `Workspace` for standard formats including Reed–Solomon, Golay, Viterbi, LDPC, BLE, RFID and QR.
 
-Set `default-features = false` to compile and link only the standalone `23`-symbol `BOBCAT_2.0` core.
+Set `default-features = false` to compile and link only the standalone `26`-symbol `BOBCAT_2.0` core.

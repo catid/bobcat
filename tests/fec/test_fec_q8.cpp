@@ -26,6 +26,48 @@ int level;
     std::abort(); \
 } } while (0)
 
+// Exercise the same converter as the translation units, including forced
+// scales that the public automatic selector would avoid at the rails.
+#define BOBCAT_FEC_TU_ISA 1
+#include "../../src/fec/detail/fec_bf_rescale.inl"
+#undef BOBCAT_FEC_TU_ISA
+
+int reference_scale(int peak) {
+    int s = 4;
+    while (peak && s < 10 && peak * (2 << s) <= 120 * 256) ++s;
+    return s;
+}
+
+int8_t reference_narrow(int x, int s) {
+    const int mag = std::min(127, (std::abs(x) * (1 << s) + 128) / 256);
+    return int8_t(x < 0 ? -mag : mag);
+}
+
+void check_scales() {
+    alignas(64) static int16_t src[65538];
+    alignas(64) static int8_t dst[65538];
+    for (int i = 0; i < 65536; ++i) {
+        const int x = i - 32768;
+        src[i + 1] = int16_t(x);
+        CHECK(bf::select_scale(src + i + 1, 1) == reference_scale(std::abs(x)));
+        for (int shift = 0; shift <= 6; ++shift) {
+            const int mag = (std::abs(x) + (1 << shift) / 2) >> shift;
+            CHECK(bf::rescale(x, shift) == (x < 0 ? -mag : mag));
+        }
+    }
+    for (int s = 4; s <= 10; ++s) {
+        level = s;
+        for (int tail = 0; tail < 8; ++tail) {
+            const int cnt = 65536 - tail;
+            dst[0] = dst[cnt + 1] = -128;
+            bf::convert(src + 1, cnt, int8_t(s), dst + 1);
+            CHECK(dst[0] == -128 && dst[cnt + 1] == -128);
+            for (int i = 1; i <= cnt; ++i)
+                CHECK(dst[i] == reference_narrow(src[i], s));
+        }
+    }
+}
+
 bool expected(std::span<const uint8_t> x, uint32_t bits) noexcept {
     return k == bits && x.size() == bobcat::packed_bytes(k) && !std::memcmp(x.data(), msg, x.size());
 }
@@ -225,6 +267,73 @@ void mixed(uint32_t nn, uint32_t kk) {
     }
 }
 
+#if BOBCAT_MAX_BLOCK > 2048
+struct Trace {
+    unsigned count = 0;
+    bool record = false;
+};
+
+bool compare_offer(const uint8_t *p, uint32_t bits, void *opaque) {
+    auto &trace = *static_cast<Trace *>(opaque);
+    CHECK(bits == k && trace.count < 64);
+    auto *slot = storage + 8192 * trace.count++;
+    if (trace.record)
+        std::memcpy(slot, p, bobcat_packed_bytes(k));
+    else
+        CHECK(!std::memcmp(p, slot, bobcat_packed_bytes(k)));
+    return false;
+}
+
+void streamed_spc(uint32_t length, int peak, unsigned budget, uint32_t policy) {
+    n = length;
+    k = n - 1;
+    flags = policy;
+    level = peak;
+    const int s = reference_scale(peak);
+    auto *src = samples + 1;
+    for (uint32_t i = 0; i < n; ++i) {
+        // Cover both signs of every rounding threshold, and equal minima
+        // on opposite sides of a tile boundary with odd parity.
+        int v = peak == 32768 ? int((i * 379u) & 65535u) - 32768 : peak;
+        if (peak != 32768 && peak && (i == 2047 || i == 2048))
+            v = i == 2047 ? -8 : 8;
+        src[i] = int16_t(v);
+        bytes[i] = reference_narrow(v, s);
+    }
+    std::memcpy(snapshot, samples, sizeof(samples));
+    auto opts = bobcat_decode_opts_default();
+    opts.flags = policy;
+    opts.max_verify_calls = budget;
+    opts.verify_cb = compare_offer;
+    const auto size = bobcat_scratch_bytes(n, k, opts.effort, flags);
+    CHECK(size == 8192);
+    alignas(64) static uint8_t tiny[8192 + 128];
+    for (auto isa : {BOBCAT_ISA_SCALAR, BOBCAT_ISA_SSSE3, BOBCAT_ISA_AVX2,
+                     BOBCAT_ISA_AVX512, BOBCAT_ISA_NEON, BOBCAT_ISA_AUTO}) {
+        opts.isa = isa;
+        for (bool q8 : {false, true}) {
+            std::memset(tiny, 0x65, sizeof(tiny));
+            std::memset(out, 0xda, sizeof(out));
+            Trace trace{0, isa == BOBCAT_ISA_SCALAR && !q8};
+            opts.verify_ctx = &trace;
+            bobcat_diag_t diag{};
+            const auto rc = q8
+                ? bobcat_decode_soft_q8(n, k, src, &opts, tiny + 64, size, out, &diag)
+                : bobcat_decode_soft(n, k, bytes, &opts, tiny + 64, size, out, &diag);
+            if (rc == BOBCAT_ERR_UNSUPPORTED_ISA && isa != BOBCAT_ISA_AUTO && isa != BOBCAT_ISA_SCALAR)
+                continue;
+            CHECK(rc == BOBCAT_ERR_BUDGET_EXHAUSTED);
+            CHECK(diag.verify_calls == budget && trace.count == budget);
+            CHECK(diag.flags_out & BOBCAT_DIAG_FLAG_BUDGET_HIT);
+            CHECK(std::all_of(out, out + sizeof(out), [](uint8_t v) { return v == 0xda; }));
+            CHECK(!std::memcmp(samples, snapshot, sizeof(samples)));
+            for (unsigned i = 0; i < 64; ++i)
+                CHECK(tiny[i] == 0x65 && tiny[64 + size + i] == 0x65);
+        }
+    }
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -237,6 +346,16 @@ int main() {
         {65536, 32769}, {65536, 63488}, {65536, 65535}, {65536, 65536}
     };
     n = k = 1;
+    check_scales();
+#if BOBCAT_MAX_BLOCK > 2048
+    for (auto policy : {0u, bobcat::kFlagLowRam32K}) {
+        for (int peak : {0, 30, 60, 120, 240, 480, 960, 961, 32768})
+            streamed_spc(65536, peak, 64, policy);
+        streamed_spc(65535, 960, 64, policy);
+        streamed_spc(4096, 32768, 1, policy);
+    }
+    n = k = 1;
+#endif
     const uint8_t pin[] = {1};
     bobcat::Options opts;
     opts.known_mask = opts.known_bits = pin;

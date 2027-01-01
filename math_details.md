@@ -92,7 +92,7 @@ For array sizes and the minimum number of looks, see [the companion guide](docs/
 
 ## 4. Which function implements it?
 
-For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**23** exported functions under `@@BOBCAT_2.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
+For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**26** exported functions under `@@BOBCAT_2.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
 
 | Bit API group | C functions after `bobcat_` |
 | --- | --- |

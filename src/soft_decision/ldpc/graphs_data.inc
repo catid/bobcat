@@ -1,5 +1,4 @@
-// Auto-generated clean-room CSR & systematic generator tables for BOBCAT_1.0 M3-A LDPC_HF.
-// Verified against all 16 H & G SHA-256 digests in docs/plans/BOBCAT_ROADMAP.md Section 3.6.
+// Auto-generated clean-room CSR & systematic generator tables for BOBCAT_2.0 LDPC_HF.
 
 static constexpr uint8_t kMsk80ColOrder[128] = {
       0u,   1u,   2u,   3u,   4u,   5u,   6u,   7u,   8u,   9u,  10u,  11u,  12u,  13u,  14u,  15u,

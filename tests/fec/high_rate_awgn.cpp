@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 // Standalone AWGN measurement driver. Link against libbobcat_static.a.
 #include <bobcat/bobcat.h>

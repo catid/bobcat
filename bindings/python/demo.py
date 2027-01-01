@@ -36,10 +36,10 @@ def main() -> int:
         f"detected ISA: {bobcat.isa_name(bobcat.detected_isa())})"
     )
 
-    # 0. Primary Bobcat 1.0 arbitrary-(n_bits, k_bits) Bit-FEC + SipHash-40 authentication
+    # 0. Primary Bobcat 2.0 arbitrary-(n_bits, k_bits) Bit-FEC + SipHash-40 authentication
     mac_key = bytes(range(0x10, 0x20))
     whiten_key = bytes(range(0x90, 0xA0))
-    payload = b"Bobcat 1.0 arbitrary-(n, k) Bit-FEC!"  # 36 B = 288 bits -> k_bits = 328, n_bits = 656
+    payload = b"Bobcat 2.0 arbitrary-(n, k) Bit-FEC!"  # 36 B = 288 bits -> k_bits = 328, n_bits = 656
     n_bits, k_bits = 656, 328
     framed = bobcat.sip40_seal(n_bits, k_bits, 1, mac_key, whiten_key, payload)
     cw_fec = bobcat.encode(n_bits, k_bits, framed)
@@ -56,9 +56,9 @@ def main() -> int:
         sip40=(1, mac_key, whiten_key),
     )
     rec_payload = bobcat.sip40_open(n_bits, k_bits, 1, mac_key, whiten_key, rec_framed)
-    _require(rec_payload == payload and fec_diag.verified, "Bobcat 1.0 Bit-FEC + SipHash-40 recovery")
+    _require(rec_payload == payload and fec_diag.verified, "Bobcat 2.0 Bit-FEC + SipHash-40 recovery")
     print(
-        f"[0] Bobcat 1.0 ({n_bits},{k_bits}) FEC : recovered {rec_payload!r} "
+        f"[0] Bobcat 2.0 ({n_bits},{k_bits}) FEC : recovered {rec_payload!r} "
         f"(verify_calls={fec_diag.verify_calls}, isa={bobcat.isa_name(fec_diag.isa_used)})"
     )
 

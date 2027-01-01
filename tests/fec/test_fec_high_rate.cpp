@@ -892,65 +892,84 @@ void four_columns() {
 }
 
 void geometry() {
+    namespace v2 = bobcat::fec_detail::v2;
     auto pad = [](int n) { return (n + 7) & ~7; };
     int max_full = 0, max_low = 0;
-    int compressed = 0, packed = 0, borrowed = 0;
+    int compressed = 0, packed = 0, borrowed = 0, fallback = 0, peg = 0, expanded = 0;
     uint64_t count = 0;
-    for (int p = 80; p <= 4096; ++p) {
-        for (int n = std::max(2049, 16 * p - 7); n <= 65536; ++n) {
-            int k = n - p, slots = p > 256 || n > 16384 ? 1 : std::min(64, 32768 / bytes(k));
-            if (high::algebraic(n, k))
-                continue;
+    for (int n = 641; n <= 65536; ++n) {
+        const int last = n <= 1024 ? (n + 4) / 5 : n <= 2048 ? n / 8 - 1 : (n + 7) / 16;
+        for (int p = int(v2::p_alg(n)); p <= last; ++p) {
+            const int k = n - p;
+            CHECK(v2::classify(n, k) == v2::Engine::High);
             high::Matrix g(n, k);
-            int capacity = (g.extended() ? 128 : 96) * g.z * g.z;
-            CHECK(g.hubs <= capacity && g.triples <= capacity && g.blocks - g.hubs - g.triples <= capacity);
-            CHECK(!g.extended() || (g.lag && g.blocks == g.hubs + g.triples));
-            CHECK(g.lag || g.blocks == g.hubs + g.triples);
-            int roomy = pad(bytes(n)) + pad(slots * bytes(k)) + pad(4 * g.links()) + pad(2 * n) +
-                        pad(g.edges()) + 8 * g.width(0);
-            int tight = pad(bytes(n)) + 2 * pad(3 * p) + (g.blocks + 16 > 1024 ? 2 * pad(p) : 0);
-            CHECK(g.hubs > 0 && g.triples >= 0 && g.hubs + g.triples <= g.blocks);
-            CHECK(roomy <= int(sizeof full) && tight <= int(sizeof small));
-            if (n <= 8192 && p <= 512) {
-                int w = g.width(0);
-                int entries = g.data_links() + (16 * g.blocks - g.data_links()) / (255 / w);
-                int exact = pad(bytes(n)) + 2 * n + pad(g.edges()) + 8 * w + pad(entries);
-                int split = g.hubs * g.z;
-                int lite = pad(bytes(n)) + pad(2 * split) + pad(n - split) + pad((g.edges() + 1) / 2 + 16);
-                int a = (g.hubs + 15) / 16, b = (g.triples + 15) / 16;
-                int c = (g.blocks - g.hubs - g.triples + 15) / 16;
-                if (p < 128) {
-                    CHECK(g.blocks <= 1204 && g.hubs <= 205 && g.triples <= 542);
-                    CHECK(g.blocks - g.hubs - g.triples <= 470);
-                } else {
-                    CHECK(g.blocks <= 1008 && g.hubs <= 202 && g.blocks - g.hubs <= 847);
-                    CHECK(g.hubs <= 544 && g.triples <= 544 && g.blocks - g.hubs - g.triples <= 544);
-                }
-                CHECK(a + b + c <= 77 && 13 * a + 3 * b + 4 * c + 2 + g.lag <= 394);
-                bool borrow = lite > int(sizeof small);
-                int moving = borrow ? pad(bytes(n)) : 0;
-                int queue = borrow ? 248 : p <= 256 ? 375 : 280;
-                if (p <= 256 && n <= 5120 && exact <= int(sizeof small)) {
-                    CHECK(!borrow);
-                    ++compressed;
-                    queue = 416;
-                } else {
-                    CHECK(lite - moving <= int(sizeof small));
-                    CHECK(pad(bytes(n)) + pad(2 * split) + pad(n - split) + 2 * n <= int(sizeof small));
-                    if (borrow)
-                        ++borrowed;
-                    ++packed;
-                }
-                CHECK(pad(bytes(k)) + moving + pad(4 * queue) + pad(4 * (queue + 2)) <= 4096);
+            const int bridges = g.blocks - g.hubs - g.triples;
+            CHECK(g.hubs > 0 && g.triples >= 0 && bridges >= 0 && g.z > 0);
+            CHECK(g.L <= high::Matrix::max_layers && g.start(g.L) == p);
+            if (g.peg) {
+                ++peg;
+                CHECK(!g.expanded && !g.lag);
+            } else {
+                expanded += g.expanded;
+                CHECK(g.L == 16 && g.hub_degree == 13);
+                CHECK(g.hubs <= g.period(0) * g.z * g.z);
+                if (g.triples)
+                    CHECK(g.triples <= g.period(g.hubs) * g.z * g.z);
+                if (bridges)
+                    CHECK(bridges <= g.period(g.hubs + g.triples) * g.z * g.z);
             }
+
+            // Account for the largest multi-candidate arena and the
+            // streaming alternative available for every compact layout.
+            const int slots = p > 256 || n > 16384 ? 1 : std::min(64, 32768 / bytes(k));
+            const int word = pad(bytes(n)), width = g.width(0);
+            const int roomy = word + pad(slots * bytes(k)) + pad(4 * g.links()) + pad(2 * n) +
+                              pad(g.edges()) + 8 * width;
+            const int tight = word + 2 * pad(3 * p) + (g.blocks + g.L > 1024 ? 2 * pad(p) : 0);
+            CHECK(roomy <= int(sizeof full) && tight <= int(sizeof small));
             max_full = std::max(max_full, roomy);
             max_low = std::max(max_low, tight);
             ++count;
+
+            if (n > 8192 || p > 512)
+                continue;
+            // Packed::run checks the actual layer occupancy. A column
+            // contributes at most one entry to any given layer.
+            int peak = g.blocks;
+            if (g.peg || g.blocks + 2 + g.lag > 394) {
+                int rows[high::Matrix::max_layers]{};
+                for (int c = 0; c < g.blocks; ++c) {
+                    int copy;
+                    auto bits = g.layers(c, copy);
+                    CHECK((bits >> g.L) == 0 && __builtin_popcount(bits) == g.degree(c * g.z));
+                    for (; bits; bits &= bits - 1)
+                        ++rows[__builtin_ctz(bits)];
+                }
+                peak = *std::max_element(rows, rows + g.L);
+            }
+            const int split = g.hubs * g.z;
+            const int lite = pad(2 * split) + pad(n - split) + pad((g.edges() + 1) / 2 + 16);
+            const int moving = word + lite > int(sizeof small) ? word : 0;
+            const int entries = g.data_links() + (g.L * g.blocks - g.data_links()) / (255 / width);
+            const int exact = 2 * n + pad(g.edges()) + 8 * width + pad(entries);
+            const int available = int(sizeof small) - word + moving;
+            const bool precise = n <= 5120 && p <= 256 && exact <= available;
+            if (peak + 2 + g.lag > 394 || (!precise && lite > available)) {
+                ++fallback;
+                continue;
+            }
+            const int budget = n <= 6144 ? 28 : moving ? 48 : 64;
+            CHECK(pad(bytes(k)) + moving + pad(4 * budget) + pad(4 * (budget + 2)) <= 4096);
+            compressed += precise;
+            packed += !precise;
+            borrowed += moving != 0;
         }
     }
-    CHECK(count == 126244864 && compressed && packed && borrowed);
-    std::printf("%llu graph layouts, peak %d bytes for layered state and %d for streaming state\n",
-                static_cast<unsigned long long>(count), max_full, max_low);
+    std::printf("%llu High layouts (%d PEG, %d expanded), peak %d layered and %d streaming bytes, "
+                "%d compressed, %d packed, %d borrowed, %d fallback\n",
+                static_cast<unsigned long long>(count), peg, expanded, max_full, max_low,
+                compressed, packed, borrowed, fallback);
+    CHECK(count == 127813850 && peg == 6 && expanded && compressed && packed && borrowed);
 }
 } // namespace
 

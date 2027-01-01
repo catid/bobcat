@@ -2,9 +2,9 @@
 """Holdout Clopper-Pearson calibrated cell table generator & verifier (BOBCAT_2.0).
 
 Modes:
-  python3 tools/gen_cells.py                      # Verify data/calibration.json & emit src/generated/cell_bounds.inc
+  python3 tools/gen_cells.py                      # Verify data/calibration.json & emit src/soft_decision/generated/cell_bounds.inc
   python3 tools/gen_cells.py --self-test          # Verify 100-digit Decimal Clopper-Pearson, SHA-256 & spec injectivity
-  python3 tools/gen_cells.py --bootstrap          # Emit bootstrap src/generated/cell_bounds.inc before holdout run
+  python3 tools/gen_cells.py --bootstrap          # Emit bootstrap src/soft_decision/generated/cell_bounds.inc before holdout run
   python3 tools/gen_cells.py --emit-runner-table PATH
   python3 tools/gen_cells.py --ingest RAW_JSON    # Ingest measured Box-Muller holdout counts & emit JSON + .inc
 """
@@ -208,7 +208,7 @@ def canonical_experiment_sha256(s: Dict[str, Any], n_trials_override: int | None
     return hashlib.sha256(preimage).hexdigest()
 
 
-# --- Lossless structural DecoderCellSpec constructors (mirror src/verify/cell_registry.hpp) ---
+# --- Lossless structural DecoderCellSpec constructors (mirror src/soft_decision/verify/cell_registry.hpp) ---
 
 def spec_rs1b(
     n: int,
@@ -1538,8 +1538,8 @@ def main() -> None:
             rec["u_hi_q48"] = u_hi
             rec["calibration_id"] = canonical_calibration_id(rec)
             boot_cells.append(rec)
-        emit_cell_bounds_inc(boot_cells, root / "src/generated/cell_bounds.inc")
-        print(f"Bootstrapped {len(boot_cells)} unmeasured cells into src/generated/cell_bounds.inc")
+        emit_cell_bounds_inc(boot_cells, root / "src/soft_decision/generated/cell_bounds.inc")
+        print(f"Bootstrapped {len(boot_cells)} unmeasured cells into src/soft_decision/generated/cell_bounds.inc")
         return
 
     if args.ingest is not None:
@@ -1561,7 +1561,7 @@ def main() -> None:
         (root / "data/calibration.json").write_text(
             json.dumps(cal_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-        emit_cell_bounds_inc(enriched, root / "src/generated/cell_bounds.inc")
+        emit_cell_bounds_inc(enriched, root / "src/soft_decision/generated/cell_bounds.inc")
         print(
             f"Ingested {len(enriched)} measured cells ({cal_doc['total_trials']:,} trials, "
             f"{cal_doc['total_bit_flips']:,} AWGN bit flips, {cal_doc['total_forced_erasures']:,} forced erasures) "
@@ -1614,7 +1614,7 @@ def main() -> None:
         if q_cell < s["odds_bits"] * 65536:
             raise RuntimeError(f"{s['profile']}: Q_cell < odds_bits")
 
-    emit_cell_bounds_inc(cells, root / "src/generated/cell_bounds.inc")
+    emit_cell_bounds_inc(cells, root / "src/soft_decision/generated/cell_bounds.inc")
     print(f"Verified {len(cells)} measured cells in data/calibration.json & emitted cell_bounds.inc")
 
 

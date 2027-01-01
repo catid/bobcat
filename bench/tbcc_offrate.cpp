@@ -1,4 +1,4 @@
-// Bobcat 1.0 deterministic BPSK sensitivity benchmark. Host code only.
+// Bobcat 2.0 deterministic BPSK sensitivity benchmark. Host code only.
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 #include <algorithm>
