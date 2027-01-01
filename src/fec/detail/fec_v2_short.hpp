@@ -34,11 +34,20 @@ inline constexpr void flip_bit(u8 *buf, int i) noexcept {
 inline constexpr int parity32(u32 a) noexcept {
     return __builtin_parity(a);
 }
-inline constexpr int ctz32(u32 x) noexcept {
-    return __builtin_ctz(x);
-}
+// All callers remove zero before scanning. Keep BMI1 out of the
+// baseline translation unit, including compiler encodings of rep bsf.
 inline constexpr int ctz64(u64 x) noexcept {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    if (!__builtin_is_constant_evaluated()) {
+        u64 i;
+        __asm__("bsf{q %1, %0| %0, %1}" : "=r"(i) : "r"(x) : "cc");
+        return int(i);
+    }
+#endif
     return __builtin_ctzll(x);
+}
+inline constexpr int ctz32(u32 x) noexcept {
+    return ctz64(x);
 }
 inline constexpr int msb64(u64 x) noexcept {
     return 63 - __builtin_clzll(x);
@@ -47,7 +56,12 @@ inline constexpr int gcd_i(int a, int b) noexcept {
     while (b) { int c = a % b; a = b; b = c; }
     return a;
 }
-__attribute__((noinline)) inline int stride_n(int n) noexcept {
+#if defined(__wasm__)
+__attribute__((noinline))
+#else
+__attribute__((always_inline))
+#endif
+inline int stride_n(int n) noexcept {
     if (n <= 1) return 1;
     int s = (618034ULL * n / 1000000) | 1;
     if (s >= n) s = 1;

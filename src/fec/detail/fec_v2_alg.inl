@@ -125,7 +125,7 @@ struct DualOsd {
             if (verified) gate.stage = static_cast<bobcat_effort_t>(e);
             const int budget = verified ? smaller(cap, (p <= 12) ? smaller(64, 16 << e) : kBudgets[e]) : 1;
             const int span = (p <= 4) ? n_free : smaller(n_free, kSpans[e]);
-            const bool widen = (p > 24 && (e == 3 || cap == 1));
+            const bool widen = (p > 24 && (e == 3 || !verified));
             const int triples = widen ? 144 : span;
             const int fourth = widen ? 80 : kFourths[e];
 

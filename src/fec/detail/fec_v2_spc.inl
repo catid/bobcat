@@ -504,7 +504,7 @@ static __attribute__((noinline)) bool offer_list(int k, int sum, int U, const u1
     return false;
 
 }
-static __attribute__((noinline)) bool decode(int n, Channel y, u8 *m, Gate &gate, bool greedy) noexcept {
+static __attribute__((noinline)) bool decode(int n, const Channel &y, u8 *m, Gate &gate, bool greedy) noexcept {
     const int k = n - 1, stride = stride_n(n);
     const int limit = int(gate.cap);
     int sum = 0;

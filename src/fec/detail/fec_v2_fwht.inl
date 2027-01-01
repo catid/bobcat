@@ -30,7 +30,7 @@ struct Scratch {
 static_assert(sizeof(Scratch) <= 32768);
 
 
-static __attribute__((noinline)) void ranker(Scratch *s, Channel q, int n, int k,
+static __attribute__((noinline)) void ranker(Scratch *s, const Channel &q, int n, int k,
                                              const u16 *c, int period) noexcept {
     auto &l = s->list;
     l.count = 0;
@@ -164,7 +164,7 @@ static __attribute__((noinline)) void ranker(Scratch *s, Channel q, int n, int k
         for (; i < b; ++i) l.put(-s->v[i], i + hi);
     }
 }
-static __attribute__((noinline)) bool decode_fwht(int n, int k, Channel q, uint8_t *arena,
+static __attribute__((noinline)) bool decode_fwht(int n, int k, const Channel &q, uint8_t *arena,
                                                   Gate &gate, bool greedy, const uint8_t *cache) noexcept {
     FwhtPlan w;
     if (cache) __builtin_memcpy(&w, cache, sizeof(w));

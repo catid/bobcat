@@ -12,7 +12,7 @@ static inline int iabs(int x) noexcept { return x < 0 ? -x : x; }
 // Both the transform and the trellis use full-width integer sums.
 // The trellis scatters its last incomplete repeat separately.
 static __attribute__((noinline)) void fold_channel(
-    Channel y, int count, int period, int *sum) noexcept {
+    const Channel &y, int count, int period, int *sum) noexcept {
     __builtin_memset(sum, 0, period * sizeof(int));
     for (int j = 0; j < count; j += period) {
         const int n = smaller(period,count-j);
@@ -55,7 +55,7 @@ static __attribute__((noinline)) void fold_channel(
 } // namespace short_impl
 
 static __attribute__((noinline)) void short_decode(
-    int n, int k, Channel y, uint8_t *arena, Gate &gate, bool low, bool greedy,
+    int n, int k, const Channel &y, uint8_t *arena, Gate &gate, bool low, bool greedy,
     const uint8_t *cache) noexcept {
     using namespace short_impl;
     switch (v2::classify(n,k)) {

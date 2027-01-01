@@ -490,7 +490,7 @@ struct FoldedObs {
         }
         return o;
     }
-    __attribute__((noinline)) bool init(Channel y, bool greedy, u8 *msg) {
+    __attribute__((noinline)) bool init(const Channel &y, bool greedy, u8 *msg) {
         u8 hard[kPeriod];
         bool clean = true;
         for (int i=0;i<w.period;++i) {
@@ -507,7 +507,7 @@ struct FoldedObs {
         }
         return false;
     }
-    void fold(Channel y, int *sum) {
+    void fold(const Channel &y, int *sum) {
         const int cutoff = w.n - w.n % w.period;
         fold_channel(y,cutoff,w.period,sum);
         for (int j=cutoff;j<w.n;++j) sum[w.mother_slot(j)] += y[j];
@@ -814,7 +814,7 @@ struct Engine {
         static constexpr int kBase[4]   = {98, 103, 109, 114};
 
         const bool verified = gate.opts.verify_cb != nullptr;
-        const int cap = verified ? kLimits[mode] : 1;
+        const int cap = verified ? (compact && !w.r ? 2 << mode : kLimits[mode]) : 1;
         // Match Bobcat 1.0 seam_count scaling: v=10 -> 48..96, v=12 -> 24..60
         K = (w.v <= 10) ? smaller(256, smaller(s, (12 + 4 * mode) * (4096 / s)))
                         : smaller(256, 24 + 12 * mode);
@@ -973,23 +973,31 @@ struct CompactList {
     Entry items[64];
     int count = 0, cap = 64, kbytes = 0;
 
-    void add(int cost, const u8 *msg) noexcept {
+    __attribute__((noinline)) void add(int cost, const u8 *msg) noexcept {
         if (count == cap && items[cap - 1].cost <= cost) return;
-        for (int i = 0; i < count; ++i) {
-            if (!__builtin_memcmp(items[i].msg, msg, size_t(kbytes))) {
-                if (cost < items[i].cost) {
-                    items[i].cost = cost;
-                    while (i && items[i - 1].cost > cost) { swap_val(items[i], items[i - 1]); --i; }
-                }
-                return;
-            }
-        }
+        // Each message has a unique re-encoded score, independent
+        // of which seam produced it.
+        for (int i = 0; i < count; ++i)
+            if (!__builtin_memcmp(items[i].msg, msg, size_t(kbytes))) return;
         int j = (count < cap) ? count++ : (cap - 1);
         while (j && items[j - 1].cost > cost) { items[j] = items[j - 1]; --j; }
         items[j].cost = cost;
         __builtin_memcpy(items[j].msg, msg, size_t(kbytes));
     }
 };
+
+// The sum over all repeats is a sufficient statistic for ranking.
+template<class Sample>
+static int score_msg(const TrellisPlan &w, const Sample *samples, const u8 *msg) noexcept {
+    u8 cw[(kPeriod + 7) / 8];
+    auto mother = w;
+    mother.n = w.period;
+    trellis_encode(mother, msg, cw);
+    int cost = 0;
+    for (int i = 0; i < w.period; ++i)
+        if ((samples[i] < 0) != bit_bytes(cw, i)) cost += iabs(samples[i]);
+    return cost;
+}
 
 static __attribute__((noinline)) bool compact_run(
     const TrellisPlan &w, const FoldedObs &fobs, u8 *arena_mem, Gate &gate, int effort) noexcept {
@@ -1015,16 +1023,6 @@ static __attribute__((noinline)) bool compact_run(
     row.h = h;
     row.sym = sym;
 
-    auto score_msg = [&](const u8 *msg) noexcept -> int {
-        u8 cw[(kPeriod+7)/8];
-        auto mother = w; mother.n = w.period;
-        trellis_encode(mother, msg, cw);
-        int cost = 0;
-        for (int i = 0; i < w.period; ++i)
-            if ((fobs.samples[i] < 0) != bit_bytes(cw, i)) cost += iabs(fobs.samples[i]);
-        return cost;
-    };
-
     // Choose cut at strongest v-tick energy window
     int base_cut = 0;
     {
@@ -1042,9 +1040,9 @@ static __attribute__((noinline)) bool compact_run(
     const int n_cuts = w.r ? (verified && effort == 3 ? 2 : 1)
                            : verified ? (1 << effort) : (effort + 1);
     const int states_per_cut = w.r ? (verified ? smaller(20,4 << effort) : smaller(6,2 << effort))
-                                    : verified ? (4 + effort) : 2;
+                                    : verified ? ((w.v == 10 ? 6 : 3) << effort) : 3;
     for (int ci = 0; ci < n_cuts; ++ci) {
-        const int cut = (base_cut + ci*t/n_cuts) % t;
+        const int cut = (base_cut + (2*ci + int(verified && effort != 0))*t/(2*n_cuts)) % t;
         auto idx = [&](int i) noexcept {
             int j = i + cut;
             while (j < 0) j += t;
@@ -1052,8 +1050,8 @@ static __attribute__((noinline)) bool compact_run(
             return j;
         };
 
-        // Step 1: Bidirectional warm-up into f[s] + b[s] (uses <= 16.3 KiB total!)
-        u16 top_states[24];
+        // Rank seam states by the sum of both directional metrics.
+        u16 top_states[48];
         int n_top = 0;
         {
             Arena sub = a;
@@ -1074,7 +1072,7 @@ static __attribute__((noinline)) bool compact_run(
                 swap_val(x, y);
                 if ((i & norm_mask) == 0) normalize(x, s);
             }
-            int top_sc[24];
+            int top_sc[48];
             for (int i = 0; i < states_per_cut; ++i) top_sc[i] = 1000;
             for (int j = 0; j < s; ++j) {
                 const int d = metric(f[j]) + metric(x[j]);
@@ -1085,128 +1083,104 @@ static __attribute__((noinline)) bool compact_run(
             }
         }
 
-        // Step 2: Pinned-start exact closed Viterbi + detour extraction for each top state S_h!
+        // Pin both ends of the path to the same state.
         Arena sub = a;
         const int depth = smaller(t, (sub.size - ((sub.used + 63) & ~63)) / (s / 8));
         auto *planes = sub.take<u8>(depth * (s / 8));
-        const int detours_for_top = verified ? (w.r ? (effort == 3 ? 3 : 1) : 6) : 0;
+        const int detours_for_top = verified ? (w.r ? (effort == 3 ? 3 : 1) : 2 + 2*effort) : 0;
 
         for (int si = 0; si < n_top; ++si) {
             const int sh = top_states[si];
-            // Single-pass pinned forward + traceback (windowed if depth < t)
+            // Trace the closed survivor first. Then measure branch
+            // margins on the entire survivor, including windows that
+            // have already been evicted from the plane buffer.
             u16 path_st[kMaxT + 1];
-            u8 msg0[kBytes]{};
-            int st = sh, syn0 = 0;
-            bool ok = true;
-            for (int top = t; top && ok;) {
-                const int start = (top > depth) ? (top - depth) : 0;
-                __builtin_memset(x, metric(255), size_t(s));
-                x[sh] = u8(signbit8);
-                for (int i = 0; i < top; ++i) {
-                    Branch b; b.set(fobs.at(idx(i)));
-                    if (i < start) sweep<false, false>(row, b, x, y);
-                    else { row.plane = planes + (i - start) * (s / 8); sweep<false, true>(row, b, x, y); }
-                    swap_val(x, y);
-                    if (((i + 1) & norm_mask) == 0 && normalize(x, s) == 255) { ok = false; break; }
+            int ticks[8], gaps[8], count = 0;
+            for (int pass = 0; pass < 2; ++pass) {
+                // All detours share one pinned forward recursion per
+                // window. Only their traceback states differ.
+                u8 msg[8][kBytes]{};
+                int st[8], syn[8]{};
+                const int paths = pass ? count : 1;
+                for (int j = 0; j < paths; ++j) st[j] = sh;
+                bool ok = true;
+                for (int top = t; top && ok;) {
+                    const int start = bounded_max(top - depth, 0);
+                    __builtin_memset(x, metric(255), size_t(s));
+                    x[sh] = u8(signbit8);
+                    for (int i = 0; i < top; ++i) {
+                        Branch b; b.set(fobs.at(idx(i)));
+                        if (i < start) sweep<false, false>(row, b, x, y);
+                        else {
+                            row.plane = planes + (i - start) * (s / 8);
+                            sweep<false, true>(row, b, x, y);
+                        }
+                        swap_val(x, y);
+                        if (((i + 1) & norm_mask) == 0 && normalize(x, s) == 255) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!ok || (top == t && metric(x[sh]) == 255)) { ok = false; break; }
+                    for (int i = top - 1; i >= start; --i) {
+                        if (!pass) path_st[i + 1] = u16(st[0]);
+                        const u8 *pl = planes + (i - start) * (s / 8);
+                        const int tick = idx(i);
+                        for (int j = 0; j < paths; ++j) {
+                            const int b = st[j] & 1;
+                            if (tick < w.k && b) flip_bit(msg[j], tick);
+                            syn[j] ^= w.col[tick] & -b;
+                            const int hs = st[j] >> 1;
+                            const int other = pass && ticks[j] == i;
+                            st[j] = hs + h * (bit_bytes(pl, hs + b * h) ^ other);
+                        }
+                    }
+                    top = start;
                 }
                 if (!ok) break;
-                if (top == t && metric(x[sh]) == 255) { ok = false; break; }
-                for (int i = top - 1; i >= start; --i) {
-                    path_st[i + 1] = u16(st);
-                    const u8 *pl = planes + (i - start) * (s / 8);
-                    const int b = st & 1;
-                    const int tick = idx(i);
-                    if (tick < w.k && b) flip_bit(msg0, tick);
-                    syn0 ^= w.col[tick] & -b;
-                    const int hs = st >> 1;
-                    st = hs + h * bit_bytes(pl, hs + b * h);
+                for (int j = 0; j < paths; ++j) {
+                    if (st[j] != sh || syn[j]) continue;
+                    if (verified && !si && !ci && !effort && !pass && gate.offer(msg[j])) return true;
+                    clist->add(score_msg(w, fobs.samples, msg[j]), msg[j]);
                 }
-                top = start;
-            }
-            if (!ok || st != sh) continue;
-            path_st[0] = u16(sh);
-            if (!syn0) {
-                if (verified && !si && !ci && effort == 0 && gate.offer(msg0))
-                    return true;
-                clist->add(score_msg(msg0), msg0);
-            }
-
-            // Only the final recomputed prefix remains in the traceback buffer.
-            if (detours_for_top > 0 && si < 8) {
-                // One quick forward pass to compute exact branch margin gap[i] for ticks 0..depth-1
-                u8 best_tick[6];
-                int best_gap[6];
-                int n_gap = 0;
-                const int dlim = detours_for_top;
-                for (int g = 0; g < dlim; ++g) best_gap[g] = 1000;
+                if (pass || !detours_for_top || si >= 8) break;
                 __builtin_memset(x, metric(255), size_t(s));
                 x[sh] = u8(signbit8);
-                for (int i = 0; i < (t-1)%depth+1; ++i) {
+                for (int i = 0; i < t; ++i) {
                     Branch b; b.set(fobs.at(idx(i)));
-                    const int next_st = path_st[i + 1];
-                    const int bit_u = next_st & 1, yy = next_st >> 1;
-                    int c = b.cost(sym[yy]);
-
-                    if (bit_u) c = b.mag - c;
-                    const int p0 = metric(x[yy]) + c;
-                    const int q0 = metric(x[yy + h]) + b.mag - c;
-                    if (p0 < 255 && q0 < 255) {
-                        const int gap = iabs(p0 - q0);
-                        if (gap < best_gap[dlim - 1]) {
-                            int pos = (n_gap < dlim) ? n_gap++ : (dlim - 1);
-                            while (pos && gap < best_gap[pos - 1]) {
-                                best_gap[pos] = best_gap[pos - 1];
-                                best_tick[pos] = best_tick[pos - 1];
-                                --pos;
+                    const int next = path_st[i + 1], prev = next >> 1;
+                    int c = b.cost(sym[prev]);
+                    if (next & 1) c = b.mag - c;
+                    int left = metric(x[prev]) + c;
+                    int right = metric(x[prev + h]) + b.mag - c;
+                    if (left < 255 && right < 255) {
+                        int gap = iabs(left - right);
+                        int j = count;
+                        while (j && gap < gaps[j-1]) {
+                            if (j < detours_for_top) {
+                                gaps[j] = gaps[j-1];
+                                ticks[j] = ticks[j-1];
                             }
-                            best_gap[pos] = gap;
-                            best_tick[pos] = u8(i);
+                            --j;
+                        }
+                        if (j < detours_for_top) {
+                            count += count < detours_for_top;
+                            gaps[j] = gap;
+                            ticks[j] = i;
                         }
                     }
                     sweep<false, false>(row, b, x, y);
                     swap_val(x, y);
-                    if (((i + 1) & norm_mask) == 0 && normalize(x, s) == 255) break;
+                    if (((i + 1) & norm_mask) == 0) normalize(x, s);
                 }
-                // Trace each 1-detour (and for top 3 states, pairs of top 3 detours!) back to sh!
-                auto trace_detour = [&](int t1, int t2) noexcept {
-                    u8 dm[kBytes];
-                    __builtin_memcpy(dm, msg0, size_t(kbytes));
-                    int cur = path_st[t1 + 1];
-                    int dsyn = syn0;
-                    bool merged = false;
-                    for (int i = t1; i >= 0; --i) {
-                        const int tick = idx(i);
-                        const int old_b = path_st[i + 1] & 1;
-                        const int new_b = cur & 1;
-                        if (old_b != new_b) {
-                            if (tick < w.k) flip_bit(dm, tick);
-                            dsyn ^= w.col[tick];
-                        }
-                        const u8 *pl = planes + i * (s / 8);
-                        const int hs = cur >> 1;
-                        int prev_hi = bit_bytes(pl, hs + new_b * h);
-                        if (i == t1 || i == t2) prev_hi ^= 1;
-                        cur = hs + h * prev_hi;
-                        if (cur == path_st[i] && (t2 < 0 || i <= t2)) { merged = true; break; }
-                    }
-                    if ((merged || cur == sh) && !dsyn) clist->add(score_msg(dm), dm);
-                };
-                for (int g = 0; g < n_gap; ++g) {
-                    trace_detour(best_tick[g], -1);
-                    if (si < 3 && g < 3) {
-                        for (int g2 = g + 1; g2 < n_gap && g2 < 4; ++g2) {
-                            const int hi_t = bounded_max(int(best_tick[g]), int(best_tick[g2]));
-                            const int lo_t = smaller(int(best_tick[g]), int(best_tick[g2]));
-                            trace_detour(hi_t, lo_t);
-                        }
-                    }
-                }
+                if (!count) break;
             }
         }
-        // Offer current best closed candidates early (may accept on cut 0 without needing cut 1!)
-        if (verified) {
+        // Reserve the full offer budget for the final cut.
+        if (verified && (ci + 1 == n_cuts || (ci & 1))) {
             gate.stage = static_cast<bobcat_effort_t>(effort);
-            for (int j = 0; j < clist->count; ++j) {
+            const int budget = ci + 1 < n_cuts ? 4 : effort == 3 ? 64 : 2 << effort;
+            for (int j = 0; j < smaller(clist->count, budget); ++j) {
                 if (gate.offer(clist->items[j].msg)) return true;
             }
         }
@@ -1223,7 +1197,7 @@ static __attribute__((noinline)) bool compact_run(
 #endif
 static bool search_graph(const TrellisPlan &, const FoldedObs &, u8 *, Gate &, bool) noexcept;
 static __attribute__((noinline)) bool decode_trellis(
-    int n, int k, Channel y, u8 *arena, Gate &gate, bool low, bool greedy,
+    int n, int k, const Channel &y, u8 *arena, Gate &gate, bool low, bool greedy,
     const u8 *cache) noexcept {
     TrellisPlan w;
     if (cache) __builtin_memcpy(&w,cache,sizeof(w));
@@ -1233,6 +1207,36 @@ static __attribute__((noinline)) bool decode_trellis(
     if (fobs.init(y,greedy,msg) && gate.offer(msg)) return true;
     if (greedy) return false;
     fobs.fold(y,reinterpret_cast<int *>(arena));
+    // With six or fewer unknown bits every admissible word fits
+    // in the verifier list, even on an entirely erased channel.
+    if (gate.opts.known_mask) {
+        int free[7], count = 0;
+        __builtin_memset(msg, 0, sizeof msg);
+        for (int i = 0; i < k && count < 7; ++i) {
+            if (!bit_bytes(gate.opts.known_mask, i)) free[count++] = i;
+            else if (bit_bytes(gate.opts.known_bits, i)) flip_bit(msg, i);
+        }
+        if (count <= 6) {
+            Arena a{arena, 32768};
+#if BOBCAT_MAX_BLOCK <= 256
+            // At these lengths the folded sum fits without shifting.
+            const auto *sums = fobs.samples;
+#else
+            auto *sums = a.take<int>(kPeriod);
+#endif
+            auto *list = a.take<CompactList>(1);
+            list->count = 0;
+            list->cap = 64;
+            list->kbytes = (k + 7) / 8;
+            for (int j = 0; j < (1 << count); ++j) {
+                if (j) flip_bit(msg, free[ctz32(j)]);
+                list->add(score_msg(w, sums, msg), msg);
+            }
+            for (int i = 0; i < list->count; ++i)
+                if (gate.offer(list->items[i].msg)) return true;
+            return false;
+        }
+    }
     if (low && w.v == 12) {
 #if BOBCAT_MAX_BLOCK > 256
         if (n > 256) return dualcut(w,fobs,arena,gate);
@@ -1254,7 +1258,7 @@ static __attribute__((noinline)) bool search_graph(
         gate.stage = static_cast<bobcat_effort_t>(e);
         Engine eng{w, fobs, gate, arena};
         eng.compact = compact;
-        if (eng.run(e)) return true;
+        if ((!compact || !verified || w.r || e < 2) && eng.run(e)) return true;
         // A flat metric band can prune all equal-cost graph events.
         // Replay fixed starting states to recover closed alternatives.
         if (compact && !w.terminated && compact_run(w,fobs,arena,gate,e)) return true;
