@@ -45,13 +45,18 @@ struct SplitTables {
 };
 inline constexpr SplitTables split_tbl{};
 
-// Scalar 64-bit word copy helper so x86 SSSE3/AVX2 callers never emit XMM stack moves
+// Keep byte copies out of line to avoid XMM stack moves on SSSE3 and AVX2.
+#if BOBCAT_ENABLE_REGIME_LDPC && BOBCAT_MAX_BLOCK > 640 && defined(BOBCAT_FEC_GCC_X86_RELEASE) && \
+    (BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 3)
+inline void copy_bytes(void *dst, const void *src, size_t n) { copy_ldpc_bytes(dst, src, n); }
+#else
 static __attribute__((noinline)) void copy_bytes(void *dst, const void *src, size_t n) {
     auto *d = static_cast<uint8_t *>(dst);
     const auto *s = static_cast<const uint8_t *>(src);
     for (size_t i = 0; i < n; ++i)
         d[i] = s[i];
 }
+#endif
 
 struct PhiCheckpoint {
     int16_t x0[34][64];
@@ -110,6 +115,32 @@ struct PhiState {
             memset(x[33], 0, sizeof x[33]);
             return;
         }
+#elif defined(__AVX2__) || BOBCAT_FEC_TU_ISA == 4
+        if (!f.gate.opts.known_mask) {
+            for (int c = 0; c < 32; ++c) {
+                // Rotate by splitting the widened column at its natural wrap.
+                int offset = half_z64_layout.shift[c];
+                auto *tmp = x[c] + 64;
+#if defined(__AVX2__)
+                for (int j = 0; j < 64; j += 16) {
+                    auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(q + c * 64 + j));
+                    auto w = _mm256_cvtepi8_epi16(_mm_max_epi8(a, _mm_set1_epi8(-127)));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(tmp + j), w);
+                }
+#else
+                for (int j = 0; j < 64; j += 8) {
+                    auto a = vmax_s8(vld1_s8(q + c * 64 + j), vdup_n_s8(-127));
+                    vst1q_s16(tmp + j, vmovl_s8(a));
+                }
+#endif
+                memcpy(x[c], tmp + offset, 2 * (64 - offset));
+                memcpy(x[c] + 64 - offset, tmp, 2 * offset);
+                memcpy(tmp, x[c], 128);
+            }
+            memset(x[32], 0, sizeof x[32]);
+            memset(x[33], 0, sizeof x[33]);
+            return;
+        }
 #endif
         for (int c = 0; c < 34; ++c) {
             for (int j = 0; j < 64; ++j) {
@@ -137,20 +168,16 @@ struct PhiState {
                                      _mm512_set1_epi16(1));
     }
 #elif defined(__AVX2__)
-    static __attribute__((noinline)) __m128i tbl64_avx2_128(__m128i u, const uint8_t *tbl) {
-        const __m128i c15 = _mm_set1_epi8(15);
-        __m128i r = _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(tbl)),
-                                     _mm_or_si128(u, _mm_cmpgt_epi8(u, c15)));
-        __m128i d1 = _mm_sub_epi8(u, _mm_set1_epi8(16));
-        r = _mm_or_si128(r, _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(tbl + 16)),
-                                             _mm_or_si128(d1, _mm_cmpgt_epi8(d1, c15))));
-        __m128i d2 = _mm_sub_epi8(u, _mm_set1_epi8(32));
-        r = _mm_or_si128(r, _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(tbl + 32)),
-                                             _mm_or_si128(d2, _mm_cmpgt_epi8(d2, c15))));
-        __m128i d3 = _mm_sub_epi8(u, _mm_set1_epi8(48));
-        r = _mm_or_si128(r, _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(tbl + 48)),
-                                             _mm_or_si128(d3, _mm_cmpgt_epi8(d3, c15))));
-        return r;
+    static inline __m128i tbl64_avx2_128(__m128i u, const uint8_t *tbl) {
+        // For indices in [0,63], pshufb reads the low nibble.
+        // Shift bits 4 and 5 separately to the byte sign positions.
+        auto part = [&](int j) {
+            return _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(tbl + j)), u);
+        };
+        auto half = _mm_slli_epi16(u, 3);
+        auto lo = _mm_blendv_epi8(part(0), part(16), half);
+        auto hi = _mm_blendv_epi8(part(32), part(48), half);
+        return _mm_blendv_epi8(lo, hi, _mm_slli_epi16(u, 2));
     }
     static __attribute__((noinline)) __m256i phi16_avx2(__m256i q) {
         __m256i m = _mm256_min_epi16(_mm256_abs_epi16(q), _mm256_set1_epi16(63));
@@ -484,6 +511,18 @@ struct PhiState {
             b ^= _mm512_loadu_si512(src + 32);
         }
         return _mm512_movepi16_mask(a | b) != 0;
+#elif defined(__AVX2__)
+        auto acc = _mm256_setzero_si256();
+        for (int l = 0; l < 64; l += 16) {
+            auto parity = _mm256_setzero_si256();
+            for (int j = 0; j < 6; ++j) {
+                auto [c, s] = half_z64_graph.edge[j];
+                auto *src = x[c] + ((s - half_z64_layout.shift[c]) & 63) + l;
+                parity ^= _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+            }
+            acc |= parity;
+        }
+        return (_mm256_movemask_epi8(acc) & 0xaaaaaaaaU) != 0;
 #elif BOBCAT_FEC_TU_ISA == 4
         int16x8_t acc = vdupq_n_s16(0);
         for (int l = 0; l < 64; l += 8) {
@@ -537,6 +576,18 @@ struct PhiState {
 #if defined(__AVX512BW__)
             Word a = _mm512_movepi16_mask(_mm512_loadu_si512(x[c]));
             a |= Word(_mm512_movepi16_mask(_mm512_loadu_si512(x[c] + 32))) << 32;
+#elif defined(__AVX2__)
+            Word a = 0;
+            for (int l = 0; l < 64; l += 32) {
+                auto *p = reinterpret_cast<const __m256i *>(x[c] + l);
+                auto v = _mm256_packs_epi16(_mm256_loadu_si256(p), _mm256_loadu_si256(p + 1));
+                a |= Word(unsigned(_mm256_movemask_epi8(_mm256_permute4x64_epi64(v, 0xd8)))) << l;
+            }
+#elif BOBCAT_FEC_TU_ISA == 4
+            Word a = 0;
+            const uint16x8_t weights = {1, 2, 4, 8, 16, 32, 64, 128};
+            for (int l = 0; l < 64; l += 8)
+                a |= Word(vaddvq_u16(vandq_u16(vcltzq_s16(vld1q_s16(x[c] + l)), weights))) << l;
 #elif BOBCAT_FEC_TU_ISA == 5
             Word a = 0;
             for (int l = 0; l < 64; l += 8)
@@ -549,14 +600,12 @@ struct PhiState {
             bits[c] = (a << half_z64_layout.shift[c]) | (a >> ((-half_z64_layout.shift[c]) & 63));
         }
         if (f.gate.opts.known_mask) {
-            for (int i = 0; i < 1024; ++i) {
-                if (f.pinned(i)) {
-                    Word m = Word(1) << (i & 63);
-                    if (f.bit(i))
-                        bits[i >> 6] |= m;
-                    else
-                        bits[i >> 6] &= ~m;
-                }
+            // The shortened wrapper also supplies a full 1024-bit mask.
+            for (int c = 0; c < 16; ++c) {
+                Word mask, pins;
+                memcpy(&mask, f.gate.opts.known_mask + 8 * c, 8);
+                memcpy(&pins, f.gate.opts.known_bits + 8 * c, 8);
+                bits[c] = (bits[c] & ~mask) | (pins & mask);
             }
         }
     }
@@ -572,10 +621,10 @@ struct PhiState {
             if (sum) {
                 if (early_stop)
                     return 1;
-                while (sum) {
-                    sum &= sum - 1;
-                    ++residual;
-                }
+                sum -= (sum >> 1) & 0x5555555555555555ULL;
+                sum = (sum & 0x3333333333333333ULL) + ((sum >> 2) & 0x3333333333333333ULL);
+                sum = (sum + (sum >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+                residual += int((sum * 0x0101010101010101ULL) >> 56);
             }
         }
         return residual;
@@ -805,8 +854,8 @@ static __attribute__((noinline)) bool complete_small(const PhiState &bp, const F
     return false;
 }
 
-// 16-branch 4-bit `amplitude = 160` soft-conditioned punctured-hub group from saved sweep-12 checkpoint
-// with sweep-10 `106%` pruning + exact 92-variable GF(2) completion (`~165 us` worst-case on Zen 5)!
+// Soft-conditioned (amplitude 160) punctured-hub group from saved sweep-12 checkpoint
+// with sweep-10 pruning + exact 92-variable GF(2) completion (`~165 us` worst-case on Zen 5)!
 static __attribute__((noinline)) bool run_hub_group(PhiState &bp, const PhiCheckpoint &ck,
                                                     const Frame &f, CompleteScratch *cs,
                                                     const int *vars, int nbits, int cut_pct,
@@ -825,9 +874,8 @@ static __attribute__((noinline)) bool run_hub_group(PhiState &bp, const PhiCheck
                 return true;
             continue;
         }
-        bp.extract_words(f);
-        int w10 = PhiState::syndrome_weight(bp.bits, false);
-        if (w10 * 100 > ck.base_res * cut_pct)
+        // run_sweeps always counts the full syndrome on the last sweep.
+        if (r1 * 100 > ck.base_res * cut_pct)
             continue;
         int r2 = bp.run_sweeps(post_sweeps, f);
         if (!r2) {

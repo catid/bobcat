@@ -947,6 +947,18 @@ inline uint16_t rm_tuple_to_sys_msg(
     return msg;
 }
 
+#if BOBCAT_MAX_BLOCK > 256 && BOBCAT_FEC_TU_ISA == 3
+// Tot contains eight rows of eight 16-bit Walsh sums. A single
+// matching bit identifies the only row and column eligible for the
+// early ML path. The existing half-score tie checks still apply.
+BOBCAT_SHORT32_SIMD_LEAF uint64_t rm25_peak_mask(const Short32Workspace &ws, int16_t peak) noexcept {
+    const auto target = _mm512_set1_epi16(peak);
+    const auto lo = _mm512_cmpeq_epi16_mask(_mm512_load_si512(ws.Tot[0]), target);
+    const auto hi = _mm512_cmpeq_epi16_mask(_mm512_load_si512(ws.Tot[4]), target);
+    return uint64_t(lo) | (uint64_t(hi) << 32);
+}
+#endif
+
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
     const int8_t rx_clamped[32],
     Short32Workspace &ws,
@@ -957,6 +969,12 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
     int16_t max_corr = 0;
     compute_4octad_walsh_tables(rx_clamped, ws, sum_abs, max_corr);
 
+#if BOBCAT_MAX_BLOCK > 256 && BOBCAT_FEC_TU_ISA == 3
+    const uint64_t hits = rm25_peak_mask(ws, max_corr);
+    const int hit_cnt = hits && !(hits & (hits - 1));
+    const int pos = hit_cnt ? wire::formula::ctz64_wire(hits) : 0;
+    const int best_d = pos / 8, best_q3 = pos % 8;
+#else
     int hit_cnt = 0;
     int best_d = 0, best_q3 = 0;
     for (int d = 0; d < 8; ++d) {
@@ -968,6 +986,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
             }
         }
     }
+#endif
 
     bool unique_ml = false;
     if (hit_cnt == 1) {

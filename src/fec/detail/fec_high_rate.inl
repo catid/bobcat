@@ -270,13 +270,11 @@ static Bits short_parity(const BCH &code, int k, const Byte *word) {
 
 // The two-word feedback bit is effectively unpredictable. Apply
 // the same masked XOR on every step, even without a column cache.
-template <class F> inline void bch_columns(const BCH &code, int k, F visit) {
-    if (code.p <= 64)
-        return code.data(k, visit);
+template <class F> inline void bch_remainders(const BCH &code, int k, F visit) {
     Bits a = code.g, feedback = Bits::unit(code.degree);
     feedback ^= code.g;
     for (int i = 0; i < k; ++i) {
-        visit(i, code.column(i, a));
+        visit(i, a);
         a = a.next();
         Word top = -Word(a.test(code.degree));
         a.lo ^= feedback.lo & top;
@@ -284,10 +282,30 @@ template <class F> inline void bch_columns(const BCH &code, int k, F visit) {
     }
 }
 
+template <class F> inline void bch_columns(const BCH &code, int k, F visit) {
+    if (code.p <= 64)
+        return code.data(k, visit);
+    bch_remainders(code, k, [&](int i, Bits a) { visit(i, code.column(i, a)); });
+}
+
 // Generate the two-word columns and the hard syndrome together.
 // Reuse them across the deterministic reliability permutations.
 static __attribute__((noinline)) Bits collect(Receiver &f, const BCH &code) {
     Bits b{};
+#ifdef WIDE
+    if (f.p <= 64) {
+        // high_word() still reads the upper array. Clear it once so
+        // the one-word loop only stores and accumulates low words.
+        memset(f.upper, 0, f.n * sizeof(*f.upper));
+        code.data(f.k, [&](int i, Bits h) {
+            f.all[i] = h.lo;
+            b.lo ^= h.lo & -Word(get(f.word, i));
+        });
+        for (int r = 0; r < f.p; ++r)
+            f.all[f.k + r] = bit(r);
+        return b;
+    }
+#endif
     bch_columns(code, f.k, [&](int i, Bits h) {
         f.put_column(i, h);
         Word mask = -Word(get(f.word, i));
@@ -366,11 +384,35 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             // Beyond 16384 there is no broad trial. The only unjittered
             // prefix has at most 112 information columns and p pivots.
             int keep = f.n > 16384 ? 112 + f.p : Receiver::Columns::window;
-            bch_columns(BCH(f.n, f.k), f.k, [&](int i, Bits h) {
+            BCH code(f.n, f.k);
+            auto visit = [&](int i, Bits h) {
                 c.add(i, h, std::abs(f.y[i]), keep);
                 if (h.lo == s[0] && (f.p <= 64 || h.hi == s[1]))
                     test(i);
-            });
+            };
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
+            if (f.n > 16384 && code.p > 64) {
+                // column() only adds bits at and above degree. Once the
+                // saturated quota is full, a low remainder mismatch rules
+                // out both uses of the column. Still advance both words.
+                const Word mask = code.degree >= 64 ? ~Word(0) : bit(code.degree) - 1;
+                const Word target = s[0] & mask;
+                bch_remainders(code, f.k, [&](int i, Bits a) {
+                    if (a.lo != target && c.saturated >= keep && std::abs(f.y[i]) == 127) {
+                        ++c.saturated;
+                        return;
+                    }
+                    visit(i, code.column(i, a));
+                });
+            } else
+#endif
+#if BOBCAT_FEC_TU_ISA == 4
+                // Pass one reference. Copying the captured visitor here
+                // generates a Q-register stack transfer on AArch64.
+                bch_columns(code, f.k, [&](int i, Bits h) { visit(i, h); });
+#else
+                bch_columns(code, f.k, visit);
+#endif
             for (int r = 0; r < f.p; ++r)
                 c.add(f.k + r, Bits::unit(r), std::abs(f.y[f.k + r]), keep);
             if (weight == 1 && f.single)
@@ -1139,6 +1181,30 @@ struct Beliefs {
                     vst1_s8(m + j, vmovn_s16(h));
                 }
             }
+            // A 12-column arc leaves four symbols in the general pass.
+            // All table operations are lane-local. Never read or store
+            // padding in the next arc, even on a shortened last block.
+            if (j + 4 <= len) {
+                auto load4 = [](const Soft *p) { return vcombine_s16(vld1_s16(p), vdup_n_s16(0)); };
+                int8x8_t raw{};
+                memcpy(&raw, m + j, 4);
+                auto prev = vmovl_s8(raw);
+                auto x0 = load4(v + j), mag = load4(a + j), sgn = load4(b + j);
+                if constexpr (!write) {
+                    auto q = vsubq_s16(x0, prev);
+                    mag = vminq_s16(vaddq_s16(mag, lookup8(q, lo, high)), vdupq_n_s16(8192));
+                    vst1_s16(v + j, vget_low_s16(q));
+                    vst1_s16(a + j, vget_low_s16(mag));
+                    vst1_s16(b + j, vget_low_s16(veorq_s16(sgn, q)));
+                } else {
+                    auto h =
+                        update8<damp>(vsubq_s16(mag, lookup8(x0, lo, high)), veorq_s16(sgn, x0), prev, inv);
+                    vst1_s16(v + j, vget_low_s16(vaddq_s16(x0, h)));
+                    raw = vmovn_s16(h);
+                    memcpy(m + j, &raw, 4);
+                }
+                j += 4;
+            }
 #elif BOBCAT_FEC_TU_ISA == 5
             const v128_t c63 = wasm_i16x8_splat(63), c8192 = wasm_i16x8_splat(8192);
             for (; j + 16 <= len; j += 16) {
@@ -1656,6 +1722,10 @@ struct Beliefs {
 #if BOBCAT_FEC_TU_ISA == 4
                 for (; j + 8 <= len; j += 8)
                     vst1q_s16(b + j, veorq_s16(vld1q_s16(b + j), vld1q_s16(v + j)));
+                if (j + 4 <= len) {
+                    vst1_s16(b + j, veor_s16(vld1_s16(b + j), vld1_s16(v + j)));
+                    j += 4;
+                }
 #endif
                 for (; j < len; ++j)
                     b[j] ^= v[j];
@@ -1735,6 +1805,7 @@ template <int D> struct Reencode {
         Vec syndrome{};
         Word hard[max_n / 64]{};
         Byte *rows = nullptr;
+        Arena spare{};
         int hubs = 0;
 
         Byte *column(int i) const { return rows + 4 * i + 9 * std::min(hubs, i); }
@@ -1749,12 +1820,14 @@ template <int D> struct Reencode {
             if (mem.left >= reserve + int(sizeof(Vec)) * g.p)
                 inverse = mem.take<Vec>(g.p);
 #endif
-            int count = g.hubs * g.z;
-            int size = 4 * g.k + 9 * count;
-            if (dense || mem.left < reserve + size)
-                return;
-            hubs = count;
-            rows = mem.take<Byte>(size);
+            if (!dense && !rows && mem.left >= reserve + 4 * g.k + 9 * g.hubs * g.z)
+                cache_rows(mem, g);
+        }
+
+        void cache_rows(Arena &mem, const Matrix &g) {
+            hubs = g.hubs * g.z;
+            rows = mem.take<Byte>(4 * g.k + 9 * hubs);
+            assert(rows);
             data_columns(g, [&](int i, int j, int r) { column(i)[j] = Byte(r); });
         }
 
@@ -1797,11 +1870,22 @@ template <int D> struct Reencode {
             });
         }
     }
-    static Vec *columns(Arena &mem, const Matrix &g) {
+    static Vec *columns(Arena &mem, const Matrix &g, Previous *last = nullptr) {
         int n = g.k + g.p;
         if (mem.left < int(sizeof(Vec)) * n + 117000)
             return nullptr;
         Vec *v = mem.take<Vec>(n);
+        if constexpr (D == 4) {
+            // Keep the dense reservation so the inverse, window and key
+            // width are unchanged. A pass-local cache needs only the
+            // row indices of each data column (at most 13 bytes). Lend
+            // the unused tail to Grouped after projection.
+            if (last) {
+                last->spare = {reinterpret_cast<Byte *>(v), int(sizeof(Vec)) * n};
+                last->cache_rows(last->spare, g);
+                return nullptr;
+            }
+        }
         memset(v, 0, n * sizeof(Vec));
         data_columns(g, [&](int i, int, int r) { v[i].toggle(r); });
         for (int i = g.k; i < n; ++i)
@@ -2031,7 +2115,11 @@ template <int D> struct Reencode {
                 int i = 64 * j + first_set64(u);
                 if (cache)
                     s ^= cache[i];
-                else
+                else if (previous->rows && i < f.k) {
+                    auto r = previous->column(i);
+                    for (int a = 0; a < g.degree(i); ++a)
+                        s.toggle(r[a]);
+                } else
                     g.column(i, [&](int r) { s.toggle(r); });
             }
             previous->hard[j] = w;
@@ -3203,6 +3291,13 @@ template <int D> struct Reencode {
                                               uint32_t *hits) {
         int count = 0;
 #ifdef WIDE
+        // Count the low 16 bits without a call across live vectors.
+        auto population = [](unsigned k) {
+            k -= (k >> 1) & 0x5555u;
+            k = (k & 0x3333u) + ((k >> 2) & 0x3333u);
+            k = (k + (k >> 4)) & 0x0f0fu;
+            return int((k + (k >> 8)) & 31);
+        };
         auto lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         auto index = _mm512_slli_epi32(_mm512_add_epi32(lanes, _mm512_set1_epi32(j)), 16);
         auto low = _mm512_set1_epi32(65535);
@@ -3218,20 +3313,28 @@ template <int D> struct Reencode {
             // A full store fits: count never exceeds the number of
             // preceding labels. The next group overwrites the padding.
             _mm512_storeu_si512(hits + count, _mm512_maskz_compress_epi32(mask, hit));
-            // Count the low 16 bits without a call across live vectors.
-            unsigned k = mask;
-            k -= (k >> 1) & 0x5555u;
-            k = (k & 0x3333u) + ((k >> 2) & 0x3333u);
-            k = (k + (k >> 4)) & 0x0f0fu;
-            count += int((k + (k >> 8)) & 31);
+            count += population(mask);
             index = _mm512_add_epi32(index, _mm512_set1_epi32(16 << 16));
         }
-#endif
+        // A row usually ends with 1..15 labels. Mask both reads and
+        // store only actual hits since a full final store may overrun.
+        if (j <= end) {
+            unsigned valid = (1u << (end - j + 1)) - 1;
+            auto chunk = _mm256_maskz_loadu_epi16(valid, keys + j);
+            auto addr = _mm512_cvtepu16_epi32(_mm256_xor_si256(chunk, _mm256_set1_epi16(short(key))));
+            auto data = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), valid, addr, head, 2);
+            auto mask = _mm512_test_epi32_mask(data, low);
+            auto hit = _mm512_or_si512(_mm512_and_si512(data, low), index);
+            _mm512_mask_compressstoreu_epi32(hits + count, mask, hit);
+            count += population(mask);
+        }
+#else
         for (; j <= end; ++j) {
             int pair = head[key ^ keys[j]];
             hits[count] = uint32_t(j << 16) | uint32_t(pair);
             count += pair != 0;
         }
+#endif
         return count;
     }
 
@@ -3352,6 +3455,8 @@ template <int D> struct Reencode {
         Entry *packed;
         Entry weights{}, origin{};
         __attribute__((noinline)) bool init(const Reencode &m, Arena mem) {
+            if (m.previous && m.previous->spare.left > mem.left)
+                mem = m.previous->spare;
             packed = mem.take<Entry>(m.width + 1);
             // basis() zeros the unused change entries through 64 * D.
             if (!packed)

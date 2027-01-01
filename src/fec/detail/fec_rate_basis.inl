@@ -47,6 +47,33 @@ struct Completion {
         assert(!left);
     }
 
+    // Solve the original eight trial assignments together. Each bit
+    // of a byte is one right-hand side, including its initial signs.
+    void enumerate(int *values) const {
+        int left = remaining;
+        for (int i = size - 1; i >= 0; --i) {
+            auto *pivot = matrix + i * stride;
+            if (!pivot[i / 64]) {
+                int id = --left;
+                int changes = id == 0 ? 0xaa : id == 1 ? 0xcc : id == 2 ? 0xf0 : 0;
+                values[i] = changes ^ (((initial[i / 64] >> (i % 64)) & 1) ? 255 : 0);
+                continue;
+            }
+            int v = ((pivot[size / 64] >> (size % 64)) & 1) ? 255 : 0;
+            for (int j = i / 64; j < stride; ++j) {
+                Word bits = pivot[j];
+                if (j == i / 64)
+                    bits &= bits - 1;
+                for (; bits; bits &= bits - 1) {
+                    int col = 64 * j + first_set64(bits);
+                    if (col < size)
+                        v ^= values[col];
+                }
+            }
+            values[i] = v;
+        }
+    }
+
     int value(int i, int choice) const {
         int v = int(solution[i / 64] >> (i % 64)) & 1;
         if (choice) {
@@ -67,9 +94,26 @@ struct Completion {
                 continue;
             if (value(i, 0))
                 cost = -cost;
-            for (int j = 0; j < words(remaining); ++j)
-                for (Word bits = matrix[i * stride + j]; bits; bits &= bits - 1)
+            for (int j = 0; j < words(remaining); ++j) {
+                Word bits = matrix[i * stride + j];
+#ifdef WIDE
+                // Score full dependency words with masked additions.
+                // Leave the last partial word to the sparse walk.
+                if (!bits)
+                    continue;
+                if (64 * j + 64 <= remaining) {
+                    auto add = _mm512_set1_epi32(cost);
+                    for (int l = 0; l < 64; l += 16) {
+                        int *dst = delta + 1 + 64 * j + l;
+                        auto a = _mm512_loadu_si512(dst);
+                        _mm512_storeu_si512(dst, _mm512_mask_add_epi32(a, (bits >> l) & 65535, a, add));
+                    }
+                    continue;
+                }
+#endif
+                for (; bits; bits &= bits - 1)
                     delta[1 + 64 * j + first_set64(bits)] += cost;
+            }
         }
     }
 };
@@ -175,7 +219,7 @@ template <class D> inline bool fold_eighth(const D &d, int gain) {
 // posterior. Only the public gate may spend another verification call.
 // Without a verifier insist on closure and strict wire improvement.
 template <class D, class P, class G>
-__attribute__((noinline)) bool retry_eighth(const D &d, const P &t, Byte *out, G &gate, bool closed) {
+__attribute__((noinline)) bool retry_eighth(const D &d, const P &t, Byte *out, G &gate, bool closed, int available) {
     const auto &in = d.in;
     if (closed) {
         // A single small decision is common even after a clean closure.
@@ -186,36 +230,48 @@ __attribute__((noinline)) bool retry_eighth(const D &d, const P &t, Byte *out, G
         if (weak < 4)
             return false;
     }
-    if (!fold_eighth(d, 36))
-        d.reset(t.scale, 36);
-    bool exact = d.advance(t, 12, D::Order::alternating, 1);
-    if (!exact && !gate.opts.verify_cb && !closed)
-        exact = d.advance(t, 84, D::Order::alternating, 1);
-    else if (!exact && d.residual(440) < 440) {
-        // Keep the long verified retry for a nearly closed word.
-        if (gate.opts.verify_cb) {
-            exact = d.advance(t, 8, D::Order::alternating, 1);
-            if (!exact && d.residual(160) < 160)
-                exact = d.advance(t, 28, D::Order::alternating, 1);
-        } else
-            exact = d.advance(t, 36, D::Order::alternating, 1);
-    }
+    // Rank only valid alternatives, in discovery order. Re-encoding
+    // includes the extension parity omitted by the completion system.
+    auto compare = [&](const Byte *trial) {
+        if (!memcmp(out, trial, bytes(in.k)))
+            return;
+        auto first = reinterpret_cast<Byte *>(d.x);
+        auto other = first + 512;
+        auto scratch = reinterpret_cast<Word *>(first + 1024);
+        encode_into(in.m, in.length, in.k, out, first, in.p, scratch);
+        encode_into(in.m, in.length, in.k, trial, other, in.p, scratch);
+        int delta = 0;
+        for (int j = 0; j < in.length; ++j)
+            if (get(first, j) != get(other, j))
+                delta += get(other, j) ? in.raw_sum(j) : -in.raw_sum(j);
+        if (delta < 0)
+            memcpy(out, trial, bytes(in.k));
+    };
     Byte trial[33];
-    d.pack(trial);
-    if (gate.opts.verify_cb)
-        return gate.offer(trial);
-    if (!exact || !memcmp(out, trial, bytes(in.k)))
-        return false;
-    // The posterior is dead. One period fits in 481 bytes.
-    auto first = reinterpret_cast<Byte *>(d.x);
-    auto other = first + 512;
-    auto scratch = reinterpret_cast<Word *>(first + 1024);
-    encode_into(in.m, in.length, in.k, out, first, in.p, scratch);
-    encode_into(in.m, in.length, in.k, trial, other, in.p, scratch);
-    int delta = 0;
-    for (int j = 0; j < in.length; ++j)
-        if (get(first, j) != get(other, j))
-            delta += get(other, j) ? in.raw_sum(j) : -in.raw_sum(j);
-    return delta < 0 && gate.offer(trial);
+    if constexpr (!D::small && !D::doubled) {
+        if (!closed) {
+            // Stage the first completion privately. U1 accepts the
+            // first public offer, so it must wait for the comparison.
+            Byte result[33];
+            bobcat_diag_t diag{};
+            typename G::Digest prior[1];
+            G stage(gate.opts, diag, result, in.k, prior);
+            d.pack(trial);
+            if (d.complete(available, trial, stage, false))
+                compare(result);
+        }
+    }
+    for (int gain : {36, 44}) {
+        if (!fold_eighth(d, gain))
+            d.reset(t.scale, gain);
+        bool exact = d.advance(t, 12, D::Order::alternating, 1);
+        if (!exact && (!closed || d.residual(440) < 440))
+            exact = d.advance(t, closed ? 36 : 84, D::Order::alternating, 1);
+        if (exact) {
+            d.pack(trial);
+            compare(trial);
+        }
+    }
+    return gate.offer(out);
 }
 } // namespace rates

@@ -61,6 +61,23 @@ Obs Compact::at(int j, const i8 *q) const {
             r3 = val;
     };
     int p = location[j] >> 4;
+#if BOBCAT_MAX_BLOCK > 256
+    // A repeated period has exactly four transmitted legs per tick.
+    // Step through each complete copy with one modular start position.
+    if (n > 256 && period < n) {
+        r0 = q[p];
+        r1 = q[p = next(p)];
+        r2 = q[p = next(p)];
+        r3 = q[next(p)];
+        for (int a = 4 * j + period; a < n; a += period) {
+            p = a * stride % n;
+            r0 += q[p];
+            if (a + 1 < n) r1 += q[p = next(p)];
+            if (a + 2 < n) r2 += q[p = next(p)];
+            if (a + 3 < n) r3 += q[next(p)];
+        }
+    } else
+#endif
     for (int f = location[j] & 15; f; f &= f - 1) {
         int l = first_set32(f), y = q[p];
         if (period < n) {
@@ -254,10 +271,19 @@ inline void unzip(Z a, Z b, Z &even, Z &odd) {
     odd = _mm512_permutex2var_epi64(a, _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1), b);
 }
 inline void zip(u8 *dst, Z u, Z v) {
+#if BOBCAT_MAX_BLOCK > 256
+    // Arrange 8-byte groups so lane-local unpacks yield contiguous states.
+    const Z order = _mm512_set_epi64(7, 3, 6, 2, 5, 1, 4, 0);
+    u = _mm512_permutexvar_epi64(order, u);
+    v = _mm512_permutexvar_epi64(order, v);
+    _mm512_store_si512(dst, _mm512_unpacklo_epi8(u, v));
+    _mm512_store_si512(dst + 64, _mm512_unpackhi_epi8(u, v));
+#else
     Z a = _mm512_unpacklo_epi8(u, v), b = _mm512_unpackhi_epi8(u, v);
     _mm512_store_si512(dst, _mm512_permutex2var_epi64(a, _mm512_set_epi64(11, 10, 3, 2, 9, 8, 1, 0), b));
     _mm512_store_si512(dst + 64,
                        _mm512_permutex2var_epi64(a, _mm512_set_epi64(15, 14, 7, 6, 13, 12, 5, 4), b));
+#endif
 }
 #elif defined(__AVX2__)
 inline __m256i load32(const void *p) { return _mm256_load_si256((const __m256i *)p); }
@@ -503,6 +529,13 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
             store(z + 2 * j, _mm_unpacklo_epi8(u, v));
             store(z + 2 * j + L, _mm_unpackhi_epi8(u, v));
 #endif
+#if BOBCAT_MAX_BLOCK > 256
+            if constexpr (emit) {
+                int b0 = bits(neq(p, u)), b1 = bits(neq(d, v));
+                __builtin_memcpy(t.plane + j / 8, &b0, L / 8);
+                __builtin_memcpy(t.plane + (j + h) / 8, &b1, L / 8);
+            }
+#endif
         } else {
             store(z + j, u);
             store(z + h + j, v);
@@ -546,13 +579,23 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
             }
         }
     };
-    // The smallest trellis has 64 pairs. Process two SSSE3 vectors per trip
-    // when no fork or link records are needed.
+    // The smallest trellis has 64 pairs. Process a full group when
+    // no fork or link records are needed.
+#if BOBCAT_MAX_BLOCK > 256 && !defined(__AVX2__)
+    constexpr int group = !emit ? 64 : L;
+#else
     constexpr int group = (L == 16 && !emit) ? 32 : L;
+#endif
     for (int j = 0; j < h; j += group) {
         process(j);
         if constexpr (group > L)
             process(j + L);
+#if BOBCAT_MAX_BLOCK > 256 && !defined(__AVX2__)
+        if constexpr (group == 4 * L) {
+            process(j + 2 * L);
+            process(j + 3 * L);
+        }
+#endif
     }
 #else
     if constexpr (emit)
@@ -590,6 +633,19 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
 #ifdef __AVX512BW__
     // State counts are multiples of 128. Split the minimum into two chains.
     Z m = _mm512_set1_epi8(-1), hi = m;
+#if BOBCAT_MAX_BLOCK > 256
+    if (n >= 256) {
+        Z p = m, q = m;
+        for (int i = 0; i < n; i += 256) {
+            m = _mm512_min_epu8(m, _mm512_load_si512(a + i));
+            hi = _mm512_min_epu8(hi, _mm512_load_si512(a + i + 64));
+            p = _mm512_min_epu8(p, _mm512_load_si512(a + i + 128));
+            q = _mm512_min_epu8(q, _mm512_load_si512(a + i + 192));
+        }
+        m = _mm512_min_epu8(m, p);
+        hi = _mm512_min_epu8(hi, q);
+    } else
+#endif
     for (int i = 0; i < n; i += 128) {
         m = _mm512_min_epu8(m, _mm512_load_si512(a + i));
         hi = _mm512_min_epu8(hi, _mm512_load_si512(a + i + 64));
@@ -645,10 +701,36 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
             wasm_v128_store(a + i, byte_select(x, wasm_i8x16_sub(x, wasm_i8x16_splat(off)),
                                                        wasm_i8x16_eq(x, wasm_i8x16_splat(127))));
         }
+#elif BOBCAT_MAX_BLOCK > 256 && defined(__AVX2__)
+    auto lo = _mm256_set1_epi8(-1), hi = lo;
+    for (int i = 0; i < n; i += 64) {
+        lo = _mm256_min_epu8(lo, load32(a + i));
+        hi = _mm256_min_epu8(hi, load32(a + i + 32));
+    }
+    auto v = _mm256_min_epu8(lo, hi);
+    auto m = _mm_min_epu8(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    int off = _mm_extract_epi16(_mm_minpos_epu16(_mm_min_epu8(m, _mm_srli_epi16(m, 8))), 0);
+    if (off)
+        for (int i = 0; i < n; i += 32) {
+            auto u = load32(a + i);
+            auto inf = _mm256_cmpeq_epi8(u, _mm256_set1_epi8(-1));
+            store32(a + i, _mm256_sub_epi8(u, _mm256_andnot_si256(inf, _mm256_set1_epi8(off))));
+        }
 #elif defined(__SSSE3__)
     auto m = _mm_set1_epi8(-1);
+#if BOBCAT_MAX_BLOCK > 256
+    auto p = m, q = m, r = m;
+    for (int j = 0; j < n; j += 64) {
+        m = _mm_min_epu8(m, _mm_load_si128((__m128i *)(a + j)));
+        p = _mm_min_epu8(p, _mm_load_si128((__m128i *)(a + j + 16)));
+        q = _mm_min_epu8(q, _mm_load_si128((__m128i *)(a + j + 32)));
+        r = _mm_min_epu8(r, _mm_load_si128((__m128i *)(a + j + 48)));
+    }
+    m = _mm_min_epu8(_mm_min_epu8(m, p), _mm_min_epu8(q, r));
+#else
     for (int j = 0; j < n; j += 16)
         m = _mm_min_epu8(m, _mm_load_si128((__m128i *)(a + j)));
+#endif
     auto l = _mm_min_epu8(_mm_and_si128(m, _mm_set1_epi16(255)), _mm_srli_epi16(m, 8));
     int off = _mm_extract_epi16(_mm_minpos_epu16(l), 0);
     if (off)
@@ -971,17 +1053,29 @@ struct Engine {
             state[a] = x;
         }
         int least = 511, turn = -1, first = -1;
-#ifdef __AVX512BW__
+#if defined(__AVX512BW__) || BOBCAT_MAX_BLOCK > 256
         // All four endpoints use the same checkpoint metrics. Rebuild each
         // interval once, keeping the endpoint histories separate. The single
         // detour depends on the complete first pass.
+#if BOBCAT_MAX_BLOCK > 256 && (defined(__ARM_NEON) || (defined(__SSSE3__) && !defined(__AVX2__)))
+        // On shorter rings, endpoint zero often closes immediately.
+        // Preserve serial traceback there so a hit can skip the other three.
+        const bool replay_four = w.n > 256 && (check.policy == Policy::Verify || !w.r);
+        if (replay_four) {
+#else
         if (check.policy == Policy::Verify || !w.r) {
+#endif
             int pos[4], syn[4]{}, turns[4], excess[4];
             u8 messages[4][N / 8]{};
             for (int h = 0; h < 4; ++h) {
                 pos[h] = best[h] < 255 ? state[h] : -1;
                 excess[h] = 511;
-                turns[h] = -1;
+                int none = -1;
+#if BOBCAT_MAX_BLOCK > 256 && defined(__ARM_NEON) && defined(__GNUC__)
+                // Keep endpoint initializers scalar in this small stack array.
+                asm("" : "+r"(none));
+#endif
+                turns[h] = none;
             }
             for (int top = len; top;) {
                 const int start = (top - 1) / block * block;
@@ -998,10 +1092,18 @@ struct Engine {
                         int j = index(i), b = x & 1, y = x >> 1;
                         const auto &t = obs[j];
                         int c = t.tab[row.sym[y]];
+#if BOBCAT_MAX_BLOCK > 256
+                        if constexpr (signbit8)
+                            c = u8(-c);
+#endif
                         if (b)
                             c = t.mag - c;
                         const auto f = bank + (i - start) * s;
+#if BOBCAT_MAX_BLOCK > 256
+                        int p = metric(f[y]) + c, q = metric(f[y + s / 2]) + t.mag - c;
+#else
                         int p = f[y] + c, q = f[y + s / 2] + t.mag - c;
+#endif
                         if (std::min(p, q) >= 255) {
                             x = -1;
                             break;
@@ -1031,7 +1133,11 @@ struct Engine {
                     return true;
             }
         }
+#if BOBCAT_MAX_BLOCK > 256 && (defined(__ARM_NEON) || (defined(__SSSE3__) && !defined(__AVX2__)))
+        const int begin = replay_four ? 4 : 0;
+#else
         const int begin = check.policy != Policy::Verify && w.r ? 0 : 4;
+#endif
 #else
         constexpr int begin = 0;
 #endif
@@ -1088,7 +1194,7 @@ struct Engine {
         }
         return false;
     }
-#ifdef __AVX512BW__
+#if defined(__AVX512BW__) || (BOBCAT_MAX_BLOCK > 256 && defined(__AVX2__))
     // Borrow the checkpoint space for one predecessor bit per state. When
     // the cheapest open path closes, this avoids replaying every interval.
     // A miss rebuilds all checkpoints. Check remembers any rejected offer.
@@ -1126,7 +1232,7 @@ struct Engine {
     }
 #endif
     int first(u8 *x, u8 *y, u8 *bank) {
-#ifdef __AVX512BW__
+#if defined(__AVX512BW__) || (BOBCAT_MAX_BLOCK > 256 && defined(__AVX2__))
         if (cap <= 20 && survivor(x, y)) {
             early = true;
             return -1;
@@ -1145,7 +1251,7 @@ struct Engine {
             offset[i + 1] = offset[i] + off;
         }
         bool replay_endpoint = cap <= 20;
-#ifdef __AVX512BW__
+#if defined(__AVX512BW__) || (BOBCAT_MAX_BLOCK > 256 && defined(__AVX2__))
         // For a checked ring in Best mode quick only traces the first
         // endpoint. The survivor already traced that same strict winner.
         if (check.policy == Policy::Best && w.r && w.n > 256 && w.scale_repeats() && w.k > 32)
@@ -1178,6 +1284,12 @@ struct Engine {
                 m |= u64(wasm_i8x16_bitmask(
                          wasm_u8x16_le(wasm_v128_load(t.alt + j + k), wasm_i8x16_splat(t.bound))))
                      << k;
+#elif BOBCAT_MAX_BLOCK > 256 && defined(__AVX2__)
+            for (int k = 0; k < 64; k += 32) {
+                auto x = load32(t.alt + j + k);
+                auto b = _mm256_min_epu8(x, _mm256_set1_epi8(t.bound));
+                m |= u64(u32(_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, b)))) << k;
+            }
 #elif defined(__SSSE3__)
             for (int k = 0; k < 64; k += 16) {
                 auto x = _mm_load_si128((__m128i *)(t.alt + j + k));

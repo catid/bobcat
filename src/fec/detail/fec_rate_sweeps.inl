@@ -87,6 +87,9 @@
 #endif
     }
 
+    // Indexed edges are strip-major. The short AVX-512 path uses
+    // two edge-major halves and reassembles columns in registers.
+    template <bool indexed>
 #if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
     __attribute__((optimize("no-schedule-insns")))
 #endif
@@ -109,22 +112,18 @@
         };
         auto lo = [](Pair p, Pair q) { return p < q ? p : q; };
         auto hi = [](Pair p, Pair q) { return p > q ? p : q; };
-#ifdef WIDE
-        const auto *link = map.link + first;
-        (void)index;
-        (void)original;
-#endif
-        auto *m0 = reinterpret_cast<T *>(msg) + first * 64;
-        auto *m1 = reinterpret_cast<T *>(odd.msg) + first * 64;
+        const int size = indexed ? z : 64;
+        auto *m0 = reinterpret_cast<T *>(msg) + first * size;
+        auto *m1 = reinterpret_cast<T *>(odd.msg) + first * size;
         T *base0 = x, *base1 = odd.x, *tmp0 = buf, *tmp1 = odd.buf;
-        for (int l = 0; l < 64; l += lanes) {
-#ifdef WIDE
-            auto at = [&](int j) { return l ? link[j].dst : link[j].src; };
-            auto edge = [&](int j) { return j * 64 + l; };
-#else
-            auto at = [&](int j) { return index[l / lanes * degree + j]; };
-            auto edge = [&](int j) { return l * degree + j * lanes; };
-#endif
+        for (int l = 0; l < size; l += lanes) {
+            auto at = [&](int j) {
+                if constexpr (indexed)
+                    return index[(l / lanes) * degree + j];
+                else
+                    return unsigned(l ? map.link[first + j].dst : map.link[first + j].src);
+            };
+            auto edge = [&](int j) { return indexed ? l * degree + j * lanes : j * 64 + l; };
             // The wider register file can accumulate signs before
             // packing. NEON needs the single packed accumulator.
 #ifdef WIDE
@@ -193,17 +192,19 @@
             // so omitting d and omitting any larger input give the same h.
 #ifdef WIDE
             if (_mm512_cmpgt_epu8_mask((__m512i)b2, _mm512_set1_epi8(char(160)))) {
-                mid_row(first, degree, 1, l);
-                odd.mid_row(first, degree, 1, l);
-                return;
-            }
+                if constexpr (!indexed) {
+                    mid_row(first, degree, 1, l);
+                    odd.mid_row(first, degree, 1, l);
+                    return;
+                }
 #else
             if (vmaxvq_u8(b2) > 160) {
-                packed_row<true>(first, degree, index, (Llr *)m0, buf, 1, original, l);
-                odd.template packed_row<true>(first, degree, index, (Llr *)m1, odd.buf, 1, original, l);
+#endif
+                packed_row<true>(first, degree, index, reinterpret_cast<Llr *>(m0), tmp0, 1, original, l);
+                odd.template packed_row<true>(first, degree, index, reinterpret_cast<Llr *>(m1), tmp1,
+                                              1, original, l);
                 return;
             }
-#endif
             Pair ab = pair_box(a, b2), cd = pair_box(c, d);
             Pair ma = pair_box(pair_box(b2, c), d), mb = pair_box(pair_box(a, c), d);
             Pair mc = pair_box(ab, d), md = pair_box(ab, c);
@@ -242,39 +243,43 @@
                 K::put(m0 + edge(i), low);
                 K::put(m1 + edge(i), high);
 #ifdef WIDE
-                if (!l) {
-                    K::put(tmp0 + (max_degree + i) * lanes, v0 + low);
-                    K::put(tmp1 + (max_degree + i) * lanes, v1 + high);
-                } else {
-                    alignas(64) static constexpr int16_t seq[32] = {
-                        0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
-                    auto shift = _mm512_set1_epi16(int(link[i].src - link[i].check));
-                    auto idx = _mm512_sub_epi16(_mm512_load_si512(seq), shift);
-                    auto put = [&](T *base, T *temp, V second) {
-                        auto half = (__m512i)K::load(temp + (max_degree + i) * lanes);
-                        auto head = _mm512_permutex2var_epi16(half, idx, (__m512i)second);
-                        auto tail = _mm512_permutex2var_epi16((__m512i)second, idx, half);
-                        auto *dst = base + link[i].check;
-                        _mm512_storeu_si512(dst, head);
-                        _mm512_storeu_si512(dst + 32, tail);
-                        _mm512_storeu_si512(dst + 64, head);
-                    };
-                    put(base0, tmp0, v0 + low);
-                    put(base1, tmp1, v1 + high);
-                }
-#else
-                K::put(base0 + at(i), v0 + low);
-                K::put(base1 + at(i), v1 + high);
+                if constexpr (!indexed) {
+                    const auto *link = map.link + first;
+                    if (!l) {
+                        K::put(tmp0 + (max_degree + i) * lanes, v0 + low);
+                        K::put(tmp1 + (max_degree + i) * lanes, v1 + high);
+                    } else {
+                        alignas(64) static constexpr int16_t seq[32] = {
+                            0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+                        auto shift = _mm512_set1_epi16(int(link[i].src - link[i].check));
+                        auto idx = _mm512_sub_epi16(_mm512_load_si512(seq), shift);
+                        auto put = [&](T *base, T *temp, V second) {
+                            auto half = (__m512i)K::load(temp + (max_degree + i) * lanes);
+                            auto head = _mm512_permutex2var_epi16(half, idx, (__m512i)second);
+                            auto tail = _mm512_permutex2var_epi16((__m512i)second, idx, half);
+                            auto *dst = base + link[i].check;
+                            _mm512_storeu_si512(dst, head);
+                            _mm512_storeu_si512(dst + 32, tail);
+                            _mm512_storeu_si512(dst + 64, head);
+                        };
+                        put(base0, tmp0, v0 + low);
+                        put(base1, tmp1, v1 + high);
+                    }
+                } else
 #endif
+                {
+                    K::put(base0 + at(i), v0 + low);
+                    K::put(base1 + at(i), v1 + high);
+                }
             }
         }
-#ifndef WIDE
-        mirror(first, original);
-        odd.mirror(first, original);
-#endif
+        if constexpr (indexed) {
+            mirror(first, original);
+            odd.mirror(first, original);
+        }
     }
 
-    __attribute__((noinline)) bool paired_chase(const Params &t, const int *pick, T *saved, int margin,
+    __attribute__((noinline)) bool paired_chase(const Params &t, const int *pick, T *saved, int available,
                                                 Byte *out, Gate &gate) const {
         // A full checkpoint separates the two independent, equally
         // sized states. Each one has its own work area after messages.
@@ -282,21 +287,26 @@
         Decoder odd(in, second, map);
         odd.count = count;
         odd.buf = reinterpret_cast<T *>(second + count);
-#ifdef WIDE
-        (void)margin;
-#else
-        auto *index = reinterpret_cast<uint32_t *>(second + count + margin);
+        // Use the same top-of-arena index as a resumed single probe.
+        auto *index = reinterpret_cast<uint32_t *>(reinterpret_cast<Byte *>(x) +
+                                                  ((available - 4 * (z / lanes) * b.size()) & -64));
         Byte live[max_columns];
-        strip_index(index, live, true);
+#ifdef WIDE
+        const bool indexed = z != 64;
+#else
+        constexpr bool indexed = true;
 #endif
-        for (int trial = 0; trial < 48; trial += 2) {
+        if (indexed)
+            strip_index(index, live, true);
+        const int bits = t.branches >= 16 ? 4 : 2;
+        for (int trial = 0; trial < t.branches; trial += 2) {
             auto seed = [&](T *state, int pattern) {
                 memcpy(state, saved, count);
-                for (int i = 0; i < 4; ++i) {
-                    int at = pick[4 * (pattern / 16) + i];
+                for (int i = 0; i < bits; ++i) {
+                    int at = pick[bits * (pattern >> bits) + i];
                     state[at] += (pattern >> i & 1) ? -t.amplitude : t.amplitude;
                     if (at % pitch < lanes)
-                        state[at + 64] = state[at];
+                        state[at + z] = state[at];
                 }
             };
             seed(x, trial);
@@ -308,10 +318,12 @@
                 for (int r = 0; r < b.rows(); ++r) {
                     int first = b.start[r];
 #ifdef WIDE
-                    mid_row_pair(odd, first, map.cut[r], nullptr, 0);
-#else
-                    mid_row_pair(odd, first, live[r], index + first * (64 / lanes), b.start[r + 1] - first);
+                    if (!indexed)
+                        mid_row_pair<false>(odd, first, map.cut[r], nullptr, 0);
+                    else
 #endif
+                        mid_row_pair<true>(odd, first, live[r], index + first * (z / lanes),
+                                           b.start[r + 1] - first);
                 }
                 even_closed = !residual();
                 odd_closed = !odd.residual();
@@ -322,7 +334,7 @@
             // stop on a rejection at the cap as well as on acceptance.
             if (!even_closed && left)
                 even_closed = advance(t, left);
-            if (even_closed || gate.diag.verify_calls < 56) {
+            if (even_closed || (gate.opts.verify_cb && gate.diag.verify_calls < 56)) {
                 pack(out);
                 if (gate.offer(out))
                     return true;
@@ -335,7 +347,8 @@
                 odd_closed = advance(t, left);
                 last = this;
             }
-            if (odd_closed || gate.diag.verify_calls < 56) {
+            // On U1 exhaustion keep the pre-Chase hard slice in out.
+            if (odd_closed || (gate.opts.verify_cb && gate.diag.verify_calls < 56)) {
                 last->pack(out);
                 if (gate.offer(out))
                     return true;
@@ -382,7 +395,7 @@
                 return magnitude(v);
             };
             if constexpr (D == 3) {
-                static_assert(!words);
+
                 V i = read(0), j = read(1), k = read(2);
                 auto pair = [](V u, V v) {
 #ifdef WIDE
@@ -396,10 +409,15 @@
                     V v = K::load(temp + h * lanes), neg = (sign ^ v) >> 15;
                     val = K::lo(val, K::val(511));
                     val -= ((old(q) ^ neg) < neg) ? K::shr(val, variable ? damping : 1) : K::val(0);
-                    V code = K::lo(val, (val + K::val(1448)) >> 4);
-                    store(q, (code ^ neg) - neg);
+                    if constexpr (!words) {
+                        V code = K::lo(val, (val + K::val(1448)) >> 4);
+                        store(q, (code ^ neg) - neg);
+                    }
                     val = val > K::val(96) ? (val + K::val(8)) & K::val(-16) : val;
-                    K::put(base + off[h], v + ((val ^ neg) - neg));
+                    V value = (val ^ neg) - neg;
+                    if constexpr (words)
+                        K::put(q, value);
+                    K::put(base + off[h], v + value);
                 };
                 emit(0, pair(j, k));
                 emit(1, pair(i, k));
@@ -529,7 +547,7 @@
         int strips = z / lanes;
         // A leading shortened column remains positive and above the
         // 1024 sentinel. Its outgoing edge cannot affect any other edge.
-        const int skip = retain && b.K > b.P && z <= 192 ? in.first : 0;
+        const int skip = retain && b.K > b.P ? in.first : 0;
         for (int r = 0; r < b.rows(); ++r) {
             int first = b.start[r], d = b.start[r + 1] - first;
             int used = 0;
@@ -584,9 +602,8 @@
                 auto *at = index + first * strips;
                 auto visit = [&]<bool words, bool variable>(Llr *q) {
                     if constexpr (retain) {
-                        if constexpr (!words)
-                            if (b.K < b.P && degree == 3)
-                                return packed_row<false, variable, 3>(first, degree, at, q, temp, damping);
+                        if (b.K < b.P && degree == 3)
+                            return packed_row<words, variable, 3>(first, degree, at, q, temp, damping);
                         if (b.K < b.P && degree == 4)
                             return packed_row<words, variable, 4>(first, degree, at, q, temp, damping);
                         if constexpr (!variable)
@@ -834,8 +851,8 @@
         T *col[D];
         int shift[D];
         for (int j = 0; j < D; ++j) {
-            col[j] = x + b.edge[first + j].col * 96;
-            shift[j] = p.rotation[first + j];
+            col[j] = x + map.link[first + j].check;
+            shift[j] = j ? map.link[first + j].src : 0;
         }
 #ifdef __clang__
         // Stage the first half in the decoder's existing row workspace.
@@ -848,20 +865,28 @@
             auto read = [&](int j) __attribute__((always_inline)) {
                 return K::load(col[j] + (shift[j] ^ l)) - K::load(m + j * 64 + l);
             };
-            auto q = read(0), r = read(1), s = read(2);
-            V sign = q ^ r ^ s;
+            auto q = read(0), r = read(1);
+            V sign = q ^ r;
             auto put = [&](int j, V v, V h) __attribute__((always_inline)) {
                 T *slot = m + j * 64 + l;
-                V neg = (sign ^ v) < K::val(0) ? K::val(-1) : K::val(0);
+                V neg = (sign ^ v) >> 15;
                 h = K::lo(h, K::val(511));
-                h -= ((K::load(slot) ^ neg) < neg) ? K::shr(h, damp) : K::val(0);
+                auto flip = _mm512_cmplt_epi16_mask((__m512i)(K::load(slot) ^ neg), (__m512i)neg);
+                h = (V)_mm512_mask_sub_epi16((__m512i)h, flip, (__m512i)h, (__m512i)K::shr(h, damp));
                 h = h > K::val(96) ? (h + K::val(8)) & K::val(-16) : h;
-                h = (h ^ neg) - neg;
+                h = (V)_mm512_mask_sub_epi16((__m512i)h, _mm512_movepi16_mask((__m512i)neg),
+                                              _mm512_setzero_si512(), (__m512i)h);
                 K::put(slot, h);
                 V y = v + h;
                 if (!l) {
                     low[j] = y;
                 } else {
+                    if (!j) {
+                        K::put(col[j], low[j]);
+                        K::put(col[j] + 32, y);
+                        K::put(col[j] + 64, low[j]);
+                        return;
+                    }
                     // Reassemble in column order, including the wrap copy.
                     const V ids = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
                                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
@@ -875,7 +900,15 @@
                     K::put(col[j] + 64, a);
                 }
             };
-            V u = magnitude(q), v = magnitude(r), w = magnitude(s);
+            V u = magnitude(q), v = magnitude(r);
+            if constexpr (D == 2) {
+                put(0, q, v);
+                put(1, r, u);
+                return;
+            }
+            auto s = read(2);
+            sign ^= s;
+            V w = magnitude(s);
             if constexpr (D == 3) {
                 auto pair = [](V a, V b) { return combine<true>(K::lo(a, b), K::hi(a, b)); };
                 put(0, q, pair(v, w));
@@ -1298,9 +1331,8 @@
 #ifdef WIDE
     // A byte row without shortened lanes has no -128 sentinel. Damping
     // on a nonzero sign reversal gives the unsigned ceiling of h/2.
-    __attribute__((noinline)) void rolling_row(int pos, int degree, int gap) const {
+    __attribute__((noinline)) void rolling_row(int pos, int degree, int gap, const Address *links) const {
         using K = Kernel;
-        auto *links = map.link + pos;
         int size = z;
         auto *base = x, *temp = buf, *edges = msg + pos * size;
         auto minus = [](V a, V b) { return (V)_mm512_subs_epu8((__m512i)a, (__m512i)b); };
@@ -1353,7 +1385,7 @@
                     break;
             }
             if (j == degree)
-                return rolling_row(pos, degree, t.gap);
+                return rolling_row(pos, degree, t.gap, map.link + pos);
         }
         // A puncture starts at zero. Only shortened lanes need the
         // negative sentinel, and here those can only occur in column K-1.
@@ -2842,7 +2874,50 @@
         Kernel::template row<0, 0, Address, true>(x, msg + first * z, buf, map.link + first, d, z, t);
     }
 
+    // Omit fixed leading columns without changing the original
+    // syndrome links. Each row keeps its own message interval across
+    // both byte tiers. Partial columns still need the -128 sentinel.
+    __attribute__((noinline)) bool shortened_bytes(const Params &t, int steps) const {
+        auto *plan = block::activate<Offsets>(buf + work);
+        for (int r = 0; r < b.rows(); ++r) {
+            int first = b.start[r], at = first;
+            bool partial = false;
+            for (int j = first; j < b.start[r + 1]; ++j) {
+                int col = b.edge[j].col;
+                if (col < in.first)
+                    continue;
+                partial |= col < b.K && (col + 1 - in.first) * z > in.k;
+                plan->link[at++] = map.link[j];
+            }
+            // Degree three uses a distinct correction.
+            plan->cut[r] = partial || at - first <= 3 ? 0 : uint16_t(at - first);
+        }
+        for (int i = 0; i < steps; ++i) {
+            for (int r = 0; r < b.rows(); ++r) {
+                int first = b.start[r], d = plan->cut[r];
+                if (!d)
+                    long_byte(first, b.start[r + 1] - first, t);
+                else
+#ifdef WIDE
+                    rolling_row(first, d, t.gap, plan->link + first);
+#else
+                    Kernel::template row<0, 0, Address, true>(x, msg + first * z, buf,
+                                                              plan->link + first, d, z, t);
+#endif
+            }
+            if (!residual())
+                return true;
+        }
+        return false;
+    }
+
     __attribute__((noinline)) bool long_pass(const Params &t, int steps, bool backward, bool alternate, int damping) const {
+        if constexpr (small) {
+            if (in.first && b.K > b.P && z >= 256 && !b.E && t.gap && t.damp == 1 &&
+                !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K) &&
+                count + work + int(sizeof(Offsets)) <= int(BOBCAT_SCRATCH_MAX_DEFAULT_BYTES) - stateOffset(in.k))
+                return shortened_bytes(t, steps);
+        }
         if constexpr (!small) {
             if (b.K != b.P && !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)) {
                 // Above 61440 lifted edges no branch checkpoint exists.

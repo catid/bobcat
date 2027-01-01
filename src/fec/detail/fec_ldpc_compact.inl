@@ -41,6 +41,11 @@ struct Projection : CompactOps {
         auto m = _mm512_set1_epi16(255);
         return {(V)_mm512_or_si512(_mm512_and_si512(m, even), _mm512_slli_epi16(odd, 8)),
                 (V)_mm512_or_si512(_mm512_andnot_si512(m, odd), _mm512_srli_epi16(even, 8))};
+#elif BOBCAT_FEC_TU_ISA == 4
+        auto idx = (V)vqtbl4q_u8(vld1q_u8_x4(t.code), (uint8x16_t)x);
+        if constexpr (High)
+            return {idx, lut(idx, upper)};
+        return {idx, expand(idx & val(15), bit(idx, 4))};
 #else
         auto low = x & val(15);
         auto u = choose(bit(x, 4), lut(low, t.code + 16), lut(low, t.code));
@@ -219,43 +224,45 @@ struct Compact : Projection {
     // Remove, gather, reduce and restore one lane group. Every socket
     // in a row addresses a distinct column, so no partially updated
     // value can be read through another socket of this check.
-    BC_COMPACT void apply(int r, int l, bool remove) const {
+    template <bool Remove> BC_COMPACT void apply(int r, int l, Y *values) const {
         const auto tap = g.edge + g.start[r];
         auto v = packet(r, l);
         for (int j = 0; j < degree(r); ++j) {
             const auto &t = tap[j];
+            int u = (l + t.shift) & (z - 1);
             if (t.slot == 255)
                 continue;
-            int u = (l + t.shift) & (z - 1);
             auto *p = post + t.slot * z;
             auto m = v.at(j, t.limit ? t.limit : 56);
-            if (remove)
+            if constexpr (Remove)
                 m = -m;
-            if (t.limit)
-                set(p, u, z, get(p, u, z) + m);
-            else {
+            // Each column occurs once. Save the extrinsic before it is
+            // wrapped back into the posteriors, avoiding a separate gather.
+            if (t.limit) {
+                V x = get(p, u, z) + m;
+                set(p, u, z, x);
+                if constexpr (Remove)
+                    put(values + j * L, x);
+            } else {
                 Sum hub{get(p, u, z), get(p + g.H * z, u, z)};
                 hub.inc(m);
                 set(p, u, z, hub.a);
                 set(p + g.H * z, u, z, hub.b);
+                if constexpr (Remove)
+                    put(values + j * L, hub.limit());
             }
         }
     }
-    BC_COMPACT void gather(int r, int l, Y *values) const {
-        auto tap = g.edge + g.start[r];
+    // Only the 16384 graph has implicit degree-two columns. Keep its
+    // peer-packet lookup separate so the current packet is no longer live.
+    BC_COMPACT void implicit(int r, int l, Y *values) const {
+        const auto *tap = g.edge + g.start[r];
         for (int j = 0; j < degree(r); ++j) {
             const auto &t = tap[j];
-            int u = (l + t.shift) & (z - 1);
-            V v;
-            if (t.slot == 255)
-                v = obs(sample(y, t.col * z, u, z)) + peer(t.peer, l);
-            else {
-                auto *p = post + t.slot * z;
-                v = get(p, u, z);
-                if (!t.limit)
-                    v = Sum{v, get(p + g.H * z, u, z)}.limit();
+            if (t.slot == 255) {
+                int u = (l + t.shift) & (z - 1);
+                put(values + j * L, obs(sample(y, t.col * z, u, z)) + peer(t.peer, l));
             }
-            put(values + j * L, v);
         }
     }
     BC_COMPACT void attenuate(int r, int l, Y *values) const {
@@ -285,12 +292,13 @@ struct Compact : Projection {
     BC_COMPACT void step(int r) const {
         auto values = reinterpret_cast<Y *>(buf + g.storage());
         for (int l = 0; l < z; l += L) {
-            apply(r, l, true);
-            gather(r, l, values);
+            apply<true>(r, l, values);
+            if (g.K != 32)
+                implicit(r, l, values);
             if (!retry && degree(r) % 2 == 0)
                 attenuate(r, l, values);
             reduce(r, l, values);
-            apply(r, l, false);
+            apply<false>(r, l, values);
         }
     }
 #else

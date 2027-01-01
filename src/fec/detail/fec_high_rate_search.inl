@@ -1317,7 +1317,6 @@ struct Batch {
     static __attribute__((noinline)) bool reencode(Batch &a, Arena mem, int *acc,
                                                    const typename Reencode<D>::Vec *pre = nullptr) {
         auto &f = a.f;
-        auto cache = pre ? pre : (a.retained > 2 ? Reencode<D>::columns(mem, a.g) : nullptr);
         for (int i = 0; i < f.n; ++i)
             acc[i] = f.pinned(i) ? 16 * f.input(i) : 16 * int(a.prior[i]);
         typename Reencode<D>::Previous state;
@@ -1325,6 +1324,7 @@ struct Batch {
         // snapshot, even if two paths have identical hard decisions.
         bool reuse = a.small && f.n <= state.max_n && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask;
         auto last = reuse ? &state : nullptr;
+        auto cache = pre ? pre : (a.retained > 2 ? Reencode<D>::columns(mem, a.g, last) : nullptr);
         if (last)
             last->prepare(mem, a.g, cache != nullptr);
         int shown = INT_MAX;

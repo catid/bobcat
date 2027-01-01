@@ -867,6 +867,15 @@ struct Input {
         return true;
     }
     __attribute__((noinline)) bool consistent(Byte *code, bool greedy) const {
+        // A valid repeated word has equal signs one period apart.
+        // Reject a contradictory hard slice before re-encoding all
+        // copies. Agreement alone never admits a candidate.
+        if (length < n) {
+            int probe = smaller(32, n - length);
+            for (int i = 0; i < probe; ++i)
+                if ((y[i] < 0) != (y[length + i] < 0))
+                    return false;
+        }
         // The same visible checks also apply to shortened high-rate
         // graphs. The inverse below only tests transmitted positions.
         if (!greedy && (accelerated() || (n >= 12288 && 10 * k >= 7 * n && n == length && !m.base->E)) &&
@@ -1496,6 +1505,12 @@ template <class T, bool rotating = false> struct Decoder {
                 return mid_byte_pass(t, sweeps);
 #endif
 #ifdef BOBCAT_HAS_RATE_SWEEPS
+#if BOBCAT_FEC_TU_ISA == 4
+        if constexpr (!doubled)
+            if (&b == &eighth && z == 64 && count == space(b, z) + b.size() * z)
+                return packed_sweeps<true>(sweeps, BOBCAT_SCRATCH_MAX_DEFAULT_BYTES - stateOffset(in.k),
+                                           order == Order::reverse, order == Order::alternating, damping);
+#endif
         if constexpr (!rotating)
             if (long_lift() && !in.accelerated() && !(&b == &eighth && z == 64))
                 return long_pass(t, sweeps, order == Order::reverse, order == Order::alternating, damping);
@@ -1532,7 +1547,9 @@ template <class T, bool rotating = false> struct Decoder {
                 }
 #ifdef WIDE
                 else if (expanded) {
-                    if (d == 3)
+                    if (map.cut[r] == 2)
+                        eighth_row<2>(first, damping);
+                    else if (map.cut[r] == 3)
                         eighth_row<3>(first, damping);
                     else
                         eighth_row<4>(first, damping);
@@ -1662,6 +1679,77 @@ template <class T, bool rotating = false> struct Decoder {
     }
 #endif
 
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+    // A variable ID is nonnegative. Fixed zeros and ones are -1 and
+    // -2. Pack both predicates once in column order, before rotation.
+    struct CheckBits {
+        Word variable, one;
+    };
+    static CheckBits check_bits(const T *src) {
+#ifdef WIDE
+        auto a = _mm512_loadu_si512(src), b = _mm512_loadu_si512(src + 32);
+        auto fixed = _mm512_set1_epi16(-2);
+        Word held = Word(_mm512_movepi16_mask(a)) | (Word(_mm512_movepi16_mask(b)) << 32);
+        Word one = Word(_mm512_cmpeq_epi16_mask(a, fixed)) | (Word(_mm512_cmpeq_epi16_mask(b, fixed)) << 32);
+        return {~held, one};
+#elif BOBCAT_FEC_TU_ISA == 2
+        auto signs = [](__m256i a, __m256i b) {
+            auto bytes = _mm256_permute4x64_epi64(_mm256_packs_epi16(a, b), 0xd8);
+            return Word(unsigned(_mm256_movemask_epi8(bytes)));
+        };
+        CheckBits bits{};
+        for (int l = 0; l < 64; l += 32) {
+            auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + l));
+            auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + l + 16));
+            auto fixed = _mm256_set1_epi16(-2);
+            bits.variable |= signs(a, b) << l;
+            bits.one |= signs(_mm256_cmpeq_epi16(a, fixed), _mm256_cmpeq_epi16(b, fixed)) << l;
+        }
+        bits.variable = ~bits.variable;
+        return bits;
+#else
+        auto mask = [](uint16x8_t bits) {
+            const uint8x8_t weights = {1, 2, 4, 8, 16, 32, 64, 128};
+            return Word(vaddv_u8(vand_u8(vmovn_u16(bits), weights)));
+        };
+        CheckBits bits{};
+        for (int l = 0; l < 64; l += 8) {
+            auto v = vld1q_s16(src + l);
+            bits.variable |= mask(vcgezq_s16(v)) << l;
+            bits.one |= mask(vceqq_s16(v, vdupq_n_s16(-2))) << l;
+        }
+        return bits;
+#endif
+    }
+
+    // Form 64 right-hand sides at once. Only the active coefficients
+    // need a scatter. Consume the rows in their original pivot order.
+    __attribute__((noinline)) Word check_tile(int r, int l, const CheckBits *bits, Word *tile, int stride) const {
+        memset(tile, 0, 64 * stride * sizeof(Word));
+        Word rhs = 0;
+        for (int j = b.start[r]; j < b.start[r + 1]; ++j) {
+            int col = b.edge[j].col, start = p.rotation[j] + l;
+            if (start >= z)
+                start -= z;
+            auto *column = bits + col * (z / 64);
+            auto mask = column[start / 64];
+            if (int shift = start % 64) {
+                auto next = column[start / 64 + 1 == z / 64 ? 0 : start / 64 + 1];
+                mask.variable = (mask.variable >> shift) | (next.variable << (64 - shift));
+                mask.one = (mask.one >> shift) | (next.one << (64 - shift));
+            }
+            rhs ^= mask.one;
+            auto *ids = x + col * pitch;
+            for (Word active = mask.variable; active; active &= active - 1) {
+                int lane = first_set64(active), at = start + lane;
+                int id = ids[at >= z ? at - z : at];
+                tile[lane * stride + id / 64] |= Word(1) << (id % 64);
+            }
+        }
+        return rhs;
+    }
+#endif
+
     // Solve the checks on a set of low-confidence coordinates while fixing
     // every other bit to its present sign. Extension rows have a unique
     // output and impose no restriction on the core.
@@ -1731,20 +1819,47 @@ template <class T, bool rotating = false> struct Decoder {
         // Reuse the dead histogram as pivot occupancy. Most inconsistent
         // systems return before touching all rows of the matrix.
         memset(hist, 0, sizeof(int) * size);
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+        // Use only unreserved space above the actual matrix. Never
+        // reduce the selected set or overwrite a saved checkpoint.
+        const int blocks = b.cols() * (z / 64);
+        const int used = int(reinterpret_cast<Byte *>(matrix) - data) + 8 * (size + 64) * stride;
+        Word *tile = used + int(sizeof(CheckBits)) * blocks <= capacity ? matrix + size * stride : nullptr;
+        CheckBits *bits = nullptr;
+        Word syndromes = 0;
+        if (tile) {
+            bits = reinterpret_cast<CheckBits *>(tile + 64 * stride);
+            for (int c = 0; c < b.cols(); ++c)
+                for (int l = 0; l < z; l += 64)
+                    bits[(c * z + l) / 64] = check_bits(x + c * pitch + l);
+        }
+#endif
         int rank_count = 0;
         for (int r = 0; r < rows; ++r)
             for (int l = 0; l < z; ++l) {
                 int rhs = 0, first = size;
-                for (int j = b.start[r]; j < b.start[r + 1]; ++j) {
-                    int col = x[location(j, l)];
-                    if (col < 0) {
-                        rhs ^= col == -2;
-                        continue;
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+                if (tile) {
+                    if (!(l % 64))
+                        syndromes = check_tile(r, l, bits, tile, stride);
+                    row = tile + (l % 64) * stride;
+                    rhs = int(syndromes & 1);
+                    syndromes >>= 1;
+                    first = 0;
+                } else
+#endif
+                {
+                    for (int j = b.start[r]; j < b.start[r + 1]; ++j) {
+                        int col = x[location(j, l)];
+                        if (col < 0) {
+                            rhs ^= col == -2;
+                            continue;
+                        }
+                        if (first == size)
+                            memset(row, 0, 8 * stride);
+                        row[col / 64] |= Word(1) << (col % 64);
+                        first = smaller(first, col);
                     }
-                    if (first == size)
-                        memset(row, 0, 8 * stride);
-                    row[col / 64] |= Word(1) << (col % 64);
-                    first = smaller(first, col);
                 }
                 if (first == size) {
                     if (rhs)
@@ -1799,17 +1914,29 @@ template <class T, bool rotating = false> struct Decoder {
             if (!hist[i])
                 matrix[i * stride + i / 64] = 0;
         int remaining = size - rank_count;
-        Completion basis{size, stride, remaining, matrix, initial, solution, row};
+        Completion basis{size, stride, remaining, matrix, initial, solution, solution + stride};
         // On dense graphs the early free signs can all belong to one
         // ambiguous group. Rank the full set of neighboring solutions
         // instead of making every trial in that group.
         bool ranked = !b.E && b.K > b.P && remaining > 3;
         if (ranked) {
             int parity = in.length - in.k;
-            for (int j = 0; j < parity; ++j) {
-                int id = x[position(in.m.parity(j, parity))];
-                if (id >= 0 && id < size)
-                    info[id] = in.k + j;
+            // Walk the same puncture map as Match::parity. One
+            // quotient and remainder per residue class suffice.
+            int parts = in.m.parts, span = b.P * z / parts;
+            for (int r = 0; r < parts && r < parity; ++r) {
+                int kept = (parity + parts - 1 - r) / parts;
+                int step = span / kept, rem = span % kept, acc = 0;
+                int at = b.K * z + r;
+                for (int j = r; j < parity; j += parts) {
+                    int id = x[position(at)];
+                    if (id >= 0 && id < size)
+                        info[id] = in.k + j;
+                    acc += rem;
+                    int carry = acc >= kept;
+                    at += (step + carry) * parts;
+                    acc -= carry * kept;
+                }
             }
 #if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
             if (remaining <= 7 * 64 && stride >= 8)
@@ -1828,15 +1955,17 @@ template <class T, bool rotating = false> struct Decoder {
                 hist[0] = INT_MAX;
         }
         int choices = ranked ? 4 : 1 << smaller(remaining, 3);
+        if (!ranked)
+            basis.enumerate(hist);
         for (int trial = 0; trial < choices; ++trial) {
             int choice = 0;
             if (ranked) {
                 choice = int(std::min_element(hist, hist + remaining + 1) - hist);
                 hist[choice] = INT_MAX;
-            } else
-                basis.substitute(trial, false);
+            }
             for (int i = 0; i < size; ++i)
-                if (info[i] >= 0 && info[i] < in.k && get(out, info[i]) != basis.value(i, choice))
+                if (info[i] >= 0 && info[i] < in.k &&
+                    get(out, info[i]) != (ranked ? basis.value(i, choice) : ((hist[i] >> trial) & 1)))
                     flip(out, info[i]);
             if (gate.offer(out))
                 return true;
@@ -1905,8 +2034,18 @@ template <class T, bool rotating = false> struct Decoder {
 #else
         constexpr bool split = false;
 #endif
-        bool closed = advance(t, (reuse || split) ? 56 : t.cap - begin);
+        // The first U1 pass and the sign checkpoint both start at
+        // gain 32 with the same damping and direction. Save at 112
+        // only on an open frame, leaving the final hard slice intact.
+        const bool save_mid = !doubled && !gate.opts.verify_cb && !gate.opts.known_mask && !begin &&
+                              in.mid_lift() && b.K > b.P && t.branches == 48 && t.damp == 1 &&
+                              t.cap > 112 && t.scale > 2 && 2 * count + margin <= available;
+        bool closed = advance(t, save_mid ? 112 : (reuse || split) ? 56 : t.cap - begin);
         [[maybe_unused]] const bool early_closed = closed;
+        if (save_mid && !closed) {
+            memcpy(reinterpret_cast<Byte *>(buf) + margin, x, count);
+            closed = advance(t, t.cap - 112);
+        }
         if ((reuse || split) && !closed) {
             auto target = reinterpret_cast<Byte *>(buf) + work;
 #ifdef WIDE
@@ -1917,7 +2056,7 @@ template <class T, bool rotating = false> struct Decoder {
             closed = advance(t, t.cap - 56);
         }
         pack(out);
-        if (rescue && closed && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, true))
+        if (rescue && closed && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, true, available))
             return true;
         if ((closed || gate.opts.verify_cb) && gate.offer(out))
             return true;
@@ -2002,7 +2141,7 @@ template <class T, bool rotating = false> struct Decoder {
                 memcpy(x, saved56, size);
             else
 #endif
-            if (reuse)
+            if (reuse || save_mid)
                 memcpy(x, extra, size);
             else if (checkpoint() && reverse) {
                 pack(out);
@@ -2012,15 +2151,21 @@ template <class T, bool rotating = false> struct Decoder {
             int pick[80]{};
             rank(pick, bits * (t.branches / signs));
             T *saved = size * 2 + margin <= available ? reinterpret_cast<T *>(extra) : nullptr;
-            if (saved && !reuse && !restored)
+            if (saved && !reuse && !save_mid && !restored)
                 memcpy(saved, x, size);
             int first_trial = 0;
 #if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
             if constexpr (!doubled) {
-                if (saved && in.mid_lift() && b.K > b.P && t.branches == 48 && t.damp == 1 &&
-                    gate.opts.verify_cb && !gate.opts.known_mask && count == space(b, z) + b.size() * z &&
-                    3 * count + 2 * margin + 4 * b.size() * (64 / lanes) <= available) {
-                    if (paired_chase(t, pick, saved, margin, out, gate))
+                if (saved && (in.mid_lift() || (z >= 128 && long_lift())) && b.K > b.P &&
+#if BOBCAT_FEC_TU_ISA == 4
+                    // At the highest rate a single open word often
+                    // closes early. Retain the saved U1 checkpoint
+                    // but avoid speculative work on the next probe.
+                    (gate.opts.verify_cb || z != 64 || &b != &ten_elevenths) &&
+#endif
+                    t.damp == 1 && !gate.opts.known_mask && count == space(b, z) + b.size() * z &&
+                    3 * count + 2 * margin + 4 * b.size() * (z / lanes) + 64 <= available) {
+                    if (paired_chase(t, pick, saved, available, out, gate))
                         return true;
                     first_trial = t.branches;
                 }
@@ -2058,6 +2203,16 @@ template <class T, bool rotating = false> struct Decoder {
                 pack(out);
                 if (complete(available, out, gate, false))
                     return true;
+                if (rescue && gate.diag.verify_calls < 48 && gate.diag.verify_calls + 2 < gate.cap) {
+                    for (int gain : {36, 44}) {
+                        if (!fold_eighth(*this, gain))
+                            reset(t.scale, gain);
+                        advance(t, 24, Order::alternating, 1);
+                        pack(out);
+                        if (gate.offer(out))
+                            return true;
+                    }
+                }
             }
             // Before uncertain signs reinforce each other, a reverse
             // pass can bring a different group into the weak set.
@@ -2082,7 +2237,7 @@ template <class T, bool rotating = false> struct Decoder {
                 return gate.offer(out);
             }
         }
-        if (rescue && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, false))
+        if (rescue && !gate.opts.verify_cb && retry_eighth(*this, t, out, gate, false, available))
             return true;
         return !gate.opts.verify_cb && gate.offer(out);
     }
@@ -2429,6 +2584,32 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
                         a.cut[r] = uint16_t(at - b.start[r]);
                     }
                 }
+                if (!begin && &b == &eighth) {
+                    // Ignore fully shortened systematic columns. Their
+                    // fixed positive values exceed the minimum sentinel,
+                    // and damping caps every outgoing magnitude at 512.
+                    // Keep at least two inputs, even for a forced check.
+                    const int used = (input.k + 63) / 64;
+                    for (int r = 0; r < b.rows(); ++r) {
+                        int first = b.start[r], at = first;
+                        int omit = b.start[r + 1] - first - 2;
+                        for (int j = first; j < b.start[r + 1]; ++j) {
+                            int col = b.edge[j].col;
+                            if (omit && col >= used && col < b.K) {
+                                --omit;
+                                continue;
+                            }
+                            a.link[at++] = {input.p.rotation[j], 0, unsigned(col * 96)};
+                        }
+                        // Every eighth check starts with an unshifted parity
+                        // in one of its first two slots. It survives shortening.
+                        // Keep that slot first across all word checkpoints.
+                        if (a.link[first].src)
+                            std::swap(a.link[first], a.link[first + 1]);
+                        assert(!a.link[first].src);
+                        a.cut[r] = uint16_t(at - first);
+                    }
+                }
                 decoder.count += edges;
                 decoder.buf += edges / sizeof(int16_t);
             }
@@ -2437,21 +2618,38 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
             // Retain rounded words across tiers when the full checkpoint,
             // both temporaries and the strip index fit in the large arena.
             if (!low && !input.accelerated() && decoder.long_lift() && edges <= 61440 &&
-                (b.K < b.P || (b.K > b.P && (m.z == 128 || input.mid_lift()))) &&
+                (b.K < b.P || (b.K > b.P && (m.z >= 128 || input.mid_lift()))) &&
                 !(&b == &eighth && m.z == 64) && decoder.count == decoder.space(b, m.z) &&
                 2 * (decoder.count + edges + decoder.work) + 4 * (edges / decoder.lanes) + 64 <= available) {
                 decoder.count += edges;
                 decoder.buf += edges / sizeof(int16_t);
             }
 #endif
+#ifdef BOBCAT_HAS_RATE_SWEEPS
+            // No checkpoint survives above this edge budget. Reserve
+            // as many whole word strips as fit below the packed index.
+            if (gate.opts.verify_cb && edges > 61440 && !low && !input.accelerated() &&
+                decoder.long_lift() && b.K > b.P) {
+                int room = ((available - 4 * (edges / decoder.lanes)) & -64) - decoder.work;
+                int extra = smaller(edges, room - decoder.count);
+                if (extra > 0) {
+                    decoder.count += extra;
+                    decoder.buf += extra / sizeof(int16_t);
+                }
+            }
 #ifdef WIDE
-            // With no branch checkpoint, a verified long sweep can
-            // retain the entire rounded word state between tiers.
-            if (input.n > 8192 && gate.opts.verify_cb && edges > 61440 && !low &&
-                decoder.count + edges + decoder.work <= available) {
+            else if (input.n > 8192 && gate.opts.verify_cb && edges > 61440 && !low &&
+                     decoder.count + edges + decoder.work <= available) {
                 decoder.count += edges;
                 decoder.buf += edges / sizeof(int16_t);
             }
+#elif BOBCAT_FEC_TU_ISA == 4
+            if (short_eighth(decoder) && 2 * (decoder.count + edges + decoder.work) +
+                                            4 * (edges / decoder.lanes) + 64 <= available) {
+                decoder.count += edges;
+                decoder.buf += edges / sizeof(int16_t);
+            }
+#endif
 #endif
             if (decoder.run(t, available, mem, gate, begin))
                 return true;

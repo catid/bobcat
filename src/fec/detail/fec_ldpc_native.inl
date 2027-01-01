@@ -20,13 +20,25 @@ template <class T, bool Pack = false> struct Solver : Lane<T> {
             return (off & 0x3ffffu) + (((off >> 18) + i) & 511u);
         return off + i;
     }
+    // The Z=256 retry admits at most 128 failed checks across all rows.
+    // Ordinary convergence testing still exits at the first failed strip.
+    template <bool Retry = false>
     BC_KERNEL bool valid(const Graph &g, const Plan &p, const T *x) {
+        static_assert(!Retry || (!byte && L <= 32));
+        int budget = 128;
         for (int r = 0; r < g.rows(); ++r) {
             for (int i = 0; i < g.Z; i += L) {
-                V parity = val(0);
-                for (int e = g.start[r]; e < g.start[r + 1]; ++e)
-                    parity ^= load(x + source(p.check[e], i));
-                if (negative(parity))
+                // Builder::append enforces six sockets per native half-rate check.
+                auto read = [&](int j) { return load(x + source(p.check[6 * r + j], i)); };
+                V parity = (read(0) ^ read(1)) ^ (read(2) ^ read(3)) ^ (read(4) ^ read(5));
+                if constexpr (Retry) {
+                    unsigned m = unsigned(Base::signs(parity));
+                    m -= (m >> 1) & 0x55555555u;
+                    m = (m & 0x33333333u) + ((m >> 2) & 0x33333333u);
+                    budget -= int((((m + (m >> 4)) & 0x0f0f0f0fu) * 0x01010101u) >> 24);
+                    if (budget < 0)
+                        return false;
+                } else if (negative(parity))
                     return false;
             }
         }
@@ -37,12 +49,32 @@ template <class T, bool Pack = false> struct Solver : Lane<T> {
         for (int c = 0; c < g.K + g.P; ++c) {
             const int offset = p.cut[c];
             T *d = x + p.slot(g, c);
-#if BOBCAT_FEC_TU_ISA == 3
+#if BOBCAT_FEC_TU_ISA == 3 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
             if (y.soft) {
                 // No messages are live during the rotation.
                 T *work = work_area ? work_area : x + p.elements;
                 for (int i = 0; i < z; i += L) {
                     const auto *src = y.soft + c * z + i;
+#if BOBCAT_FEC_TU_ISA == 2
+                    if constexpr (byte) {
+                        auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+                        auto m = _mm256_avg_epu8(_mm256_abs_epi8(a), _mm256_setzero_si256());
+                        Base::put(work + i, V(_mm256_sign_epi8(m, a)));
+                    } else {
+                        auto a = _mm_max_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src)),
+                                              _mm_set1_epi8(-127));
+                        Base::put(work + i, V(_mm256_slli_epi16(_mm256_cvtepi8_epi16(a), 1)));
+                    }
+#elif BOBCAT_FEC_TU_ISA == 4
+                    if constexpr (byte) {
+                        auto a = vld1q_s8(src);
+                        auto m = vrshrq_n_u8(vreinterpretq_u8_s8(vabsq_s8(a)), 1);
+                        Base::put(work + i, V(vbslq_s8(vcltzq_s8(a), vnegq_s8((int8x16_t)m), (int8x16_t)m)));
+                    } else {
+                        auto a = vmax_s8(vld1_s8(src), vdup_n_s8(-127));
+                        Base::put(work + i, V(vshll_n_s8(a, 1)));
+                    }
+#else
                     if constexpr (byte) {
                         auto a = _mm512_loadu_si512(src);
                         auto m = _mm512_avg_epu8(_mm512_abs_epi8(a), _mm512_setzero_si512());
@@ -53,6 +85,7 @@ template <class T, bool Pack = false> struct Solver : Lane<T> {
                                                  _mm256_set1_epi8(-127));
                         _mm512_storeu_si512(work + i, _mm512_slli_epi16(_mm512_cvtepi8_epi16(a), 1));
                     }
+#endif
                 }
                 __builtin_memcpy(d, work + offset, (z - offset) * sizeof(T));
                 if (offset)
@@ -218,6 +251,17 @@ template <class T, bool Pack = false> struct Solver : Lane<T> {
                 systematic(g, p, x, trial);
                 if (gate.offer(trial))
                     return true;
+            }
+            if constexpr (!byte && !Pack) {
+                // DEEP exact history holds five words including the hard
+                // slice. Never append when the fifth slot is occupied.
+                if (g.Z == 256 && !converged && gate.opts.verify_cb && gate.diag.verify_calls < 5 &&
+                    gate.diag.verify_calls < gate.cap && valid<true>(g, p, x)) {
+                    for (int j = 0; j < 32; ++j)
+                        sweep<false>(g, p, x, false, trial);
+                    systematic(g, p, x, trial);
+                    return gate.offer(trial);
+                }
             }
             if (converged)
                 break;

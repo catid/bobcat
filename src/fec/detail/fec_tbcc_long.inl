@@ -55,7 +55,9 @@ inline u64 mask_of(Vec v) {
     return _mm_movemask_epi8((__m128i)v);
 #elif defined(__ARM_NEON)
     const Vec b = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-    return vaddv_u8(vget_low_u8(v & b)) + 256u * vaddv_u8(vget_high_u8(v & b));
+    auto x = vpaddq_u8(v & b, v & b);
+    x = vpaddq_u8(x, x);
+    return vgetq_lane_u16(vreinterpretq_u16_u8(vpaddq_u8(x, x)), 0);
 #else
     return wasm_i8x16_bitmask((v128_t)v);
 #endif
@@ -159,6 +161,7 @@ struct Row {
     const u8 *prefix;
     u64 *active;
     int limit;
+    const u8 *upper = nullptr;
     template <bool reverse, bool emit, bool eight>
     __attribute__((noinline)) void sweep(const Branch &b, const u8 *__restrict a, u8 *__restrict z) const {
         const int h = s / 2;
@@ -167,7 +170,7 @@ struct Row {
         Vec tab = broadcast(b.lo), hi = {};
         if constexpr (eight)
             hi = broadcast(b.hi);
-#ifdef __AVX512BW__
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON)
 #pragma GCC unroll 2
 #endif
         for (int j = 0; j < h; j += width) {
@@ -180,16 +183,29 @@ struct Row {
                 l = (Vec)even;
                 r = (Vec)odd;
 #else
+#ifdef __AVX2__
+                auto sx = (__m256i)x, sy = (__m256i)y;
+                auto lo = _mm256_set1_epi16(255);
+                l = (Vec)_mm256_permute4x64_epi64(_mm256_packus_epi16(
+                    _mm256_and_si256(sx, lo), _mm256_and_si256(sy, lo)), 0xd8);
+                r = (Vec)_mm256_permute4x64_epi64(_mm256_packus_epi16(
+                    _mm256_srli_epi16(sx, 8), _mm256_srli_epi16(sy, 8)), 0xd8);
+#else
                 l = unzip<0>(x, y, Lanes{});
                 r = unzip<1>(x, y, Lanes{});
+#endif
 #endif
             } else {
                 l = load(a + j);
                 r = load(a + h + j);
             }
-            Vec idx = load(sym + j), x = lookup(tab, idx & splat(15));
-            if constexpr (eight)
-                x += lookup(hi, idx >> 4);
+            Vec idx = load(sym + j), x;
+            if constexpr (eight) {
+                // The full arena can keep both nibbles in lookup order.
+                x = upper ? lookup(tab, idx) + lookup(hi, load(upper + j))
+                          : lookup(tab, idx & splat(15)) + lookup(hi, idx >> 4);
+            } else
+                x = lookup(tab, idx);
             Vec y = splat(b.mag) - x;
             Vec p = sum(l, x), q = sum(r, y), d = sum(l, y), e = sum(r, x);
             Vec u = mn(p, q), v = mn(d, e);
@@ -227,6 +243,26 @@ struct Row {
             }
         }
 #else
+        if constexpr (!reverse && emit) {
+            for (int j = 0; j < h; j += 8) {
+                unsigned even = 0, odd = 0;
+                for (int k = 0; k < 8; ++k) {
+                    int m = j + k, label = sym[m];
+                    int x = b.lo[label & 15];
+                    if constexpr (eight)
+                        x += b.hi[label >> 4];
+                    int l = a[m], r = a[m + h], y = b.mag - x;
+                    int p = l + x, q = r + y, d = l + y, e = r + x;
+                    z[2 * m] = min2(255, min2(p, q));
+                    z[2 * m + 1] = min2(255, min2(d, e));
+                    even |= unsigned((q < p) & (q < 255)) << k;
+                    odd |= unsigned((e < d) & (e < 255)) << k;
+                }
+                plane[j / 8] = u8(even);
+                plane[(j + h) / 8] = u8(odd);
+            }
+            return;
+        }
         if constexpr (emit) {
             clear(plane, s / 8);
             if constexpr (reverse)
@@ -343,6 +379,18 @@ struct Search {
     }
     const Branch &at(int i) const { return obs[index(i)]; }
     u8 *plane(int i) const { return planes + i * (s / 8); }
+    static bool nearby(const u8 *x, int s, int limit) {
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON)
+        for (int j = 0; j < s; j += width)
+            if (mask_of((Vec)(load(x + j) <= splat(limit))))
+                return true;
+#else
+        for (int j = 0; j < s; ++j)
+            if (x[j] <= limit)
+                return true;
+#endif
+        return false;
+    }
     static int mass(const u8 *l, const u8 *r, int s) {
         int best = 511, z = 0;
 #ifdef __AVX512BW__
@@ -358,6 +406,33 @@ struct Search {
                 acc = _mm512_add_epi64(acc, _mm512_sad_epu8(value, _mm512_setzero_si512()));
             }
             return _mm512_reduce_add_epi64(acc);
+        }
+        best = 511;
+#elif defined(__AVX2__) || defined(__ARM_NEON)
+        Vec low = splat(255);
+        for (int i = 0; i < s; i += width)
+            low = mn(low, sum(load(l + i), load(r + i)));
+        best = least(low);
+        if (best <= 195) {
+            Vec top = splat(best + 60);
+#ifdef __AVX2__
+            auto acc = _mm256_setzero_si256();
+            for (int i = 0; i < s; i += width) {
+                Vec cost = sum(load(l + i), load(r + i));
+                auto part = _mm256_subs_epu8((__m256i)top, (__m256i)cost);
+                acc = _mm256_add_epi64(acc, _mm256_sad_epu8(part, _mm256_setzero_si256()));
+            }
+            auto pair = _mm_add_epi64(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+            return _mm_cvtsi128_si32(_mm_add_epi64(pair, _mm_srli_si128(pair, 8)));
+#else
+            // At most 512 contributions of up to 60 in each 16-bit lane.
+            auto acc = vdupq_n_u16(0);
+            for (int i = 0; i < s; i += width) {
+                Vec cost = sum(load(l + i), load(r + i));
+                acc = vpadalq_u8(acc, vqsubq_u8(top, cost));
+            }
+            return vaddlvq_u16(acc);
+#endif
         }
         best = 511;
 #endif
@@ -517,8 +592,7 @@ struct Search {
             // quantized unit. Save this valid word even if the graph
             // cannot retain a complete path at the selected cut.
             x[endpoint] = 255;
-            int other = normalize_row(x, s);
-            if (other < 255 && other <= best + 1) {
+            if (nearby(x, s, min2(254, best + 1))) {
                 deferred = true;
                 copy(remember, msg, (w.k + 7) / 8);
                 return false;
@@ -540,20 +614,10 @@ struct Search {
     static int node(u32 link) { return link & 4095; }
     static int syndrome(u32 link) { return (link >> 12) & 2047; }
     static bool live(u32 link, int tick) { return (link >> 23) == u32(tick); }
-#if defined(__AVX512BW__)
     using Index = u32;
     u16 *freq = nullptr;
-#else
-    using Index = u16;
-#endif
     __attribute__((noinline)) void prune(int limit, u32 *links, Index *map, int tick) {
-        (void)tick;
         // Drop complete upper buckets. Redirect removed forks to their winner.
-#if !defined(__AVX512BW__)
-        u16 freq[128] = {};
-        for (int j = K; j < count; j++)
-            freq[events[j].base]++;
-#endif
         int n = count;
         while (n > limit)
             n -= freq[threshold--];
@@ -566,7 +630,6 @@ struct Search {
             auto e = table[j];
             e.a = map[e.a];
             e.b = map[e.b];
-#if defined(__AVX512BW__)
             // Children precede their parent. A discarded fork redirects
             // to its winner and leaves this output slot for the next fork.
             bool keep = e.base <= band;
@@ -576,6 +639,7 @@ struct Search {
         }
         // Only current links can be read again. The other slots can
         // still carry a stamp and index from an older, larger event set.
+#if defined(__AVX512BW__)
         for (int j = 0; j < s; j += 16) {
             auto v = _mm512_loadu_si512(links + j);
             auto live = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(v, 23), _mm512_set1_epi32(tick));
@@ -585,68 +649,153 @@ struct Search {
             auto updated = _mm512_or_si512(_mm512_andnot_si512(mask, v), remap);
             _mm512_mask_storeu_epi32(links + j, live, updated);
         }
-#else
-            if (e.base <= band) {
-                map[j] = n;
-                table[n++] = e;
-            } else
-                map[j] = e.a;
+#elif defined(__AVX2__)
+        for (int j = 0; j < s; j += 8) {
+            auto v = _mm256_load_si256((const __m256i *)(links + j));
+            auto current = _mm256_cmpeq_epi32(_mm256_srli_epi32(v, 23), _mm256_set1_epi32(tick));
+            auto mask = _mm256_set1_epi32(4095);
+            auto id = _mm256_and_si256(v, mask);
+            auto remap = _mm256_mask_i32gather_epi32(_mm256_setzero_si256(), (const int *)map, id, current, 4);
+            _mm256_store_si256((__m256i *)(links + j), _mm256_or_si256(_mm256_andnot_si256(mask, v), remap));
         }
-        for (int j = 0; j < s; j++)
-            if (links[j] != invalid)
-                links[j] = (links[j] & ~4095u) | map[node(links[j])];
+#else
+        for (int j = 0; j < s; ++j) {
+            u32 link = links[j];
+            int id = live(link, tick) ? node(link) : 0;
+            links[j] = (link & ~4095u) | map[id];
+        }
 #endif
         count = n;
     }
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON)
     // Propagate the winning links in parallel. Only forks that can enter
     // the event list need the scalar walk, in their original state order.
     inline u64 winners(int base, int i, u32 col, u64 active, const u32 *next, u32 *head) const {
         u64 decisions;
         copy(&decisions, row.plane + base / 8, sizeof decisions);
-        const auto even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
-        const auto stamp = _mm512_set1_epi32(i << 23);
-        const auto tick = _mm512_set1_epi32(i + 1);
         const auto *src = next + ((2 * base) & (s - 1));
         u64 valid_pair = 0;
+        // A branch can fork only when both 32-bit links carry the next
+        // tick. Test the two stamps together before selecting a winner.
+#if defined(__AVX512BW__) || defined(__AVX2__)
+        constexpr u64 stamps = 0xff800000ff800000ull;
+        u64 target = (u64(i + 1) * 0x100000001ull) << 23;
+#endif
+        // The initial invalid stamp is 511, greater than t. Each reverse
+        // step decrements a winner's stamp once. Stale stamps stay strictly
+        // above the current tick, even across skipped or recycled slots.
+#ifdef __AVX512BW__
+        const auto even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+        auto valid = [&](Z v) {
+            return u64(_mm512_cmpeq_epi64_mask(_mm512_and_si512(v, _mm512_set1_epi64(stamps)),
+                                                _mm512_set1_epi64(target)));
+        };
         for (int j = 0; j < 64; j += 16) {
             auto choice = __mmask16(decisions >> j);
-            auto lo = _mm512_loadu_si512(src + 2 * j);
-            auto hi = _mm512_loadu_si512(src + 2 * j + 16);
+            auto lo = _mm512_load_si512(src + 2 * j);
+            auto hi = _mm512_load_si512(src + 2 * j + 16);
+            valid_pair |= (valid(lo) | (valid(hi) << 8)) << j;
             auto index = _mm512_mask_add_epi32(even, choice, even, _mm512_set1_epi32(1));
             auto win = _mm512_permutex2var_epi32(lo, index, hi);
-            auto lose = _mm512_permutex2var_epi32(lo, _mm512_xor_si512(index, _mm512_set1_epi32(1)), hi);
-            auto valid = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(win, 23), tick);
-            auto other = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(lose, 23), tick);
-            valid_pair |= u64(valid & other) << j;
             win = _mm512_mask_xor_epi32(win, choice, win, _mm512_set1_epi32(col));
-            win = _mm512_or_si512(stamp, _mm512_and_si512(win, _mm512_set1_epi32((1 << 23) - 1)));
-            _mm512_mask_storeu_epi32(head + base + j, __mmask16(active >> j),
-                                     _mm512_mask_mov_epi32(_mm512_set1_epi32(-1), valid, win));
+            win = _mm512_sub_epi32(win, _mm512_set1_epi32(1 << 23));
+            _mm512_mask_storeu_epi32(head + base + j, __mmask16(active >> j), win);
         }
         Vec d = sum(load(row.alt + base), load(row.prefix + base));
         return valid_pair & active & mask_of((Vec)(d <= splat(row.limit)));
+#elif defined(__AVX2__)
+        auto valid = [&](const __m256i v) {
+            auto hi = _mm256_and_si256(v, _mm256_set1_epi64x(stamps));
+            return u64(_mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(hi, _mm256_set1_epi64x(target)))));
+        };
+        const auto lanes = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+        for (int j = 0; j < 64; j += 8) {
+            auto lo = load32(src + 2 * j), hi = load32(src + 2 * j + 8);
+            valid_pair |= (valid(lo) | (valid(hi) << 4)) << j;
+            auto even = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(lo), _mm256_castsi256_ps(hi), 0x88));
+            auto odd = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(lo), _mm256_castsi256_ps(hi), 0xdd));
+            auto choice = _mm256_cmpeq_epi32(_mm256_and_si256(lanes, _mm256_set1_epi32(decisions >> j)), lanes);
+            auto keep = _mm256_cmpeq_epi32(_mm256_and_si256(lanes, _mm256_set1_epi32(active >> j)), lanes);
+            auto win = _mm256_blendv_epi8(_mm256_permute4x64_epi64(even, 0xd8),
+                                         _mm256_permute4x64_epi64(odd, 0xd8), choice);
+            win = _mm256_xor_si256(win, _mm256_and_si256(choice, _mm256_set1_epi32(col)));
+            win = _mm256_sub_epi32(win, _mm256_set1_epi32(1 << 23));
+            store32(head + base + j, _mm256_or_si256(win, _mm256_xor_si256(keep, _mm256_set1_epi32(-1))));
+        }
+        auto within = [&](int k) {
+            Vec d = sum(load(row.alt + k), load(row.prefix + k));
+            return mask_of((Vec)(d <= splat(row.limit)));
+        };
+        return valid_pair & active & (within(base) | (within(base + width) << width));
+#elif defined(__SSSE3__)
+        const auto lanes = _mm_setr_epi32(1, 2, 4, 8);
+        auto tick = _mm_set1_epi32(i + 1);
+        for (int j = 0; j < 64; j += 4) {
+            auto a = _mm_castsi128_ps(_mm_load_si128((const __m128i *)(src + 2 * j)));
+            auto b = _mm_castsi128_ps(_mm_load_si128((const __m128i *)(src + 2 * j + 4)));
+            auto even = _mm_castps_si128(_mm_shuffle_ps(a, b, 0x88));
+            auto odd = _mm_castps_si128(_mm_shuffle_ps(a, b, 0xdd));
+            auto left = _mm_cmpeq_epi32(_mm_srli_epi32(even, 23), tick);
+            auto right = _mm_cmpeq_epi32(_mm_srli_epi32(odd, 23), tick);
+            valid_pair |= u64(_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(left, right)))) << j;
+            auto choice = _mm_cmpeq_epi32(_mm_and_si128(lanes, _mm_set1_epi32(decisions >> j)), lanes);
+            auto drop = _mm_cmpeq_epi32(_mm_and_si128(lanes, _mm_set1_epi32(active >> j)), _mm_setzero_si128());
+            auto delta = _mm_xor_si128(_mm_xor_si128(odd, even), _mm_set1_epi32(col));
+            auto win = _mm_xor_si128(even, _mm_and_si128(choice, delta));
+            win = _mm_sub_epi32(win, _mm_set1_epi32(1 << 23));
+            _mm_store_si128((__m128i *)(head + base + j), _mm_or_si128(win, drop));
+        }
+        u64 within = 0;
+        for (int j = 0; j < 64; j += width) {
+            Vec d = sum(load(row.alt + base + j), load(row.prefix + base + j));
+            within |= mask_of((Vec)(d <= splat(row.limit))) << j;
+        }
+        return valid_pair & active & within;
+#else
+        const uint32x4_t lanes = {1, 2, 4, 8};
+        const auto tick = vdupq_n_u32(i + 1);
+        auto four = [&](int j) {
+            auto a = vld1q_u32(src + 2 * j), b = vld1q_u32(src + 2 * j + 4);
+            auto even = vuzp1q_u32(a, b), odd = vuzp2q_u32(a, b);
+            auto choice = vtstq_u32(lanes, vdupq_n_u32(decisions >> j));
+            auto keep = vtstq_u32(lanes, vdupq_n_u32(active >> j));
+            auto win = vbslq_u32(choice, veorq_u32(odd, vdupq_n_u32(col)), even);
+            win = vsubq_u32(win, vdupq_n_u32(1 << 23));
+            vst1q_u32(head + base + j, vornq_u32(win, keep));
+            auto left = vceqq_u32(vshrq_n_u32(even, 23), tick);
+            auto right = vceqq_u32(vshrq_n_u32(odd, 23), tick);
+            return vmovn_u32(vandq_u32(left, right));
+        };
+        for (int j = 0; j < 64; j += 16) {
+            auto lo = vmovn_u16(vcombine_u16(four(j), four(j + 4)));
+            auto hi = vmovn_u16(vcombine_u16(four(j + 8), four(j + 12)));
+            Vec d = sum(load(row.alt + base + j), load(row.prefix + base + j));
+            valid_pair |= mask_of(vcombine_u8(lo, hi) & vcleq_u8(d, splat(row.limit))) << j;
+        }
+        return valid_pair & active;
+#endif
     }
 #endif
-    // Use one checkpoint per eight rows, overwritten by traceback decisions
-    // only after the prefix rows in the corresponding interval are replayed.
+    // Keep the midpoint of each eight-row interval in the temporary build
+    // arena. Replaying three rows per half now needs no normalization.
     __attribute__((noinline)) bool build(Arena a, u32 *roots, int *cost) {
         auto x = a.take<u8>(s), y = a.take<u8>(s), bank = a.take<u8>(8 * s);
         auto next = a.take<u32>(s), head = a.take<u32>(s);
         row.alt = a.take<u8>(s);
         row.active = a.take<u64>(s / 64);
         auto map = a.take<Index>(capacity);
-#if defined(__AVX512BW__)
         // Pruning only discards whole high buckets, never a subset of
         // one. Lower counts are still exact after the threshold drops.
         freq = a.take<u16>(128);
         clear(freq, 128 * sizeof(u16));
-#endif
+        auto mid = a.take<u8>(((t + 7) / 8) * s);
         copy(x, charge, s);
         offset[0] = 0;
         for (int i = 0; i < t; i++) {
             if (!(i & 7))
                 copy(plane(i), x, s);
+            else if ((i & 7) == 4)
+                copy(mid + (i / 8) * s, x, s);
             row.step<false>(at(i), x, y, w.m);
             swap_values(x, y);
             int off = (i & 3) == 3 ? normalize_row(x, s) : 0;
@@ -673,10 +822,10 @@ struct Search {
             copy(bank, plane(start), s);
             for (int i = start; i + 1 < top; i++) {
                 auto src = bank + (i - start) * s;
-                row.step<false>(at(i), src, src + s, w.m);
-                // The prefix pass already found this exact minimum.
-                if ((i & 3) == 3)
-                    normalize_row(src + s, s, offset[i + 1] - offset[i]);
+                if ((i & 7) == 3)
+                    copy(src + s, mid + (i / 8) * s, s);
+                else
+                    row.step<false>(at(i), src, src + s, w.m);
             }
             for (int i = top - 1; i >= start; i--) {
                 if (count >= capacity - 148)
@@ -691,7 +840,7 @@ struct Search {
                 const u32 col = w.col[index(i)] << 12;
                 for (int g = 0; g < s / 64; g++) {
                     u64 bits = row.active[g];
-#if defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON)
                     if (!bits)
                         continue;
                     bits = winners(64 * g, i, col, bits, next, head);
@@ -713,6 +862,7 @@ struct Search {
                         head[z] = (win & ~4095u) | u32(count++);
                     }
                     if (bits && rescore && adjust >= -254) {
+#ifdef __AVX512BW__
                         Vec pre = load(row.prefix + 64 * g);
                         Vec win = sum(pre, load(y + 64 * g));
                         Vec alt = sum(pre, load(row.alt + 64 * g));
@@ -721,6 +871,14 @@ struct Search {
                         Vec d = (Vec)_mm512_mask_mov_epi8(_mm512_set1_epi8(-1), bits, (Z)alt);
                         if (bits)
                             missed = min2(missed, least(d) + adjust);
+#else
+                        for (; bits; bits &= bits - 1) {
+                            int z = g * 64 + first_set64(bits);
+                            int d = row.alt[z] + row.prefix[z] + adjust;
+                            if (d >= row.alt[z] - y[z])
+                                missed = min2(missed, d);
+                        }
+#endif
                     }
 #else
                     for (; bits; bits &= bits - 1) {
@@ -740,6 +898,7 @@ struct Search {
                             if (d + adjust >= gap && count == capacity)
                                 missed = min2(missed, d + adjust);
                             else if (d + adjust >= gap) {
+                                ++freq[d + adjust];
                                 events[count] = {u16(id), u16(node(lose)), u16(i), u16(syndrome(win ^ lose)),
                                                  u8(gap), u8(d + adjust)};
                                 id = count++;
@@ -806,7 +965,9 @@ struct Search {
             int x = c.state, delta = 0;
             for (int i = 0; i < t; ++i) {
                 int b = bit(plane(i), x) ^ bit(c.toggle, i);
-                int sym = row.sym[x & (s / 2 - 1)] ^ (255 * (b ^ (x >> (w.v - 1))));
+                int slot = x & (s / 2 - 1);
+                int label = row.sym[slot] | (row.upper ? row.upper[slot] << 4 : 0);
+                int sym = label ^ (255 * (b ^ (x >> (w.v - 1))));
                 x = (2 * x + b) & (s - 1);
                 if (!j) {
                     first[i] = u8(sym);
@@ -938,6 +1099,33 @@ struct Search {
         }
         return false;
     }
+    // A repeated eight-leg ring has no punctures. Fold it once while
+    // measuring the peak, borrowing the future graph space until return.
+    __attribute__((noinline)) void repeated_rows(Arena a) {
+        auto values = a.take<int>(8 * t);
+        int peak = 0;
+        for (int i = 0; i < t; ++i) {
+            int mag = w.repeated(i, q, values + 8 * i);
+            if (mag > peak)
+                peak = mag;
+        }
+        for (int i = 0; i < t; ++i) {
+            auto y = values + 8 * i;
+            int mag = 0;
+            for (int j = 0; j < 8; ++j) {
+                int d = absval(y[j]);
+                if (peak > 59) {
+                    d = (59 * d + peak / 2) / peak;
+                    y[j] = y[j] < 0 ? -d : d;
+                }
+                mag += d;
+            }
+            // As in observe(), rounding can add at most four to 59.
+            obs[i].mag = mag;
+            Branch::table(obs[i].lo, y);
+            Branch::table(obs[i].hi, y + 4);
+        }
+    }
     __attribute__((noinline)) bool run(Arena a, bool retry) {
         // long_trellis enters verified tiers consecutively from zero.
         // Leave room for clean() to rebuild its t rows or packed word
@@ -947,11 +1135,27 @@ struct Search {
         auto saved = a.take<u8>(1 + 32);
         obs = a.take<Branch>(t);
         row.sym = a.take<u8>(s / 2);
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON)
+        auto upper = a.take<u8>(s / 2);
+        row.upper = upper;
+#endif
         if (!retry) {
-            int maximum = w.peak(q);
-            for (int i = 0; i < t; i++)
-                w.observe(i, q, obs[i], maximum);
+            if (w.period < w.n && w.m == 8)
+                repeated_rows(a);
+            else {
+                int maximum = w.peak(q);
+                for (int i = 0; i < t; i++)
+                    w.observe(i, q, obs[i], maximum);
+            }
             row.labels(w);
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__SSSE3__) || defined(__ARM_NEON)
+            if (w.m == 8)
+                for (int j = 0; j < s / 2; j += width) {
+                    Vec idx = load(row.sym + j);
+                    put(upper + j, idx >> 4);
+                    put(row.sym + j, idx & splat(15));
+                }
+#endif
         }
         constexpr int starts[] = {6, 12, 18, 32};
         // Only short rings can fit within the 64-step warm interval.
@@ -1013,7 +1217,9 @@ inline void compact_trace(const Plan &w, const i8 *q, int maximum, Arena a, int 
                           bool circular, u8 *msgs, int *state, int *end, int *syn) {
     constexpr int candidates = 16, stride = 32;
     int s = w.s, t = w.t;
-    Row row{s, nullptr, nullptr, nullptr, nullptr, nullptr, 0};
+    // Forward-only pass. No reverse links or split label table.
+    Row row;
+    row.s = s;
     auto x = a.take<u8>(s), y = a.take<u8>(s);
     row.sym = a.take<u8>(s / 2);
     row.labels(w);

@@ -168,17 +168,19 @@ struct Jac : Lane<S> {
             return (V)_mm256_shuffle_epi8(
                 _mm256_broadcastsi128_si256(_mm_load_si128((const __m128i *)(lut + off))), (__m256i)i);
         };
-        return (i < val(16) ? part(0) : part(16)) & val(255);
+        // Bit four selects the half. Both high bytes hold lut[0] or
+        // lut[16] and are discarded after the byte blend.
+        auto select = _mm256_slli_epi16((__m256i)i, 3);
+        return (V)_mm256_blendv_epi8((__m256i)part(0), (__m256i)part(16), select) & val(255);
 #elif BOBCAT_FEC_TU_ISA == 1
         auto part = [&](int off) {
             return (V)_mm_shuffle_epi8(_mm_load_si128((const __m128i *)(lut + off)), (__m128i)i);
         };
         return (i < val(16) ? part(0) : part(16)) & val(255);
 #elif BOBCAT_FEC_TU_ISA == 4
-        uint8x16_t idx = (uint8x16_t)i;
-        uint8x16_t a0 = vqtbl1q_u8(vld1q_u8(lut), idx);
-        uint8x16_t res = vqtbx1q_u8(a0, vld1q_u8(lut + 16), vsubq_u8(idx, vdupq_n_u8(16)));
-        return (V)res & val(255);
+        // One 32-byte table. Suppress the high byte of every word.
+        auto idx = vorrq_u16((uint16x8_t)i, vdupq_n_u16(0xff00));
+        return (V)vqtbl2q_u8(vld1q_u8_x2(lut), (uint8x16_t)idx);
 #elif BOBCAT_FEC_TU_ISA == 5
         V a0 = (V)wasm_i8x16_swizzle(wasm_v128_load(lut), (v128_t)i);
         V a1 = (V)wasm_i8x16_swizzle(wasm_v128_load(lut + 16), (v128_t)(i - val(16)));
@@ -204,7 +206,7 @@ struct Triple10 : Lane<S> {
         V x, y, z;
     };
     // Keep two low signed residues, skip bit 10, use the two high
-    // five-bit fields for the third signed residue. Every shift is unsigned.
+    // five-bit fields for the third signed residue. Packing shifts are unsigned.
     BC_INLINE V sign(V a) { return ((a & val(1023)) ^ val(512)) - val(512); }
     BC_INLINE Three unpack(const S *m, int stride) {
         V a = load(m), b = load(m + stride);
@@ -214,7 +216,12 @@ struct Triple10 : Lane<S> {
 #else
         V c = V((U(a) >> 11) | ((U(b) >> 11) << 5));
 #endif
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 3 || BOBCAT_FEC_TU_ISA == 4
+        // Move bit nine to the sign position, then extend arithmetically.
+        return {V(U(a) << 6) >> 6, V(U(b) << 6) >> 6, V(U(c) << 6) >> 6};
+#else
         return {sign(a), sign(b), sign(c)};
+#endif
     }
     BC_INLINE void pack(S *m, int stride, V x, V y, V z) {
         V a = (x & val(1023)) | V(U(z & val(31)) << 11);
@@ -257,6 +264,16 @@ template <class T> struct Update : Lane<T> {
             return (V)_mm512_subs_epu8((__m512i)a, (__m512i)b);
         else
             return (V)_mm512_subs_epu16((__m512i)a, (__m512i)b);
+#elif BOBCAT_FEC_TU_ISA == 2
+        if constexpr (byte)
+            return (V)_mm256_subs_epu8((__m256i)a, (__m256i)b);
+        else
+            return (V)_mm256_subs_epu16((__m256i)a, (__m256i)b);
+#elif BOBCAT_FEC_TU_ISA == 4
+        if constexpr (byte)
+            return (V)vqsubq_u8((uint8x16_t)a, (uint8x16_t)b);
+        else
+            return (V)vqsubq_u16((uint16x8_t)a, (uint16x8_t)b);
 #else
         return hi(val(0), a - b);
 #endif
@@ -279,7 +296,7 @@ template <class T> struct Update : Lane<T> {
         const auto change = (__m512i)previous ^ direction;
         if constexpr (byte) {
             __mmask64 reversed;
-            if constexpr (Lift == 512) {
+            if constexpr (Lift == 256 || Lift == 512) {
                 // A zero previous delta must never trigger damping.
                 auto flip = _mm512_movm_epi8(_mm512_movepi8_mask(direction));
                 reversed = _mm512_cmplt_epi8_mask((__m512i)previous ^ flip, flip);
@@ -360,6 +377,10 @@ template <class T> struct Update : Lane<T> {
     }
 
     BC_KERNEL void min_group(T *buffer, V parity) {
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+        auto input = [&](int j) { return load(buffer + (6 + j) * L); };
+        Three minima = min3(input(0), input(1), input(2), input(3), input(4), input(5));
+#else
         V a = val(byte ? 127 : 32767), b = a, c = a;
         BC_ROW_LOOP
         for (int j = 0; j < 6; ++j) {
@@ -369,6 +390,7 @@ template <class T> struct Update : Lane<T> {
             a = lo(a, w);
         }
         Three minima{a, b, c};
+#endif
         Three h = corrections(minima);
         BC_ROW_LOOP
         for (int j = 0; j < 6; ++j) {
@@ -377,26 +399,39 @@ template <class T> struct Update : Lane<T> {
         }
     }
 
+    // Separate the packed inputs from the six cyclic address calculations
+    // and the box update on the sixteen-register AVX2 tier.
+#if BOBCAT_FEC_TU_ISA == 2
+    BC_KERNEL void unpack_row(const S *msg, int z, S *buffer) {
+#else
+    BC_INLINE void unpack_row(const S *msg, int z, S *buffer) {
+        BC_ROW_LOOP
+#endif
+        for (int j = 0; j < 2; ++j) {
+            auto values = Triple10::unpack(msg + 2 * j * z, z);
+            put(buffer + (3 * j) * L, values.x);
+            put(buffer + (3 * j + 1) * L, values.y);
+            put(buffer + (3 * j + 2) * L, values.z);
+        }
+    }
     template <bool Box, bool Pack>
 #if defined(__GNUC__) && !defined(__clang__)
-    __attribute__((optimize("no-tree-loop-im", "no-move-loop-invariants")))
+    __attribute__((optimize("no-tree-loop-im", "no-move-loop-invariants", "no-code-hoisting")))
 #endif
     BC_KERNEL void stripe(T *__restrict x, T *__restrict msg, const Link *__restrict u, int z, bool chain,
                           bool damp, T *__restrict buffer) {
         static_assert(!byte || (!Box && !Pack));
         static_assert(16 * width <= 1024);
+        BC_ROW_LOOP
         for (int i = 0; i < z; i += L) {
-            if constexpr (Pack) {
-                BC_ROW_LOOP
-                for (int j = 0; j < 2; ++j) {
-                    auto values = Triple10::unpack(msg + i + 2 * j * z, z);
-                    put(buffer + (3 * j) * L, values.x);
-                    put(buffer + (3 * j + 1) * L, values.y);
-                    put(buffer + (3 * j + 2) * L, values.z);
-                }
-            }
+            if constexpr (Pack)
+                unpack_row(msg + i, z, buffer);
             V parity = val(0);
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+#pragma GCC unroll 6
+#else
             BC_ROW_LOOP
+#endif
             for (int j = 0; j < 6; ++j) {
                 uint32_t off = u[j].src;
                 if constexpr (Pack)
@@ -405,7 +440,17 @@ template <class T> struct Update : Lane<T> {
                     off += i;
                 if constexpr (!Pack)
                     put(buffer + j * L, load(msg + j * z + i));
-                V v = add(load(x + off), -load(buffer + j * L));
+                V v;
+#if BOBCAT_FEC_TU_ISA == 2
+                if constexpr (byte)
+                    v = hi(val(-127), (V)_mm256_subs_epi8((__m256i)load(x + off), (__m256i)load(buffer + j * L)));
+                else
+#elif BOBCAT_FEC_TU_ISA == 4
+                if constexpr (byte)
+                    v = hi(val(-127), (V)vqsubq_s8((int8x16_t)load(x + off), (int8x16_t)load(buffer + j * L)));
+                else
+#endif
+                    v = add(load(x + off), -load(buffer + j * L));
                 put(buffer + (6 + j) * L, v);
                 parity ^= v;
             }
@@ -413,7 +458,11 @@ template <class T> struct Update : Lane<T> {
                 box_group(buffer, parity, damp);
             else
                 min_group(buffer, parity);
+#if BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+#pragma GCC unroll 6
+#else
             BC_ROW_LOOP
+#endif
             for (int j = 0; j < 6; ++j) {
                 V v = load(buffer + (6 + j) * L), m = load(buffer + j * L);
                 V y = add(v, m);
@@ -470,7 +519,7 @@ template <class T> struct Update : Lane<T> {
                 } else
                     off += i;
 #if BOBCAT_FEC_TU_ISA == 3
-                if constexpr (byte && Lift == 512)
+                if constexpr (byte)
                     return hi(val(-127), (V)_mm512_subs_epi8((__m512i)load(x + off), (__m512i)previous));
 #endif
                 return add(load(x + off), -previous);

@@ -413,7 +413,13 @@ struct Thirteen : SparseOps {
                 x = load(values + j * L);
             else
                 x = extrinsic(6 * r + j, l, prev, n);
+#if BOBCAT_FEC_TU_ISA == 1
             h.absorb(x, j, Buffered ? val(0) : damp & (last ^ n ^ sign(x)));
+#else
+            // Halving a magnitude rounds away from zero, preserving its
+            // sign. Apply damping once here for either input layout.
+            h.absorb(x, j, damp & (last ^ n ^ sign(x)));
+#endif
         }
         auto odd = parity(h.s);
         V low = clipped(adjust(h.a, h.b, 20), shr(clipped(val(25), h.c - h.a), 3));
@@ -449,6 +455,7 @@ struct Thirteen : SparseOps {
         put(codes + r * z + l, next);
     }
 #if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+#if BOBCAT_FEC_TU_ISA == 1
     BC_LARGE void attenuate(int r, int l, Y *values) const {
         V prev = load(codes + r * z + l), last = sign(prev);
         for (int j = 1; j < 6; ++j)
@@ -460,6 +467,7 @@ struct Thirteen : SparseOps {
             put(values + j * L, x - flip(changed & shr(mag(x), 1), sign(x)));
         }
     }
+#endif
     BC_LARGE void reduce(int r, int l, Y *values) const { group<true>(r, l, values); }
     BC_LARGE void update_hub(int r, int l, int j, const Y *values) const {
         auto prev = load(codes + r * z + l);
@@ -492,7 +500,9 @@ struct Thirteen : SparseOps {
 #endif
         for (int l = 0; l < z; l += L) {
             gather(r, l, values);
+#if BOBCAT_FEC_TU_ISA == 1
             attenuate(r, l, values);
+#endif
             reduce(r, l, values);
             commit(r, l, values);
         }
@@ -1004,8 +1014,36 @@ struct Seven : SparseOps {
         // is weak, keep the full channel weight through convergence.
         gate.stage = gate.opts.verify_cb ? BOBCAT_EFFORT_ULTRA_FAST : gate.opts.effort;
         int level = 0;
-        for (int i = 0; i < 65536; ++i)
-            level += __builtin_abs(y.raw(i));
+        if (!y.soft)
+            level = 65536 * 32;
+        else {
+#if BOBCAT_FEC_TU_ISA == 3
+            auto sum = _mm512_setzero_si512();
+            for (int i = 0; i < 65536; i += L) {
+                V v = mag(hi(load(y.soft + i), val(-127)));
+                sum = _mm512_add_epi64(sum, _mm512_sad_epu8((__m512i)v, _mm512_setzero_si512()));
+            }
+            level = int(_mm512_reduce_add_epi64(sum));
+#elif BOBCAT_FEC_TU_ISA == 2
+            auto sum = _mm256_setzero_si256();
+            for (int i = 0; i < 65536; i += L) {
+                V v = mag(hi(load(y.soft + i), val(-127)));
+                sum = _mm256_add_epi64(sum, _mm256_sad_epu8((__m256i)v, _mm256_setzero_si256()));
+            }
+            auto pair = _mm_add_epi64(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
+            level = _mm_cvtsi128_si32(_mm_add_epi64(pair, _mm_srli_si128(pair, 8)));
+#elif BOBCAT_FEC_TU_ISA == 4
+            auto sum = vdupq_n_u32(0);
+            for (int i = 0; i < 65536; i += L) {
+                V v = mag(hi(load(y.soft + i), val(-127)));
+                sum = vpadalq_u16(sum, vpaddlq_u8((uint8x16_t)v));
+            }
+            level = int(vaddvq_u32(sum));
+#else
+            for (int i = 0; i < 65536; ++i)
+                level += __builtin_abs(y.raw(i));
+#endif
+        }
         if (level >= 65536 * 24 + 32768) {
             Schedule first = regular;
             first.change = level >= 65536 * 30           ? 4

@@ -1486,6 +1486,55 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
     }
 
+#if BOBCAT_MAX_BLOCK > 256 && defined(__AVX512BW__)
+    // The list cutoff can only fall within a row. Eliminate empty and
+    // already unaffordable buckets together. Recheck the remaining hits
+    // in increasing index order, including the direct key even if empty.
+    // Isolate vector temporaries from calls that update the candidate list.
+    __attribute__((noinline)) unsigned pair_mask(int start, int end, int h, int cut, bool direct) const noexcept {
+        const unsigned lanes = (1u << mn(16, end - start)) - 1;
+        auto keys = _mm512_xor_si512(_mm512_set1_epi32(h),
+            _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16(lanes, label + start)));
+        // Keys are at most 2047. bkt_min_q has eight spare bytes for the
+        // final unaligned dword. Only the low byte enters the bound.
+        auto q = _mm512_and_si512(_mm512_set1_epi32(255),
+            _mm512_i32gather_epi32(keys, u_stage.bma_pool.bkt_min_q, 1));
+        unsigned mask = _mm512_cmpneq_epi32_mask(q, _mm512_set1_epi32(255));
+        if (all_nonneg_prune) {
+            auto pj = _mm512_cvtepi16_epi32(_mm256_maskz_loadu_epi16(lanes, prune_cost + start));
+            auto lb = _mm512_add_epi32(pj, _mm512_slli_epi32(q, 1));
+            mask &= unsigned(_mm512_cmplt_epi32_mask(lb, _mm512_set1_epi32(cut)));
+        }
+        if (direct)
+            mask |= unsigned(_mm512_cmpeq_epi32_mask(keys, _mm512_setzero_si512()));
+        mask &= lanes;
+        asm("" : "+r"(mask));
+        return mask;
+    }
+
+    // The parity fits one word even when the payload needs two. Keep the
+    // right parity and the two item indices in registers until a score
+    // enters the list. Budget accounting still includes every chain entry.
+    template <int A>
+    BOBCAT_EBCH_HOT_FN inline void pair_hits(uint64_t right, int cost, int i, int j, int h) noexcept {
+        for (int z = u_mem.head[h]; z; z = u_stage.bma_pool.link[z]) {
+            if (--remaining < 0) return;
+            const uint32_t t = u_stage.bma_pool.box_tup[z];
+            const int sc = cost + (A == 2 ? int(t >> 14) - 1024 : int(t >> 21) - 512);
+            if (sc >= top.cut) continue;
+            const int a = t & 127, b = (t >> 7) & 127, c = (t >> 14) & 127;
+            uint64_t parity = right ^ item_np[a][0] ^ item_np[b][0];
+            if constexpr (A == 3) parity ^= item_np[c][0];
+            const int total = sc + np_metric_w1(parity);
+            if (total < top.cut) {
+                int flips[5] = {index[i], index[j], index[a], index[b]};
+                if constexpr (A == 3) flips[4] = index[c];
+                offer_cand(total, &parity, flips, A + 2);
+            }
+        }
+    }
+#endif
+
     template <int A>
     BOBCAT_EBCH_HOT_FN void box_hit(const uint64_t *right_np, int right_cost, const int *right_flips, int n_right, int h) noexcept {
         uint64_t np[2];
@@ -1673,6 +1722,31 @@ struct alignas(64) EbchShortWorkspaceL1 {
                         while (j_hi > i + 1 && suf_min_prune[j_hi - 1] >= j_lim) --j_hi;
                     }
 
+#if BOBCAT_MAX_BLOCK > 256 && defined(__AVX512BW__)
+                    if (max_right == 2 && j_hi - i > 16) {
+                        const int cut_r = top.cut - r_prune;
+                        for (int start = i + 1; start < j_hi; start += 16) {
+                            auto pending = pair_mask(start, j_hi, h, cut_r, allow_direct_pair);
+                            for (; pending; pending &= pending - 1) {
+                                const int j = start + scan_low_bit(pending);
+                                const int h1 = h ^ label[j];
+                                const int pj = prune_cost[j];
+                                const int cost = r_cost + delta_cost[j];
+                                const auto parity = r_np0 ^ item_np[j][0];
+                                const auto payload = r_u0 ^ item_u0[j];
+                                if (allow_direct_pair && !h1 && (!all_nonneg_prune || pj < cut_r) && cost < top.cut)
+                                    offer_cand_u0_fast(cost + np_metric_w1(parity), parity, payload);
+                                const int bound = allow_direct_pair ? top.cut - r_prune : cut_r;
+                                const int bmq = u_stage.bma_pool.bkt_min_q[h1];
+                                if (bmq < 255 && (!all_nonneg_prune || pj + 2 * bmq < bound)) {
+                                    box_hit_pw1_u0<A>(parity, payload, cost, h1);
+                                    if (remaining < 0) { save_stop(start_p, end_p, i); return; }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+#endif
                     if (max_right == 2 && !allow_direct_pair) {
                         if (box_size == 0) continue;
                         const int cut_r = top.cut - r_prune;
@@ -1828,6 +1902,44 @@ struct alignas(64) EbchShortWorkspaceL1 {
                 }
                 if (max_right <= 1) continue;
 
+#if BOBCAT_MAX_BLOCK > 256 && defined(__AVX512BW__)
+                if constexpr (A == 2 || A == 3) {
+                    if (pw == 1 && max_right == 2 && min_right <= 2) {
+                        const int floor = allow_direct_pair ? 0 : min_box_prune;
+                        int end = width;
+                        if (all_nonneg_prune) {
+                            const int bound = top.cut - r_prune - floor;
+                            while (end > i + 1 && suf_min_prune[end - 1] >= bound) --end;
+                        }
+                        for (int start = i + 1; start < end; start += 16) {
+                            auto pending = pair_mask(start, end, h, top.cut - r_prune, allow_direct_pair);
+                            for (; pending; pending &= pending - 1) {
+                                const int j = start + scan_low_bit(pending);
+                                const int h1 = h ^ label[j];
+                                const int bmq = u_stage.bma_pool.bkt_min_q[h1];
+                                const bool direct_key = allow_direct_pair && !h1;
+                                if (bmq == 255 && !direct_key) continue;
+                                const int limit = top.cut - r_prune - prune_cost[j];
+                                const bool direct = direct_key && (!all_nonneg_prune || limit > 0);
+                                const bool hit = bmq < 255 && (!all_nonneg_prune ||
+                                    (floor < limit && 2 * bmq < limit));
+                                if (!direct && !hit) continue;
+                                const int cost = r_cost + delta_cost[j];
+                                const uint64_t parity = r_np[0] ^ item_np[j][0];
+                                if (direct && cost < top.cut) {
+                                    const int flips[2] = {index[i], index[j]};
+                                    offer_cand(cost + np_metric_w1(parity), &parity, flips, 2);
+                                }
+                                if (hit) {
+                                    pair_hits<A>(parity, cost, i, j, h1);
+                                    if (remaining < 0) { save_stop(start_p, end_p, i); return; }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+#endif
                 if (max_right == 2 && min_right <= 2) {
                     for (int j = i + 1; j < width; ++j) {
                         const int limit = top.cut - r_prune;
