@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — x86-64 SSSE3 isolated SIMD TU for `src/fec/` (`0` SSE4.1 / `0` VEX)
+ * Bobcat (BOBCAT_2.0) — x86-64 SSSE3 isolated SIMD TU for `src/fec/` (`0` SSE4.1 / `0` VEX)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

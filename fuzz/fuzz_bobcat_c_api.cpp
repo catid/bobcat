@@ -506,7 +506,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     const bobcat_isa_t det_isa = bobcat_sd_detected_isa();
     const char *isa_nm = bobcat_sd_isa_name(static_cast<bobcat_isa_t>(cur.u8() % 10u));
     const char *st_nm = bobcat_sd_status_string(static_cast<bobcat_status_t>(static_cast<int>(cur.u8() % 24u) - 20));
-    if (ver == nullptr || abi != BOBCAT_ABI_VERSION || align_req != BOBCAT_WORKSPACE_ALIGN ||
+    if (ver == nullptr || abi != BOBCAT_SD_ABI_VERSION || align_req != BOBCAT_WORKSPACE_ALIGN ||
         static_cast<uint32_t>(det_isa) > BOBCAT_ISA_WASM_SIMD128 || isa_nm == nullptr || st_nm == nullptr) {
         std::abort();
     }
@@ -526,7 +526,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             &bad_ctx,
             static_cast<bobcat_isa_t>(99),
             (cur.u8() & 2u) ? 0x8000u : 0u,
-            (cur.u8() & 1u) ? (BOBCAT_ABI_VERSION + 1u) : BOBCAT_ABI_VERSION);
+            (cur.u8() & 1u) ? (BOBCAT_SD_ABI_VERSION + 1u) : BOBCAT_SD_ABI_VERSION);
         if (bst != BOBCAT_OK) {
             assert_all_byte(&bad_ctx, sizeof(bad_ctx), 0xA5u);
         }

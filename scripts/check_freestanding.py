@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and check the six Bobcat 1.0 freestanding wasm32 modules."""
+"""Build and check the six Bobcat 2.0 freestanding wasm32 modules."""
 # SPDX-License-Identifier: BSD-3-Clause
 import argparse
 import csv
@@ -13,13 +13,14 @@ import sys
 
 from audit_isa import check_wasm_reactor_metadata, parse_wasm_binary_metadata
 
-PROFILES = {'Full': '1111', 'Caracal': '1110', 'AirGap': '0100'}
-REGIMES = ('SHORT', 'TBCC', 'LDPC')
+PROFILES = {'Full': '1111', 'Caracal': '1110', 'AirGap': '1100'}
+BROTLI_LIMIT = {'AirGap': 28000, 'Caracal': 110 * 1024, 'Full': 190 * 1024}
 # wasm32 pointers, sizes and scalar arguments are all i32.
 ARITY = {
     'abi_version': 0, 'version_string': 0, 'detected_isa': 0, 'isa_name': 1, 'status_string': 1,
     'workspace_alignment': 0, 'params_valid': 2, 'wire_fingerprint': 2, 'plan_bytes': 2,
     'fec_plan_init': 4, 'encode_with_plan': 3, 'decode_soft_with_plan': 7, 'scratch_bytes': 4,
+    'plan_info': 2, 'decode_soft_q8': 8, 'decode_soft_q8_with_plan': 7,
     'encode': 4, 'decode_soft': 8, 'decode_hard': 8, 'boxplus_q4_i8': 2, 'boxplus_q4_array': 4,
     'combine_xor_q4': 5, 'glare_filter_q4': 4, 'glare_filter_quads224_q4': 4,
     'sip40_seal': 7, 'sip40_open': 7,
@@ -70,7 +71,7 @@ def check(root, profile, isa, build):
     folder = root / f'{profile}-{isa}'
     path = folder / 'bobcat.wasm'
     if build:
-        flags = {'BOBCAT_ENABLE_REGIME_' + key: value for key, value in zip(REGIMES, (regime[0], regime[1], regime[2]))}
+        flags = {'BOBCAT_WASM_SIZE': '0'}
         flags['BOBCAT_MAX_BLOCK'] = {'AirGap': '256', 'Caracal': '2048', 'Full': '65536'}[profile]
         subprocess.run(['bash', 'scripts/build_freestanding.sh', folder, isa], check=True,
                        env={**os.environ, **flags}, stdout=sys.stderr)
@@ -83,7 +84,9 @@ def check(root, profile, isa, build):
     metrics = json.loads(run('node', 'tests/fec/freestanding_probe.js', path, isa, regime))
     wire = metrics.pop('wire')
     require(len(wire) == sum(int(x) * n for x, n in zip(regime, [3, 2, 10, 9])), profile)
-    require(metrics['roundtrips'] == 12 * len(wire), profile)
+    require(metrics['roundtrips'] == 24 * len(wire), profile)
+    require(metrics['airgap_shapes'] == 32896, profile)
+    require(metrics['airgap_roundtrips'] == 4 * 32896, profile)
     return (dict(profile=profile, isa=isa, module=len(raw), **metrics, **counts,
                  sha256=hashlib.sha256(raw).hexdigest()), wire)
 
@@ -129,6 +132,11 @@ def main():
     writer = csv.DictWriter(sys.stdout, rows[0], lineterminator='\n')
     writer.writeheader()
     writer.writerows(rows)
+    require(len({row['airgap_digest'] for row in rows}) == 1, 'AirGap profile wire mismatch')
+    for row in rows:
+        if row['isa'] == 'simd128':
+            cap = BROTLI_LIMIT[row['profile']]
+            require(row['brotli11'] <= cap, (row['profile'], row['brotli11'], cap))
 
 
 if __name__ == '__main__':

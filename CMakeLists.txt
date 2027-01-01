@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(bobcat
-    VERSION 1.0.0
+    VERSION 2.0.0
     LANGUAGES C CXX
 )
 
@@ -9,12 +9,15 @@ set(_bobcat_native_default ON)
 if(EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(wasm32|wasm)")
     set(_bobcat_native_default OFF)
 endif()
-foreach(regime IN ITEMS SHORT TBCC LDPC)
-    option(BOBCAT_ENABLE_REGIME_${regime} "Include ${regime} coding" ON)
-    add_compile_definitions(BOBCAT_ENABLE_REGIME_${regime}=$<BOOL:${BOBCAT_ENABLE_REGIME_${regime}}>)
-endforeach()
+# A profile is a contiguous prefix of the same wire, with no holes.
+set(BOBCAT_MAX_BLOCK "65536" CACHE STRING "Maximum FEC frame in bits (AirGap 256, Caracal 2048, Full 65536)")
+set_property(CACHE BOBCAT_MAX_BLOCK PROPERTY STRINGS 256 2048 65536)
+if(NOT BOBCAT_MAX_BLOCK MATCHES "^(256|2048|65536)$")
+    message(FATAL_ERROR "BOBCAT_MAX_BLOCK must be 256, 2048 or 65536")
+endif()
+add_compile_definitions(BOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK})
 
-option(BOBCAT_BUILD_SHARED "Build shared libraries libbobcat and libbobcat_soft_decision with BOBCAT_1.0 and BOBCAT_SOFT_DECISION_1.0 version scripts" ${_bobcat_native_default})
+option(BOBCAT_BUILD_SHARED "Build shared libraries libbobcat and libbobcat_soft_decision with BOBCAT_2.0 and BOBCAT_SOFT_DECISION_1.0 version scripts" ${_bobcat_native_default})
 option(BOBCAT_BUILD_SOFT_DECISION "Build libbobcat_soft_decision standards codec suite" ON)
 option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null/coexistence test suite" ${_bobcat_native_default})
 option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
@@ -69,10 +72,11 @@ function(bobcat_configure_shared_target _target _output_name _win_exports_file _
         VISIBILITY_INLINES_HIDDEN YES
     )
     if(NOT ANDROID)
-        set_target_properties(${_target} PROPERTIES
-            VERSION ${PROJECT_VERSION}
-            SOVERSION ${PROJECT_VERSION_MAJOR}
-        )
+        if(_output_name STREQUAL "bobcat_soft_decision")
+            set_target_properties(${_target} PROPERTIES VERSION 1.0.0 SOVERSION 1)
+        else()
+            set_target_properties(${_target} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+        endif()
     endif()
     target_include_directories(${_target} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

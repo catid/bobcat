@@ -18,7 +18,7 @@ const char *bobcat_sd_version_string(void) {
 }
 
 uint32_t bobcat_sd_abi_version(void) {
-    return BOBCAT_ABI_VERSION;
+    return BOBCAT_SD_ABI_VERSION;
 }
 
 const char *bobcat_sd_status_string(bobcat_status_t status) {
@@ -73,7 +73,7 @@ bobcat_status_t bobcat_context_init_abi(
     if (!bobcat::span_address_valid(out, sizeof(*out))) {
         return BOBCAT_ERR_OVERFLOW;
     }
-    if (abi_version != BOBCAT_ABI_VERSION) {
+    if (abi_version != BOBCAT_SD_ABI_VERSION) {
         return BOBCAT_ERR_ABI_MISMATCH;
     }
     if ((flags & ~BOBCAT_EXPERIMENTAL_ADSB) != 0u) {
@@ -96,7 +96,7 @@ bobcat_status_t bobcat_context_init_abi(
     }
 
     bobcat_context_t staged{};
-    staged.abi_cookie = BOBCAT_ABI_VERSION;
+    staged.abi_cookie = BOBCAT_SD_ABI_VERSION;
     staged.requested_isa = static_cast<uint32_t>(requested);
     staged.active_isa = static_cast<uint32_t>(resolved);
     staged.flags = flags;

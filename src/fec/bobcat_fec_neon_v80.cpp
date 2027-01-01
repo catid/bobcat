@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — ARMv8.0-A AdvSIMD (`+simd+nocrypto`) isolated SIMD TU for `src/fec/`
+ * Bobcat (BOBCAT_2.0) — ARMv8.0-A AdvSIMD (`+simd+nocrypto`) isolated SIMD TU for `src/fec/`
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

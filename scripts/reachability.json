@@ -1,7 +1,7 @@
 {
-  "active_milestone": "BOBCAT_1.0",
+  "active_milestone": "BOBCAT_2.0",
   "milestone_slot_counts": {
-    "BOBCAT_1.0": 54,
+    "BOBCAT_2.0": 53,
     "M0": 2,
     "M1": 11,
     "M2": 24,
@@ -289,13 +289,16 @@
       "internal_callers": [
         "src/fec/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "public_roots": [
         "bobcat_decode_soft",
+        "bobcat_decode_soft_with_plan",
+        "bobcat_decode_soft_q8",
+        "bobcat_decode_soft_q8_with_plan",
         "bobcat_decode_hard"
       ],
-      "slot": "decode_single_block",
+      "slot": "decode_frame",
       "table": "FecKernelTable",
       "table_slot_index": 0
     },
@@ -305,13 +308,12 @@
       "internal_callers": [
         "src/fec/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "public_roots": [
-        "bobcat_decode_soft",
-        "bobcat_decode_hard"
+        "bobcat_boxplus_q4_array"
       ],
-      "slot": "decode_frame",
+      "slot": "boxplus_q4_array",
       "table": "FecKernelTable",
       "table_slot_index": 1
     },
@@ -321,12 +323,12 @@
       "internal_callers": [
         "src/fec/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "public_roots": [
-        "bobcat_boxplus_q4_array"
+        "bobcat_combine_xor_q4"
       ],
-      "slot": "boxplus_q4_array",
+      "slot": "combine_xor_q4",
       "table": "FecKernelTable",
       "table_slot_index": 2
     },
@@ -336,12 +338,12 @@
       "internal_callers": [
         "src/fec/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "public_roots": [
-        "bobcat_combine_xor_q4"
+        "bobcat_glare_filter_q4"
       ],
-      "slot": "combine_xor_q4",
+      "slot": "glare_filter_q4",
       "table": "FecKernelTable",
       "table_slot_index": 3
     },
@@ -351,33 +353,18 @@
       "internal_callers": [
         "src/fec/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
-      "module": "fec",
-      "public_roots": [
-        "bobcat_glare_filter_q4"
-      ],
-      "slot": "glare_filter_q4",
-      "table": "FecKernelTable",
-      "table_slot_index": 4
-    },
-    {
-      "byte_offset_lp64": 48,
-      "index": 5,
-      "internal_callers": [
-        "src/fec/api.cpp"
-      ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "public_roots": [
         "bobcat_glare_filter_quads224_q4"
       ],
       "slot": "glare_filter_quads224_q4",
       "table": "FecKernelTable",
-      "table_slot_index": 5
+      "table_slot_index": 4
     },
     {
       "byte_offset_lp64": 0,
-      "index": 6,
+      "index": 5,
       "internal_callers": [
         "src/soft_decision/verify/api.cpp",
         "src/soft_decision/verify/posterior.cpp"
@@ -396,7 +383,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 7,
+      "index": 6,
       "internal_callers": [
         "src/soft_decision/verify/posterior.cpp"
       ],
@@ -413,11 +400,11 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 8,
+      "index": 7,
       "internal_callers": [
         "src/soft_decision/verify/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "verify",
       "public_roots": [
         "bobcat_llr_accumulate"
@@ -428,11 +415,11 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 9,
+      "index": 8,
       "internal_callers": [
         "src/soft_decision/verify/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "verify",
       "public_roots": [
         "bobcat_llr_finalize_i8"
@@ -443,7 +430,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 10,
+      "index": 9,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp",
         "src/soft_decision/rs1b/soft.cpp"
@@ -461,7 +448,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 11,
+      "index": 10,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp",
         "src/soft_decision/rs1b/soft.cpp"
@@ -479,7 +466,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 12,
+      "index": 11,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp",
         "src/soft_decision/rs1b/soft.cpp"
@@ -497,7 +484,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 13,
+      "index": 12,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp",
         "src/soft_decision/rs1b/soft.cpp"
@@ -514,7 +501,7 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 14,
+      "index": 13,
       "internal_callers": [
         "src/soft_decision/rs1b/soft.cpp"
       ],
@@ -529,7 +516,7 @@
     },
     {
       "byte_offset_lp64": 40,
-      "index": 15,
+      "index": 14,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp"
       ],
@@ -544,7 +531,7 @@
     },
     {
       "byte_offset_lp64": 48,
-      "index": 16,
+      "index": 15,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp"
       ],
@@ -559,7 +546,7 @@
     },
     {
       "byte_offset_lp64": 56,
-      "index": 17,
+      "index": 16,
       "internal_callers": [
         "src/soft_decision/rs1b/engine.cpp"
       ],
@@ -574,7 +561,7 @@
     },
     {
       "byte_offset_lp64": 64,
-      "index": 18,
+      "index": 17,
       "internal_callers": [
         "src/soft_decision/rs1b/soft.cpp"
       ],
@@ -589,7 +576,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 19,
+      "index": 18,
       "internal_callers": [
         "src/soft_decision/golay/turyn.cpp"
       ],
@@ -604,7 +591,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 20,
+      "index": 19,
       "internal_callers": [
         "src/soft_decision/golay/turyn.cpp"
       ],
@@ -619,7 +606,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 21,
+      "index": 20,
       "internal_callers": [
         "src/soft_decision/golay/syndrome.cpp"
       ],
@@ -634,11 +621,11 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 22,
+      "index": 21,
       "internal_callers": [
         "src/soft_decision/golay/api.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "golay",
       "public_roots": [
         "bobcat_short_decode_batch"
@@ -649,11 +636,11 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 23,
+      "index": 22,
       "internal_callers": [
         "src/soft_decision/golay/syndrome.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "golay",
       "public_roots": [
         "bobcat_golay_short_decode_soft",
@@ -665,7 +652,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 24,
+      "index": 23,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -680,7 +667,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 25,
+      "index": 24,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -695,7 +682,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 26,
+      "index": 25,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -710,7 +697,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 27,
+      "index": 26,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -725,7 +712,7 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 28,
+      "index": 27,
       "internal_callers": [
         "src/soft_decision/viterbi/ccsds_rs.cpp"
       ],
@@ -740,7 +727,7 @@
     },
     {
       "byte_offset_lp64": 40,
-      "index": 29,
+      "index": 28,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -755,7 +742,7 @@
     },
     {
       "byte_offset_lp64": 48,
-      "index": 30,
+      "index": 29,
       "internal_callers": [
         "src/soft_decision/viterbi/engine.cpp"
       ],
@@ -770,7 +757,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 31,
+      "index": 30,
       "internal_callers": [
         "src/soft_decision/osd/engine.cpp"
       ],
@@ -785,7 +772,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 32,
+      "index": 31,
       "internal_callers": [
         "src/soft_decision/osd/engine.cpp"
       ],
@@ -801,7 +788,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 33,
+      "index": 32,
       "internal_callers": [
         "src/soft_decision/osd/engine.cpp"
       ],
@@ -816,7 +803,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 34,
+      "index": 33,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -831,7 +818,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 35,
+      "index": 34,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -846,7 +833,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 36,
+      "index": 35,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -861,7 +848,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 37,
+      "index": 36,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -876,7 +863,7 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 38,
+      "index": 37,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -891,7 +878,7 @@
     },
     {
       "byte_offset_lp64": 40,
-      "index": 39,
+      "index": 38,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -906,7 +893,7 @@
     },
     {
       "byte_offset_lp64": 48,
-      "index": 40,
+      "index": 39,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -921,7 +908,7 @@
     },
     {
       "byte_offset_lp64": 56,
-      "index": 41,
+      "index": 40,
       "internal_callers": [
         "src/soft_decision/ldpc/engine.cpp"
       ],
@@ -937,7 +924,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 42,
+      "index": 41,
       "internal_callers": [
         "src/soft_decision/vara_hf/engine.cpp"
       ],
@@ -952,7 +939,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 43,
+      "index": 42,
       "internal_callers": [
         "src/soft_decision/vara_hf/engine.cpp"
       ],
@@ -967,7 +954,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 44,
+      "index": 43,
       "internal_callers": [
         "src/soft_decision/vara_hf/engine.cpp"
       ],
@@ -982,7 +969,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 45,
+      "index": 44,
       "internal_callers": [
         "src/soft_decision/vara_hf/engine.cpp"
       ],
@@ -997,7 +984,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 46,
+      "index": 45,
       "internal_callers": [
         "src/soft_decision/wireless/engine.cpp"
       ],
@@ -1012,7 +999,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 47,
+      "index": 46,
       "internal_callers": [
         "src/soft_decision/wireless/engine.cpp"
       ],
@@ -1027,7 +1014,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 48,
+      "index": 47,
       "internal_callers": [
         "src/soft_decision/wireless/engine.cpp"
       ],
@@ -1042,7 +1029,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 49,
+      "index": 48,
       "internal_callers": [
         "src/soft_decision/wireless/engine.cpp"
       ],
@@ -1058,11 +1045,11 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 50,
+      "index": 49,
       "internal_callers": [
         "src/soft_decision/tpc/engine.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "tpc",
       "public_roots": [
         "bobcat_tpc_encode",
@@ -1075,11 +1062,11 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 51,
+      "index": 50,
       "internal_callers": [
         "src/soft_decision/tpc/engine.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "tpc",
       "public_roots": [
         "bobcat_tpc_encode",
@@ -1092,11 +1079,11 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 52,
+      "index": 51,
       "internal_callers": [
         "src/soft_decision/tpc/engine.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "tpc",
       "public_roots": [
         "bobcat_tpc_decode_soft"
@@ -1107,11 +1094,11 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 53,
+      "index": 52,
       "internal_callers": [
         "src/soft_decision/tpc/engine.cpp"
       ],
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "tpc",
       "public_roots": [
         "bobcat_tpc_decode_soft"
@@ -1214,7 +1201,7 @@
       },
       "header": "src/fec/internal.hpp",
       "leading_data_fields": 1,
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "fec",
       "struct_name": "FecKernelTable",
       "tier_symbols": {
@@ -1462,7 +1449,7 @@
       },
       "header": "src/soft_decision/tpc/kernels.hpp",
       "leading_data_fields": 0,
-      "milestone": "BOBCAT_1.0",
+      "milestone": "BOBCAT_2.0",
       "module": "tpc",
       "struct_name": "TpcKernelTable",
       "tier_symbols": {

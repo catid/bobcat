@@ -2691,7 +2691,7 @@ bobcat_status_t init_entry(
     bobcat_vara_state_t *s = static_cast<bobcat_vara_state_t *>(state_storage.data);
     s->magic = kVaraStateMagic;
     s->self_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state_storage.data));
-    s->abi_cookie = BOBCAT_ABI_VERSION;
+    s->abi_cookie = BOBCAT_SD_ABI_VERSION;
     s->total_bytes = static_cast<uint32_t>(req_bytes);
     s->k = p->k;
     s->lift_index = lift;
@@ -3268,7 +3268,7 @@ bobcat_status_t combine_entry(
     memcpy(&magic, state, sizeof(magic));
     if (magic != kVaraStateMagic ||
         state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
-        state->abi_cookie != BOBCAT_ABI_VERSION ||
+        state->abi_cookie != BOBCAT_SD_ABI_VERSION ||
         state->has_policy == 0u) {
         return BOBCAT_ERR_BAD_STATE;
     }
@@ -3495,7 +3495,7 @@ bobcat_status_t decode_entry(
         return BOBCAT_ERR_BAD_STATE;
     }
     if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
-        state->abi_cookie != BOBCAT_ABI_VERSION) {
+        state->abi_cookie != BOBCAT_SD_ABI_VERSION) {
         return BOBCAT_ERR_BAD_STATE;
     }
     uint32_t lift = 0u;
@@ -3570,7 +3570,7 @@ bobcat_status_t ack_entry(
         return BOBCAT_ERR_BAD_STATE;
     }
     if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
-        state->abi_cookie != BOBCAT_ABI_VERSION) {
+        state->abi_cookie != BOBCAT_SD_ABI_VERSION) {
         return BOBCAT_ERR_BAD_STATE;
     }
     uint32_t lift = 0u;
@@ -3755,7 +3755,7 @@ bobcat_status_t single_round_decode_planned(
     bobcat_vara_state_t *s = reinterpret_cast<bobcat_vara_state_t *>(state_mem);
     s->magic = kVaraStateMagic;
     s->self_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state_mem));
-    s->abi_cookie = BOBCAT_ABI_VERSION;
+    s->abi_cookie = BOBCAT_SD_ABI_VERSION;
     s->total_bytes = static_cast<uint32_t>(req_state_bytes);
     s->k = p->k;
     s->lift_index = lift;

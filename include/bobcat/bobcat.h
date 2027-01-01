@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Arbitrary-(n, k) Bit-Level Soft/Hard FEC & Layer-2 Helpers
+ * Bobcat (BOBCAT_2.0) — Arbitrary-(n, k) Bit-Level Soft/Hard FEC & Layer-2 Helpers
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 /* --------------------------------------------------------------------------
- * BOBCAT_1.0 Bit-FEC Caller Contract
+ * BOBCAT_2.0 Bit-FEC Caller Contract
  * --------------------------------------------------------------------------
  * - One frame carries 1 <= k_bits <= n_bits <= 65536. The encoder selects
  *   the wire from the dimensions alone. The scratch profile and the receiver
@@ -28,14 +28,23 @@ extern "C" {
  *   for BPSK `y = (1 - 2*b) + z` with variance `sigma^2`, `llr_q4 = round(16 * y / sigma^2)`):
  *   `+` favors bit `0`, `-` favors bit `1`, and `0` denotes an erasure (`-128` is
  *   clamped safely to `-127`).
+ * - The optional Q8 entry points take n_bits signed int16_t samples in the
+ *   same order, scaled by 16 relative to Q4 (128 times the natural log ratio).
+ *   Both signs use the same rounding rule. INT16_MIN maps to -32767.
+ *   Supply a naturally aligned array. The decoder never writes to the input.
  * - Set max_verify_calls to bound verification attempts. Zero selects the
- *   default of 64. GREEDY_ONLY stops after checking the hard decision.
+ *   default of 64. The search may finish before the requested limit and
+ *   offers at most 64 distinct candidates. GREEDY_ONLY stops after checking
+ *   the hard decision.
  * - Scratch is 8 KiB for GREEDY_ONLY, identity, repetition or single parity.
- *   Otherwise it is 32 KiB for LOW_RAM_32K or n_bits <= 96 and at most 512 KiB
- *   for all remaining frames. Use bobcat_scratch_bytes to query it.
+ *   Other shapes use at most 32 KiB with LOW_RAM_32K and at most 512 KiB
+ *   otherwise. Query bobcat_scratch_bytes for the exact amount. Plans, Q4,
+ *   Q8 and packed hard input all use the same scratch sizes.
  * - The caller provides all per-frame workspace. No heap allocation is needed.
  *   Scratch memory must be 64-byte aligned (`BOBCAT_WORKSPACE_ALIGN`) and sized
  *   to at least `bobcat_scratch_bytes(n_bits, k_bits, effort, flags)`.
+ *   Keep scratch, msg_out, and diag_out mutually disjoint and separate
+ *   from all input buffers and any immutable plan.
  * - Fail-closed verification: unless `BOBCAT_FLAG_ALLOW_UNVERIFIED` is set in
  *   `opts->flags` (or `k_bits == n_bits` uncoded identity), `opts->verify_cb`
  *   must be non-NULL. On any error or rejection, `msg_out` is never modified.
@@ -45,6 +54,7 @@ extern "C" {
 #define BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES  32768u
 #define BOBCAT_SCRATCH_MAX_DEFAULT_BYTES     524288u
 
+#define BOBCAT_WIRE_VERSION          2u
 #define BOBCAT_MAX_N_BITS            65536u
 #define BOBCAT_DEFAULT_VERIFY_CALLS  64u
 #define BOBCAT_SIP40_TAG_BITS        40u
@@ -97,11 +107,43 @@ typedef struct bobcat_diag_t {
     uint32_t flags_out;
 } bobcat_diag_t;
 
+/* Stable wire families. Engine 0 comprises the three boundary codes.
+ * Engines 1, 2 and 3 are the transform, algebraic and trellis decoders.
+ * Engine 4 covers both rate-compatible and high-rate matrices. */
+typedef enum bobcat_wire_t {
+    BOBCAT_WIRE_INVALID    = 0,
+    BOBCAT_WIRE_IDENTITY   = 1,
+    BOBCAT_WIRE_REPETITION = 2,
+    BOBCAT_WIRE_SPC        = 3,
+    BOBCAT_WIRE_FWHT       = 4,
+    BOBCAT_WIRE_ALGEBRAIC  = 5,
+    BOBCAT_WIRE_TRELLIS    = 6,
+    BOBCAT_WIRE_RATES      = 7,
+    BOBCAT_WIRE_HIGH       = 8,
+    BOBCAT_WIRE_PADDING    = 0x7FFFFFFF
+} bobcat_wire_t;
+
+typedef struct bobcat_plan_info_t {
+    uint64_t wire_fingerprint_u64;
+    uint32_t n_bits;
+    uint32_t k_bits;
+    bobcat_wire_t wire_id;
+    uint32_t engine_id;
+    uint32_t plan_bytes;
+    uint32_t scratch_bytes;
+    uint32_t scratch_bytes_low_ram;
+    uint32_t scratch_bytes_greedy;
+} bobcat_plan_info_t;
+
 typedef char bobcat_fec_abi_guard_[
     (sizeof(bobcat_effort_t) == 4u &&
      sizeof(bobcat_decode_opts_t) == 16u + 4u * sizeof(void *) &&
      offsetof(bobcat_decode_opts_t, verify_cb) == 16u &&
-     sizeof(bobcat_diag_t) == 24u) ? 1 : -1];
+     sizeof(bobcat_diag_t) == 24u &&
+     sizeof(bobcat_wire_t) == 4u &&
+     sizeof(bobcat_plan_info_t) == 40u &&
+     offsetof(bobcat_plan_info_t, wire_id) == 16u &&
+     offsetof(bobcat_plan_info_t, scratch_bytes) == 28u) ? 1 : -1];
 
 /* Packed byte count `ceil(bits / 8)` for LSB-first bit buffers. */
 static inline size_t bobcat_packed_bytes(uint32_t bits) {
@@ -130,7 +172,7 @@ BOBCAT_API const char *bobcat_isa_name(bobcat_isa_t isa);
 BOBCAT_API const char *bobcat_status_string(bobcat_status_t status);
 BOBCAT_API size_t bobcat_workspace_alignment(void);
 
-/* 07–11. Layer-1 arbitrary-(n_bits, k_bits) Bit-FEC encode & decode */
+/* 07–19. Layer-1 arbitrary-(n_bits, k_bits) Bit-FEC encode & decode */
 BOBCAT_API bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits);
 
 /* Nonzero wire identifier for enabled dimensions. This is not an
@@ -144,6 +186,11 @@ BOBCAT_API uint64_t bobcat_wire_fingerprint(uint32_t n_bits, uint32_t k_bits);
 BOBCAT_API size_t bobcat_plan_bytes(uint32_t n_bits, uint32_t k_bits);
 BOBCAT_API bobcat_status_t bobcat_fec_plan_init(
     uint32_t n_bits, uint32_t k_bits, void *plan_buf, size_t plan_bytes);
+/* Query an initialized plan. The output stays untouched on error.
+ * The fingerprint equals bobcat_wire_fingerprint(n_bits, k_bits). */
+BOBCAT_API bobcat_status_t bobcat_plan_info(
+    const void *plan_buf, bobcat_plan_info_t *info_out);
+
 /* The standards library owns the C symbol bobcat_plan_init. Bit-FEC-only
  * translation units may use the short spelling. With both headers use
  * bobcat_fec_plan_init for Bit-FEC, independent of include order. */
@@ -154,6 +201,10 @@ BOBCAT_API bobcat_status_t bobcat_encode_with_plan(
     const void *plan_buf, const uint8_t *msg_bytes, uint8_t *codeword_bytes);
 BOBCAT_API bobcat_status_t bobcat_decode_soft_with_plan(
     const void *plan_buf, const int8_t *llr_q4, const bobcat_decode_opts_t *opts,
+    void *scratch, size_t scratch_bytes, uint8_t *msg_out, bobcat_diag_t *diag_out);
+
+BOBCAT_API bobcat_status_t bobcat_decode_soft_q8_with_plan(
+    const void *plan_buf, const int16_t *llr_q8, const bobcat_decode_opts_t *opts,
     void *scratch, size_t scratch_bytes, uint8_t *msg_out, bobcat_diag_t *diag_out);
 
 BOBCAT_API size_t bobcat_scratch_bytes(
@@ -178,6 +229,16 @@ BOBCAT_API bobcat_status_t bobcat_decode_soft(
     uint8_t *msg_out,
     bobcat_diag_t *diag_out);
 
+BOBCAT_API bobcat_status_t bobcat_decode_soft_q8(
+    uint32_t n_bits,
+    uint32_t k_bits,
+    const int16_t *llr_q8,
+    const bobcat_decode_opts_t *opts,
+    void *scratch,
+    size_t scratch_bytes,
+    uint8_t *msg_out,
+    bobcat_diag_t *diag_out);
+
 BOBCAT_API bobcat_status_t bobcat_decode_hard(
     uint32_t n_bits,
     uint32_t k_bits,
@@ -188,7 +249,7 @@ BOBCAT_API bobcat_status_t bobcat_decode_hard(
     uint8_t *msg_out,
     bobcat_diag_t *diag_out);
 
-/* 12–18. Opt-in Layer-2 channel & framing helpers (zero Layer-1 wire coupling) */
+/* 20–26. Opt-in Layer-2 channel & framing helpers (zero Layer-1 wire coupling) */
 BOBCAT_API int8_t bobcat_boxplus_q4_i8(int8_t a_q4, int8_t b_q4);
 
 BOBCAT_API bobcat_status_t bobcat_boxplus_q4_array(

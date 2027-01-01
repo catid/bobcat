@@ -39,7 +39,7 @@ int main() {
     int16_t samples[8] = { 100, -100, 200, -200, 300, -300, 400, -400 };
 
     /* 1. Failing bobcat_context_init & bobcat_verify_policy_init pointing at PROT_READ page */
-    CHECK(bobcat_context_init_abi(static_cast<bobcat_context_t *>(ro_page), BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
+    CHECK(bobcat_context_init_abi(static_cast<bobcat_context_t *>(ro_page), BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
     CHECK(bobcat_context_init(static_cast<bobcat_context_t *>(ro_page), BOBCAT_ISA_AUTO, 0x8000u) == BOBCAT_ERR_INVALID_ARG);
     CHECK(bobcat_verify_policy_init(nullptr) == BOBCAT_ERR_INVALID_ARG);
     CHECK(bobcat_verify_workspace_bytes(0u, static_cast<size_t *>(ro_page)) == BOBCAT_ERR_INVALID_ARG);

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared C99 ABI types, status codes, and ISA selectors
+ * Bobcat — Shared C99 ABI types, status codes, and ISA selectors
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -29,10 +29,11 @@
 extern "C" {
 #endif
 
-#define BOBCAT_VERSION_MAJOR   1u
+#define BOBCAT_VERSION_MAJOR   2u
 #define BOBCAT_VERSION_MINOR   0u
 #define BOBCAT_VERSION_PATCH   0u
-#define BOBCAT_ABI_VERSION     0x00010000u
+#define BOBCAT_ABI_VERSION     0x00020000u
+#define BOBCAT_SD_ABI_VERSION  0x00010000u
 #define BOBCAT_WORKSPACE_ALIGN 64u
 
 typedef enum bobcat_status_t {

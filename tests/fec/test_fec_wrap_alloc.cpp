@@ -96,6 +96,8 @@ static bool verify_sip_cb(const uint8_t *cand, uint32_t k_bits, void *opaque) {
 } // namespace
 
 int main() {
+    static int16_t q8[65536];
+    alignas(64) static uint8_t plan[524288];
     SipCtx sctx{};
     sctx.frame_id = 77u;
     for (int i = 0; i < 16; ++i) {
@@ -161,6 +163,13 @@ int main() {
         const size_t req = bobcat_scratch_bytes(n, k, opts.effort, opts.flags);
         bobcat_diag_t diag{};
         CHECK(bobcat_decode_soft(n, k, g_llr, &opts, g_ws_l2, req, g_out, &diag) == BOBCAT_OK);
+        for (uint32_t i = 0; i < n; ++i)
+            q8[i] = int16_t(g_llr[i] * 16);
+        const size_t bytes = bobcat_plan_bytes(n, k);
+        CHECK(bytes <= sizeof(plan));
+        CHECK(bobcat_fec_plan_init(n, k, plan, bytes) == BOBCAT_OK);
+        CHECK(bobcat_decode_soft_q8(n, k, q8, &opts, g_ws_l2, req, g_out, &diag) == BOBCAT_OK);
+        CHECK(bobcat_decode_soft_q8_with_plan(plan, q8, &opts, g_ws_l2, req, g_out, &diag) == BOBCAT_OK);
         CHECK(bobcat_decode_hard(n, k, g_cw, &opts, g_ws_l2, req, g_out, &diag) == BOBCAT_OK);
     }
 

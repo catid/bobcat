@@ -4,11 +4,7 @@ add_executable(test_v2_2billion_dispatch tests/fec/test_v2_2billion_dispatch.cpp
 target_compile_features(test_v2_2billion_dispatch PRIVATE cxx_std_20)
 target_link_libraries(test_v2_2billion_dispatch PRIVATE Threads::Threads)
 add_test(NAME test_v2_2billion_dispatch COMMAND test_v2_2billion_dispatch)
-
-add_executable(test_fec_plans tests/fec/test_fec_plans.cpp)
-target_compile_features(test_fec_plans PRIVATE cxx_std_20)
-target_link_libraries(test_fec_plans PRIVATE bobcat::bobcat_fec Threads::Threads)
-add_test(NAME test_fec_plans COMMAND test_fec_plans)
+set_tests_properties(test_v2_2billion_dispatch PROPERTIES RUN_SERIAL TRUE)
 
 set(BOBCAT_TEST_C_FLAGS "")
 set(BOBCAT_TEST_CXX_FLAGS "")
@@ -32,45 +28,48 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
-if(BOBCAT_ENABLE_REGIME_SHORT AND BOBCAT_ENABLE_REGIME_TBCC AND BOBCAT_ENABLE_REGIME_LDPC)
+# The profile-independent tests check the active cap and the complete wire
+# domain. The historical long-frame fixtures below require the Full library.
+add_executable(test_fec_q8 tests/fec/test_fec_q8.cpp)
+target_compile_options(test_fec_q8 PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
+target_link_libraries(test_fec_q8 PRIVATE bobcat::bobcat_fec)
+add_test(NAME test_fec_q8 COMMAND test_fec_q8)
+
+if(BOBCAT_MAX_BLOCK EQUAL 65536)
+add_executable(test_fec_plans tests/fec/test_fec_plans.cpp)
+target_compile_features(test_fec_plans PRIVATE cxx_std_20)
+target_link_libraries(test_fec_plans PRIVATE bobcat::bobcat_fec Threads::Threads)
+add_test(NAME test_fec_plans COMMAND test_fec_plans)
+
     add_executable(test_fec_unified tests/fec/test_fec_unified.cpp)
     target_compile_features(test_fec_unified PRIVATE cxx_std_20)
     target_compile_options(test_fec_unified PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_unified PRIVATE bobcat::bobcat_fec)
     add_test(NAME test_fec_unified COMMAND test_fec_unified)
-endif()
 
-if(BOBCAT_ENABLE_REGIME_SHORT)
     add_executable(test_fec_short_fast tests/fec/test_fec_short_fast.cpp)
     target_compile_features(test_fec_short_fast PRIVATE cxx_std_20)
     target_compile_options(test_fec_short_fast PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_short_fast PRIVATE bobcat::bobcat_fec)
     add_test(NAME test_fec_short_fast COMMAND test_fec_short_fast)
-endif()
 
-if(BOBCAT_ENABLE_REGIME_LDPC)
     add_executable(test_fec_staged tests/fec/test_fec_staged.cpp)
     target_compile_features(test_fec_staged PRIVATE cxx_std_20)
     target_compile_options(test_fec_staged PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_staged PRIVATE bobcat::bobcat_fec)
     add_test(NAME test_fec_staged COMMAND test_fec_staged)
-endif()
 
-if(BOBCAT_ENABLE_REGIME_LDPC)
     add_executable(test_fec_high_rate tests/fec/test_fec_high_rate.cpp)
     target_compile_features(test_fec_high_rate PRIVATE cxx_std_20)
     target_compile_options(test_fec_high_rate PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_high_rate PRIVATE bobcat::bobcat_fec)
     add_test(NAME test_fec_high_rate COMMAND test_fec_high_rate)
-endif()
 
-if(BOBCAT_ENABLE_REGIME_LDPC)
     add_executable(test_fec_native tests/fec/test_fec_native.cpp)
     target_compile_features(test_fec_native PRIVATE cxx_std_20)
     target_compile_options(test_fec_native PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     target_link_libraries(test_fec_native PRIVATE bobcat::bobcat_fec)
     add_test(NAME test_fec_native COMMAND test_fec_native)
-endif()
 
 add_executable(test_fec_downstream_regressions tests/fec/test_fec_downstream_regressions.cpp)
 target_compile_features(test_fec_downstream_regressions PRIVATE cxx_std_20)
@@ -78,7 +77,6 @@ target_compile_options(test_fec_downstream_regressions PRIVATE ${BOBCAT_TEST_CXX
 target_link_libraries(test_fec_downstream_regressions PRIVATE bobcat::bobcat_fec Threads::Threads)
 add_test(NAME test_fec_downstream_regressions COMMAND test_fec_downstream_regressions)
 
-if(BOBCAT_ENABLE_REGIME_SHORT AND BOBCAT_ENABLE_REGIME_TBCC AND BOBCAT_ENABLE_REGIME_LDPC)
 add_executable(test_fec_lifts tests/fec/test_fec_lifts.cpp)
 target_compile_features(test_fec_lifts PRIVATE cxx_std_20)
 target_compile_options(test_fec_lifts PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
@@ -93,7 +91,12 @@ add_test(NAME test_fec_multirate COMMAND test_fec_multirate)
 
 add_executable(test_tbcc_rank tests/fec/test_tbcc_rank.cpp)
 target_compile_features(test_tbcc_rank PRIVATE cxx_std_20)
-target_compile_options(test_tbcc_rank PRIVATE -UNDEBUG)
+# The rank oracle compiles the private encoder directly. It must use the
+# same baseline ISA restrictions as the public API that owns this code.
+target_compile_options(test_tbcc_rank PRIVATE -UNDEBUG ${BOBCAT_BASELINE_ISA_FLAGS})
+if(NOT MSVC)
+    target_compile_options(test_tbcc_rank PRIVATE -fno-tree-vectorize -fno-tree-slp-vectorize)
+endif()
 foreach(length IN ITEMS 97 128 512 513 640)
     add_test(NAME test_fec_rank_${length} COMMAND test_tbcc_rank ${length} ${length})
 endforeach()
@@ -220,7 +223,7 @@ endif()
 
 # 1. Dual-Library Coexistence Tests (`libbobcat` + `libbobcat_soft_decision`)
 # ----------------------------------------------------------------------------
-if(BOBCAT_BUILD_SOFT_DECISION AND BOBCAT_ENABLE_REGIME_SHORT AND BOBCAT_ENABLE_REGIME_TBCC AND BOBCAT_ENABLE_REGIME_LDPC)
+if(BOBCAT_BUILD_SOFT_DECISION AND BOBCAT_MAX_BLOCK EQUAL 65536)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_coexistence_c99.c")
         if(TARGET bobcat_shared AND TARGET bobcat_soft_decision_shared)
             add_executable(test_coexistence_c99 tests/test_coexistence_c99.c)

@@ -13,15 +13,10 @@ flags=(--target=wasm32 -std=c++20 "$opt" -ffreestanding -nostdinc++ -fno-excepti
        -fno-rtti -fno-lto -fno-strict-aliasing -fno-vectorize -fno-slp-vectorize
        -mbulk-memory -mno-relaxed-simd -Iinclude -Isrc/fec -DBOBCAT_WASM_ONLY
        -DBOBCAT_HAS_WASM32 -DBOBCAT_STATIC)
-flags+=("-DBOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK:-65536}")
-for regime in SHORT TBCC LDPC; do
-    name="BOBCAT_ENABLE_REGIME_$regime"
-    case "${!name:-ON}" in
-        ON|1) flags+=("-D$name=1") ;;
-        OFF|0) flags+=("-D$name=0") ;;
-        *) echo "Expected ON, OFF, 1 or 0 for $name" >&2; exit 2 ;;
-    esac
-done
+case "${BOBCAT_MAX_BLOCK:-65536}" in
+    256|2048|65536) flags+=("-DBOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK:-65536}") ;;
+    *) echo 'Expected BOBCAT_MAX_BLOCK=256, 2048 or 65536' >&2; exit 2 ;;
+esac
 case "${2:-simd128}" in
     simd128)
         flags+=(-DBOBCAT_HAS_FEC_WASM_SIMD128)

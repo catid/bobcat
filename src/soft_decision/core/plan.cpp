@@ -97,7 +97,7 @@ static bobcat_status_t validate_plan_handle(const bobcat_plan_t *plan) noexcept 
         return BOBCAT_ERR_BAD_STATE;
     }
     if (plan->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plan)) ||
-        plan->abi_cookie != BOBCAT_ABI_VERSION ||
+        plan->abi_cookie != BOBCAT_SD_ABI_VERSION ||
         plan->codec < static_cast<uint32_t>(BOBCAT_CODEC_RS1B) ||
         plan->codec > static_cast<uint32_t>(BOBCAT_CODEC_QR_MODEL2)) {
         return BOBCAT_ERR_BAD_STATE;
@@ -638,7 +638,7 @@ bobcat_status_t bobcat_plan_init(
     auto *plan = static_cast<bobcat_plan_t *>(plan_storage.data);
     plan->magic = bobcat::kBobcatPlanMagic;
     plan->self_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plan));
-    plan->abi_cookie = BOBCAT_ABI_VERSION;
+    plan->abi_cookie = BOBCAT_SD_ABI_VERSION;
     plan->codec = spec->codec;
     plan->batch = spec->batch;
     plan->ctx = *ctx;

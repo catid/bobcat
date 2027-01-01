@@ -47,7 +47,7 @@ int main(void) {
 
     /* 01–07: Version, status, ISA & context */
     CHECK(strcmp(bobcat_sd_version_string(), "1.0.0") == 0);
-    CHECK(bobcat_sd_abi_version() == BOBCAT_ABI_VERSION);
+    CHECK(bobcat_sd_abi_version() == BOBCAT_SD_ABI_VERSION);
     CHECK(bobcat_sd_workspace_alignment() == 64u);
     CHECK(strcmp(bobcat_sd_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
     CHECK(strcmp(bobcat_sd_status_string(BOBCAT_ERR_REJECTED_UNVERIFIED), "BOBCAT_ERR_REJECTED_UNVERIFIED") == 0);
@@ -65,7 +65,7 @@ int main(void) {
     /* Context & policy trailing-byte preservation & ABI version guard */
     memset(ctx_u.raw, 0xA5, sizeof(ctx_u.raw));
     ctx = &ctx_u.v;
-    CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
+    CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
     CHECK(check_all_bytes(ctx_u.raw, sizeof(ctx_u.raw), 0xA5u));
     CHECK(bobcat_context_init(ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     CHECK(ctx->active_isa == (uint32_t)bobcat_sd_detected_isa());

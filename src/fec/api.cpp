@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 Arbitrary-(n_bits, k_bits) Bit-FEC & Layer-2 API
+ * Bobcat (BOBCAT_2.0) — Public C99 Arbitrary-(n_bits, k_bits) Bit-FEC & Layer-2 API
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -13,117 +13,12 @@
 #include "detail/fec_platform.hpp"
 
 #if BOBCAT_ENABLE_REGIME_LDPC
-namespace bobcat::fec_detail::graphs {
-#include "detail/fec_graphs.inl"
-// The 128-lane compact decoder uses 16-bit posteriors and switches
-// from byte to packed messages when necessary.
-static_assert([] {
-    for (const Graph &g : bank)
-        if (g.Z == 128 && (2 * g.ncol() * g.Z + g.size() * g.Z / 2 > 32768 || g.K * g.Z > 4096))
-            return false;
-    return true;
-}());
-namespace variable {
+namespace bobcat::fec_detail::graphs::variable {
 #include "detail/fec_rate_graphs.inl"
-} // namespace variable
-} // namespace bobcat::fec_detail::graphs
+} // namespace bobcat::fec_detail::graphs::variable
 #endif
-
+#include "detail/fec_v2_short_wire.inl"
 #include "detail/fec_encoder.inl"
-
-#if BOBCAT_ENABLE_REGIME_SHORT
-namespace bobcat::fec::short_data {
-// Systematic parity rows. Take the first k rows and the low n-k columns.
-// Labels identify parent codes before shortening, puncturing or extension.
-// Sources include simplex, extended quadratic residue, BCH and Golay codes,
-// Wagner (1965), Hashim and Pozdniakov (1976), Cheng and Sloane (1989),
-// Helleseth and Ytrehus (1989), Chen (1991) and the binary code tables (2001).
-const uint16_t narrow[] = {
-    // [12,4]
-    0xceu, 0x3eu, 0xd9u, 0xb5u,
-    // [16,5]
-    0xd7cu, 0xb9eu, 0x34cfu, 0x637u, 0x13e5u,
-    // [18,9]
-    0x12eu, 0xd6u, 0x165u, 0x1bdu, 0x19au, 0x172u, 0xabu, 0x1c3u,
-    0x15fu,
-    // [21,5]
-    0x9ab5u, 0x516fu, 0x4f33u, 0xb1f2u, 0x6ceau,
-    // [24,12]
-    0x3c67u, 0x495bu, 0x3ed2u, 0x639eu, 0x7d95u, 0x4ba3u, 0x665du, 0x34bbu,
-    0x61edu, 0x3b74u, 0x776au, 0x7eacu,
-    // [24,14]
-    0x11eu, 0x334u, 0x12du, 0x27bu, 0x247u, 0x1fau, 0x3b3u, 0x6eu,
-    0x75u, 0xcdu, 0x3aeu, 0xbfu, 0x2d2u, 0x398u,
-    // [32,17]
-    0x4fffu, 0x6a9du, 0x3f2fu, 0x27ecu, 0x21b5u, 0x582bu, 0xd4bu, 0x40dbu,
-    0x71eu, 0xaeau, 0x77d9u, 0x69f8u, 0x4cacu, 0x345fu, 0x13cfu, 0x3e50u,
-    0x30e9u,
-    // [33,23]
-    0x2bdu, 0x275u, 0x1aeu, 0x7bu, 0x157u, 0xf6u, 0x3c2u, 0x366u,
-    0x1e3u, 0x185u, 0x25cu, 0x99u, 0x31au, 0xcbu, 0x3abu, 0x38cu,
-    0x253u, 0x1edu, 0x292u, 0x1b2u, 0x26au, 0x2a6u,
-    // [10,5]
-    0x7u, 0xbu, 0x13u, 0x1du, 0x1eu,
-};
-const uint32_t wide[] = {
-    // [24,5]
-    0x1366d3u, 0x2dd0deu, 0x1e31f9u, 0xa9d97u, 0x2faf30u,
-    // [24,7]
-    0x269fu, 0x1e147u, 0x16c2du, 0x17ac1u, 0x1ba37u, 0xb8dcu, 0x1b760u,
-    // [27,7]
-    0x384f9bu, 0x2e9c96u, 0x8faccu, 0x33acd9u, 0x3b813fu, 0x2cf439u, 0x25c3f8u,
-    // [28,5]
-    0x57345du, 0x6ce47au, 0x4f8eb7u, 0x50edadu, 0x2aff14u,
-    // [28,10]
-    0x339fbu, 0xb4b9u, 0x1d5a4u, 0x2f137u, 0x26d70u, 0x43fau, 0x1cb0bu, 0x33466u,
-    0x7ec4u, 0xe62eu,
-    // [28,14]
-    0xfb18u, 0x8679u, 0x19d0du, 0x1d996u, 0x5c77u, 0x17e84u, 0x14be8u, 0x1cb8u,
-    0xb24du, 0x353bu, 0x245eu, 0x136eau, 0x193a3u, 0x35c7u,
-    // [32,6]
-    0x166c0dfu, 0x1d519fau, 0x18fe538u, 0x1d0ee2fu, 0xed9e49u, 0x1feb384u,
-    // [32,11]
-    0xa37c2u, 0xc9ea3u, 0x55789u, 0x87bacu, 0xe1857u, 0x32b36u, 0x8a26fu, 0xb4ae1u,
-    0xf843eu, 0xcd35au, 0x9f630u,
-    // [33,8]
-    0x13e91c6u, 0x16cccb2u, 0xdc3ba8u, 0x1842fd3u, 0x185d2eau, 0x14f6515u, 0x1b8fc9u, 0x1297fe4u,
-    // [32,13]
-    0x457a4u, 0x306e6u, 0x41d4bu, 0x7accau, 0x7422bu, 0x6b1fbu, 0x56bbeu, 0x9cdf7u,
-    0xad529u, 0x8833fu, 0xbba39u, 0xb357cu, 0x4e14eu,
-};
-
-// Zero selects BCH. The high bit selects wide rows and the remaining
-// bits give a one-based offset. Each line starts at dimension four.
-const uint8_t selector[324] = {
-      0,  67, // 9
-     36,  89,  67, // 10
-      1,   5,   0,   0, // 11
-      1,   5,  10,   0,   0, // 12
-      5,   5,  10,   0,   0,   0, // 13
-      5,   5,  10,  10,   0,   0,   0, // 14
-      0,   5,  10,  10,  10,   0,   0,   0, // 15
-      5,   0,  24,  10,  10,  10,   0,   0,   0, // 16
-      5,   5,  24,  24,  10,  10,  24,   0,   0,   0, // 17
-      5,   5,  24,  24,  24,  10,  24,   0,   0,   0,   0, // 18
-    129,   5,  24,  24,  24,  24,  24,  24,   0,   0,   0,   0, // 19
-     19,  19,  24,  24,  24,  24,  24,  24,  24,   0,   0,   0,   0, // 20
-    129,  19, 134,  24,  24,  24,  24,  24,  24,  36,   0,   0,   0,   0, // 21
-    129, 129, 134, 134,  24,  24,  24,  24,  24,  36,  36,   0,   0,   0,   0, // 22
-    129, 129, 134, 134,  24,  24,  24,  24,  24,  36,  36,   0,   0,   0,   0,   0, // 23
-    129, 129, 141, 134, 153,  24,  24,  24,  24,   0,  36,  67,   0,   0,   0,   0,   0, // 24
-    129, 129, 141, 141, 153, 153,  24,  24,  24, 163,   0,  67,  67,   0,   0,   0,   0,   0, // 25
-    129, 129, 141, 141, 153, 153, 153,  24,  24, 163, 163,   0,  67,  67,   0,   0,   0,   0,   0, // 26
-    148, 129, 141, 141, 183, 153, 153, 163,  24, 163, 163,   0,   0,  67,  67,   0,   0,   0,   0,   0, // 27
-    177, 148, 177, 141, 183, 183, 153, 183, 163, 163, 163,  50,   0,   0,  67,  67,   0,   0,   0,   0,   0, // 28
-    177, 177, 177, 141,   0, 183, 183, 183, 202, 163, 163,  50,  50,   0,   0,  67,  67,   0,   0,   0,   0,   0, // 29
-      0, 177, 177, 194,   0,   0, 183, 183, 202, 202, 163,  50,  50,  50,   0,   0,  67,  67,   0,   0,   0,   0,   0, // 30
-      0,   0, 177, 194, 194,   0,   0, 183, 202, 202, 163,   0,  50,  50,   0,   0,   0,  67,  67,   0,   0,   0,   0,   0, // 31
-      0,   0,   0, 194, 194,   0,   0,   0, 202, 202,   0,   0,   0,  50,   0,   0,   0,   0,  67,   0,   0,   0,   0,   0,   0, // 32
-};
-const CheckColumns checks{};
-static_assert(sizeof(narrow) + sizeof(wide) + sizeof(selector) + sizeof(checks) < 1024);
-} // namespace bobcat::fec::short_data
-#endif
 
 #if __has_include(<string.h>)
 #include <string.h>
@@ -355,7 +250,7 @@ static inline bool ranges_overlap(
     }
     const uintptr_t pa = reinterpret_cast<uintptr_t>(a);
     const uintptr_t pb = reinterpret_cast<uintptr_t>(b);
-    return (pa < pb + b_bytes) && (pb < pa + a_bytes);
+    return pa < pb ? pb - pa < a_bytes : pa - pb < b_bytes;
 }
 
 static inline uint8_t tail_byte_mask(uint32_t bits) noexcept {
@@ -377,15 +272,14 @@ static inline void set_bit_lsb(uint8_t *buf, uint32_t bit_idx, uint8_t bit_val) 
 }
 
 
-static inline int8_t sample_channel_llr(
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
-    uint32_t phys_idx) noexcept {
-    if (llr_q4 != nullptr) {
-        const int8_t v = llr_q4[phys_idx];
-        return (v == static_cast<int8_t>(-128)) ? static_cast<int8_t>(-127) : v;
-    }
-    return (get_bit_lsb(hard_cw, phys_idx) != 0u) ? static_cast<int8_t>(-32) : static_cast<int8_t>(32);
+// Boundary codes can accumulate at the original precision. There is no
+// need to discard the low bits of a repetition sum or an identity tie.
+static inline int sample_channel_llr(const FrameInput &input, uint32_t i) noexcept {
+    if (input.soft)
+        return bounded_max(-127, int(input.soft[i]));
+    if (input.q8)
+        return bounded_max(-32767, int(input.q8[i]));
+    return get_bit_lsb(input.hard, i) ? -32 : 32;
 }
 
 static inline uint64_t rotl64(uint64_t x, unsigned b) noexcept {
@@ -406,6 +300,7 @@ static inline void store_le64(uint8_t *p, uint64_t v) noexcept {
     }
 }
 
+#if BOBCAT_MAX_BLOCK > 1024
 static inline void store_le32(uint8_t *p, uint32_t v) noexcept {
     p[0] = static_cast<uint8_t>(v & 0xFFu);
     p[1] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
@@ -413,6 +308,7 @@ static inline void store_le32(uint8_t *p, uint32_t v) noexcept {
     p[3] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
 }
 
+#endif
 static inline uint32_t load_le32(const uint8_t *p) noexcept {
     return static_cast<uint32_t>(p[0]) |
            (static_cast<uint32_t>(p[1]) << 8u) |
@@ -420,6 +316,9 @@ static inline uint32_t load_le32(const uint8_t *p) noexcept {
            (static_cast<uint32_t>(p[3]) << 24u);
 }
 
+#if defined(BOBCAT_WASM_ONLY)
+__attribute__((noinline))
+#endif
 static inline void sipround(uint64_t &v0, uint64_t &lane_word_1, uint64_t &lane_word_2, uint64_t &v3) noexcept {
     v0 += lane_word_1;
     lane_word_1 = rotl64(lane_word_1, 13u);
@@ -437,6 +336,7 @@ static inline void sipround(uint64_t &v0, uint64_t &lane_word_1, uint64_t &lane_
     lane_word_2 = rotl64(lane_word_2, 32u);
 }
 
+#if BOBCAT_MAX_BLOCK > 1024
 /* CC0 SipHash-2-4 (Aumasson & Bernstein, 2012) over `prefix[0..prefix_len-1] || body[0..body_len-1]` */
 static uint64_t siphash24_two_part(
     const uint8_t key[16],
@@ -488,6 +388,7 @@ static uint64_t siphash24_two_part(
     return v0 ^ lane_word_1 ^ lane_word_2 ^ v3;
 }
 
+#endif
 static void sip40_fill_whitening_byte_stream(
     uint32_t n_bits,
     uint32_t k_bits,
@@ -512,7 +413,7 @@ static void sip40_fill_whitening_byte_stream(
     const size_t n_words = (k_bytes + 7u) >> 3u;
     for (size_t w = 0u; w < n_words; ++w) {
         uint64_t v0 = b0, lane_word_1 = b1, lane_word_2 = b2, v3 = b3;
-        if (w < 256u) {
+        if (BOBCAT_MAX_BLOCK <= 16384 || w < 256u) {
             const uint64_t last = (13ULL << 56u) |
                                   (static_cast<uint64_t>(w) << 32u) |
                                   static_cast<uint64_t>(frame_id);
@@ -638,8 +539,7 @@ static uint64_t sip40_compute_tag40(
 /* Arbitrary-length `k_bits == n_bits` (`1 .. 65,536` bits) identity decode + ordered Chase bit-flip */
 __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     uint32_t n_bits,
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
+    const FrameInput &input,
     const bobcat_decode_opts_t &eff_opts,
     uint32_t verify_cap,
     void *scratch,
@@ -652,14 +552,21 @@ __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     uint32_t weak_idx[6] = {};
     int32_t  weak_mag[6] = {100000, 100000, 100000, 100000, 100000, 100000};
     int      n_weak = 0;
+    const bool greedy_flag = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
 
     for (uint32_t i = 0u; i < n_bits; ++i) {
         const bool pinned = (eff_opts.known_mask != nullptr) && (get_bit_lsb(eff_opts.known_mask, i) != 0u);
         if (pinned) {
-            set_bit_lsb(cand, i, get_bit_lsb(eff_opts.known_bits, i));
+            const auto bit = get_bit_lsb(eff_opts.known_bits, i);
+            if (greedy_flag) {
+                const int v = sample_channel_llr(input, i);
+                if (v == 0 || (v < 0 ? 1u : 0u) != bit)
+                    return eff_opts.verify_cb ? BOBCAT_ERR_REJECTED_UNVERIFIED : BOBCAT_ERR_UNCORRECTABLE;
+            }
+            set_bit_lsb(cand, i, bit);
             continue;
         }
-        const int32_t v = static_cast<int32_t>(sample_channel_llr(llr_q4, hard_cw, i));
+        const int32_t v = static_cast<int32_t>(sample_channel_llr(input, i));
         set_bit_lsb(cand, i, (v < 0) ? 1u : 0u);
         const int32_t w = (v < 0) ? -v : v;
         int pos = n_weak;
@@ -678,7 +585,6 @@ __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     }
     cand[k_bytes - 1u] &= tail_byte_mask(n_bits);
     diag.effort_used = eff_opts.effort;
-    const bool greedy_flag = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
 
     if (greedy_flag && n_weak > 0 && weak_mag[0] == 0) {
         return (eff_opts.verify_cb != nullptr)
@@ -782,8 +688,7 @@ __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
 /* Arbitrary-length `k_bits == 1` (`2 .. 65,536` bits) exact ML soft-sum repetition */
 static bobcat_status_t decode_repetition1_all_n(
     uint32_t n_bits,
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
+    const FrameInput &input,
     const bobcat_decode_opts_t &eff_opts,
     uint32_t verify_cap,
     uint8_t *msg_out,
@@ -798,7 +703,7 @@ static bobcat_status_t decode_repetition1_all_n(
         n_cands = 1;
         if (greedy_flag) {
             for (uint32_t i = 0u; i < n_bits; ++i) {
-                const int8_t v = sample_channel_llr(llr_q4, hard_cw, i);
+                const int v = sample_channel_llr(input, i);
                 if (v == 0 || ((v < 0) ? 1u : 0u) != cands[0]) {
                     return (eff_opts.verify_cb != nullptr)
                                ? BOBCAT_ERR_REJECTED_UNVERIFIED
@@ -810,7 +715,7 @@ static bobcat_status_t decode_repetition1_all_n(
         int64_t sum = 0;
         bool has_pos = false, has_neg = false, has_zero = false;
         for (uint32_t i = 0u; i < n_bits; ++i) {
-            const int8_t v = sample_channel_llr(llr_q4, hard_cw, i);
+            const int v = sample_channel_llr(input, i);
             sum += static_cast<int64_t>(v);
             if (v > 0) has_pos = true;
             else if (v < 0) has_neg = true;
@@ -858,96 +763,19 @@ static bobcat_status_t decode_repetition1_all_n(
     return BOBCAT_ERR_REJECTED_UNVERIFIED;
 }
 
-// Keep the fixed-size channel and mask arrays off the large-frame path.
-__attribute__((noinline)) static bobcat_status_t decode_short_entry(
-    uint32_t n_bits, uint32_t k_bits, const int8_t *llr_q4, const uint8_t *hard_cw,
-    const bobcat_decode_opts_t &eff_opts, void *scratch, size_t scratch_bytes,
-    uint8_t *msg_out, bobcat_diag_t &diag, const FecKernelTable *kt,
-    const uint8_t *plan, uint32_t verify_cap) noexcept {
-    const bool allow_unverified = (eff_opts.flags & BOBCAT_FLAG_ALLOW_UNVERIFIED) != 0u;
-    const size_t k_bytes = bobcat_packed_bytes(k_bits);
-    bobcat_status_t status;
-    int8_t hard_llr[96];
-    const int8_t *rx_ptr = llr_q4;
-    if (rx_ptr == nullptr) {
-        for (uint32_t j = 0u; j < n_bits; ++j) {
-            hard_llr[j] = (get_bit_lsb(hard_cw, j) != 0u)
-                              ? static_cast<int8_t>(-32)
-                              : static_cast<int8_t>(32);
-        }
-        rx_ptr = hard_llr;
-    }
-    uint64_t mask_u64[16];
-    uint64_t bits_u64[16];
-    const uint64_t *pmask = nullptr;
-    const uint64_t *pbits = nullptr;
-    if (eff_opts.known_mask != nullptr) {
-        fec::short_wire::load_subblock_u64(eff_opts.known_mask, 0u, k_bits, mask_u64);
-        fec::short_wire::load_subblock_u64(eff_opts.known_bits, 0u, k_bits, bits_u64);
-        pmask = mask_u64;
-        pbits = bits_u64;
-    }
-
-    SingleBlockDecodeReq sreq{};
-    sreq.plan = plan;
-    sreq.n = static_cast<int>(n_bits);
-    sreq.k = static_cast<int>(k_bits);
-    sreq.llr_q4 = rx_ptr;
-    sreq.effort = eff_opts.effort;
-    sreq.low_ram_32k = (eff_opts.flags & BOBCAT_FLAG_LOW_RAM_32K) != 0u;
-    sreq.allow_unverified = allow_unverified;
-    sreq.max_verify_calls = verify_cap;
-    sreq.verify_cb = eff_opts.verify_cb;
-    sreq.verify_ctx = eff_opts.verify_ctx;
-    sreq.known_mask = pmask;
-    sreq.known_bits = pbits;
-    sreq.scratch = scratch;
-    sreq.scratch_bytes = scratch_bytes;
-    sreq.greedy_only = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
-
-    SingleBlockDecodeOut sout{};
-    kt->decode_single_block(sreq, sout);
-    diag.verify_calls = sout.verify_calls;
-    diag.effort_used = sout.effort_used;
-
-    if (sout.status == BlockSolveStatus::kVerified) {
-        diag.subblocks_verified = 1u;
-        diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-        memset(msg_out, 0, k_bytes);
-        fec::short_wire::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
-        msg_out[k_bytes - 1u] &= tail_byte_mask(k_bits);
-        status = BOBCAT_OK;
-    } else if (sout.status == BlockSolveStatus::kUnverifiedBest) {
-        diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
-        memset(msg_out, 0, k_bytes);
-        fec::short_wire::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
-        msg_out[k_bytes - 1u] &= tail_byte_mask(k_bits);
-        status = BOBCAT_OK;
-    } else if (sout.status == BlockSolveStatus::kBudgetExhausted) {
-        diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-        status = BOBCAT_ERR_BUDGET_EXHAUSTED;
-    } else if (sout.status == BlockSolveStatus::kRejected) {
-        status = (eff_opts.verify_cb != nullptr)
-                     ? BOBCAT_ERR_REJECTED_UNVERIFIED
-                     : BOBCAT_ERR_UNCORRECTABLE;
-    } else {
-        status = BOBCAT_ERR_INVALID_ARG;
-    }
-    return status;
-}
-
 static bobcat_status_t decode_common_entry(
     uint32_t n_bits,
     uint32_t k_bits,
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
+    const FrameInput &input,
     const bobcat_decode_opts_t *opts,
     void *scratch,
     size_t scratch_bytes,
     uint8_t *msg_out,
     bobcat_diag_t *diag_out, const uint8_t *plan=nullptr) noexcept {
     if (!bobcat_params_valid(n_bits, k_bits) ||
-        (llr_q4 == nullptr && hard_cw == nullptr) ||
+        (!input.soft && !input.q8 && !input.hard) ||
+        (input.q8 && reinterpret_cast<uintptr_t>(input.q8) % alignof(int16_t)) ||
+        input.llr_frac_bits < 4 || input.llr_frac_bits > 10 ||
         scratch == nullptr ||
         msg_out == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
@@ -988,12 +816,10 @@ static bobcat_status_t decode_common_entry(
     }
 
     const size_t k_bytes = bobcat_packed_bytes(k_bits);
-    const size_t ch_bytes = (llr_q4 != nullptr)
-                                ? static_cast<size_t>(n_bits)
-                                : bobcat_packed_bytes(n_bits);
-    const void *ch_ptr = (llr_q4 != nullptr)
-                             ? static_cast<const void *>(llr_q4)
-                             : static_cast<const void *>(hard_cw);
+    const size_t ch_bytes = input.q8 ? sizeof(int16_t) * n_bits :
+                            input.soft ? n_bits : bobcat_packed_bytes(n_bits);
+    const void *ch_ptr = input.q8 ? static_cast<const void *>(input.q8) :
+                         input.soft ? static_cast<const void *>(input.soft) : input.hard;
     if (ranges_overlap(scratch, req_scratch, msg_out, k_bytes) ||
         ranges_overlap(scratch, req_scratch, ch_ptr, ch_bytes) ||
         ranges_overlap(scratch, req_scratch, eff_opts.known_mask, k_bytes) ||
@@ -1002,12 +828,18 @@ static bobcat_status_t decode_common_entry(
         ranges_overlap(msg_out, k_bytes, ch_ptr, ch_bytes) ||
         ranges_overlap(msg_out, k_bytes, eff_opts.known_mask, k_bytes) ||
         ranges_overlap(msg_out, k_bytes, eff_opts.known_bits, k_bytes) ||
-        ranges_overlap(msg_out, k_bytes, diag_out, sizeof(bobcat_diag_t))) {
+        ranges_overlap(msg_out, k_bytes, diag_out, sizeof(bobcat_diag_t)) ||
+        ranges_overlap(diag_out, sizeof(bobcat_diag_t), ch_ptr, ch_bytes) ||
+        ranges_overlap(diag_out, sizeof(bobcat_diag_t), eff_opts.known_mask, k_bytes) ||
+        ranges_overlap(diag_out, sizeof(bobcat_diag_t), eff_opts.known_bits, k_bytes) ||
+        ranges_overlap(diag_out, sizeof(bobcat_diag_t), opts, sizeof(eff_opts)) ||
+        ranges_overlap(scratch, req_scratch, opts, sizeof(eff_opts)) ||
+        ranges_overlap(msg_out, k_bytes, opts, sizeof(eff_opts))) {
         return BOBCAT_ERR_OVERLAP;
     }
 
-    const uint32_t verify_cap =
-        (eff_opts.max_verify_calls == 0u) ? BOBCAT_DEFAULT_VERIFY_CALLS : eff_opts.max_verify_calls;
+    const uint32_t verify_cap = eff_opts.max_verify_calls
+        ? eff_opts.max_verify_calls : BOBCAT_DEFAULT_VERIFY_CALLS;
 
     bobcat_diag_t diag{};
     diag.subblocks = 1;
@@ -1017,26 +849,35 @@ static bobcat_status_t decode_common_entry(
         diag.flags_out |= BOBCAT_DIAG_FLAG_LOW_RAM_32K;
     }
 
-    bobcat_status_t status = BOBCAT_ERR_INTERNAL;
-    if (k_bits == n_bits) {
-        status = decode_identity_all_n(
-            n_bits, llr_q4, hard_cw, eff_opts, verify_cap, scratch, msg_out, diag);
-    } else if (k_bits == 1u) {
-        status = decode_repetition1_all_n(
-            n_bits, llr_q4, hard_cw, eff_opts, verify_cap, msg_out, diag);
-
-    } else if (n_bits > 96u || (n_bits > 32u && k_bits + 1u == n_bits)) {
-        status = kt->decode_frame(n_bits, k_bits, llr_q4, hard_cw, eff_opts,
+    const auto engine = v2::classify(n_bits, k_bits);
+    bobcat_status_t status;
+    if (engine == Engine::Identity)
+        status = decode_identity_all_n(n_bits, input, eff_opts, verify_cap, scratch, msg_out, diag);
+    else if (engine == Engine::Repetition)
+        status = decode_repetition1_all_n(n_bits, input, eff_opts, verify_cap, msg_out, diag);
+    else
+        status = kt->decode_frame(n_bits, k_bits, engine, input, eff_opts,
                                   static_cast<uint8_t *>(scratch), msg_out, diag, plan);
-    } else {
-        status = decode_short_entry(n_bits, k_bits, llr_q4, hard_cw, eff_opts, scratch, scratch_bytes,
-                                    msg_out, diag, kt, plan, verify_cap);
-    }
 
     if (diag_out != nullptr) {
         *diag_out = diag;
     }
     return status;
+}
+
+static bobcat_status_t decode_plan_entry(const void *storage, const FrameInput &input,
+    const bobcat_decode_opts_t *opts, void *scratch, size_t size, uint8_t *out, bobcat_diag_t *diag) noexcept {
+    PlanHeader h;
+    const auto status = read_plan(storage, h);
+    if (status != BOBCAT_OK)
+        return status;
+    if ((!input.soft && !input.q8) || !out || !scratch)
+        return BOBCAT_ERR_INVALID_ARG;
+    if (ranges_overlap(storage, h.size, scratch, size) ||
+        ranges_overlap(storage, h.size, out, bobcat_packed_bytes(h.k)) ||
+        ranges_overlap(storage, h.size, diag, sizeof(bobcat_diag_t)))
+        return BOBCAT_ERR_OVERLAP;
+    return decode_common_entry(h.n, h.k, input, opts, scratch, size, out, diag, payload(storage, h));
 }
 
 } // namespace
@@ -1125,7 +966,7 @@ uint32_t bobcat_abi_version(void) {
 }
 
 const char *bobcat_version_string(void) {
-    return "1.0.0";
+    return "2.0.0";
 }
 
 bobcat_isa_t bobcat_detected_isa(void) {
@@ -1177,15 +1018,7 @@ size_t bobcat_workspace_alignment(void) {
 }
 
 bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits) {
-    if (!n_bits || n_bits > BOBCAT_MAX_N_BITS || !k_bits || k_bits > n_bits)
-        return false;
-    if (n_bits > BOBCAT_MAX_BLOCK)
-        return false;
-    if (n_bits <= 96)
-        return BOBCAT_ENABLE_REGIME_SHORT;
-    if (n_bits <= 640 || bobcat::fec_detail::extended_trellis(n_bits, k_bits))
-        return BOBCAT_ENABLE_REGIME_TBCC;
-    return BOBCAT_ENABLE_REGIME_LDPC;
+    return k_bits && k_bits <= n_bits && n_bits <= BOBCAT_MAX_BLOCK;
 }
 
 uint64_t bobcat_wire_fingerprint(uint32_t n, uint32_t k) {
@@ -1204,12 +1037,34 @@ bobcat_status_t bobcat_fec_plan_init(uint32_t n, uint32_t k, void *storage, size
         return BOBCAT_ERR_UNALIGNED_WORKSPACE;
     if (capacity < size)
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-    bobcat::fec_detail::PlanHeader h{bobcat::fec_detail::plan_tag(n, k), n, k, size};
+    const uint64_t id = bobcat::fec_detail::fingerprint(n, k);
+    if (!id)
+        return BOBCAT_ERR_INTERNAL;
+    bobcat::fec_detail::PlanHeader h{bobcat::fec_detail::plan_tag(n, k, id), n, k, size, id};
     memset(storage, 0, size);
     bobcat::fec_detail::build_plan(n, k, static_cast<uint8_t *>(storage) + bobcat::fec_detail::header_size);
     memcpy(storage, &h, sizeof h);
     return BOBCAT_OK;
 }
+
+bobcat_status_t bobcat_plan_info(const void *storage, bobcat_plan_info_t *info) {
+    if (!info)
+        return BOBCAT_ERR_INVALID_ARG;
+    bobcat::fec_detail::PlanHeader h;
+    const auto status = bobcat::fec_detail::read_plan(storage, h);
+    if (status != BOBCAT_OK)
+        return status;
+    if (bobcat::fec_detail::ranges_overlap(storage, h.size, info, sizeof(*info)))
+        return BOBCAT_ERR_OVERLAP;
+    const auto e = bobcat::fec_detail::v2::classify(h.n, h.k);
+    auto need = [&](uint32_t flags) {
+        return uint32_t(bobcat_scratch_bytes(h.n, h.k, BOBCAT_EFFORT_DEEP, flags));
+    };
+    *info = {h.fingerprint, h.n, h.k, static_cast<bobcat_wire_t>(e), bobcat::fec_detail::v2::engine_id(e),
+             uint32_t(h.size), need(0), need(BOBCAT_FLAG_LOW_RAM_32K), need(BOBCAT_FLAG_GREEDY_ONLY)};
+    return BOBCAT_OK;
+}
+
 bobcat_status_t bobcat_encode_with_plan(const void *storage, const uint8_t *msg, uint8_t *cw) {
     bobcat::fec_detail::PlanHeader h;
     auto status = bobcat::fec_detail::read_plan(storage, h);
@@ -1225,18 +1080,13 @@ bobcat_status_t bobcat_encode_with_plan(const void *storage, const uint8_t *msg,
 bobcat_status_t bobcat_decode_soft_with_plan(const void *storage, const int8_t *q,
                                              const bobcat_decode_opts_t *opt, void *scratch, size_t size,
                                              uint8_t *out, bobcat_diag_t *diag) {
-    bobcat::fec_detail::PlanHeader h;
-    auto status = bobcat::fec_detail::read_plan(storage, h);
-    if (status != BOBCAT_OK)
-        return status;
-    if (!q || !out || !scratch)
-        return BOBCAT_ERR_INVALID_ARG;
-    if (bobcat::fec_detail::ranges_overlap(storage, h.size, scratch, size) ||
-        bobcat::fec_detail::ranges_overlap(storage, h.size, out, bobcat_packed_bytes(h.k)) ||
-        bobcat::fec_detail::ranges_overlap(storage, h.size, diag, sizeof(bobcat_diag_t)))
-        return BOBCAT_ERR_OVERLAP;
-    return bobcat::fec_detail::decode_common_entry(h.n, h.k, q, nullptr, opt, scratch, size, out, diag,
-                                                   bobcat::fec_detail::payload(storage, h));
+    return bobcat::fec_detail::decode_plan_entry(storage, {q, nullptr}, opt, scratch, size, out, diag);
+}
+
+bobcat_status_t bobcat_decode_soft_q8_with_plan(const void *storage, const int16_t *q,
+                                                const bobcat_decode_opts_t *opt, void *scratch, size_t size,
+                                                uint8_t *out, bobcat_diag_t *diag) {
+    return bobcat::fec_detail::decode_plan_entry(storage, {nullptr, nullptr, q}, opt, scratch, size, out, diag);
 }
 
 size_t bobcat_scratch_bytes(uint32_t n_bits, uint32_t k_bits, bobcat_effort_t effort, uint32_t flags) {
@@ -1246,16 +1096,13 @@ size_t bobcat_scratch_bytes(uint32_t n_bits, uint32_t k_bits, bobcat_effort_t ef
         return 0u;
     }
 
-    if ((flags & BOBCAT_FLAG_GREEDY_ONLY) || k_bits == 1 ||
-        k_bits == n_bits || k_bits + 1 == n_bits)
-        return bobcat::fec_detail::kFecScratchGreedyBytes;
+    const auto e = bobcat::fec_detail::v2::classify(n_bits, k_bits);
+    if ((flags & BOBCAT_FLAG_GREEDY_ONLY) || e == bobcat::fec_detail::v2::Engine::Identity ||
+        e == bobcat::fec_detail::v2::Engine::Repetition || e == bobcat::fec_detail::v2::Engine::Spc)
+        return BOBCAT_SCRATCH_MAX_GREEDY_BYTES;
     if ((flags & BOBCAT_FLAG_LOW_RAM_32K) || n_bits <= 96)
-        return bobcat::fec_detail::kFecScratchL1Bytes;
-#if BOBCAT_ENABLE_REGIME_LDPC
-    if (const auto *profile = bobcat::fec_detail::native_ldpc::find(n_bits, k_bits))
-        return profile->scratch(effort);
-#endif
-    return bobcat::fec_detail::kFecScratchL2Bytes;
+        return BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES;
+    return BOBCAT_SCRATCH_MAX_DEFAULT_BYTES;
 }
 
 bobcat_status_t bobcat_encode(
@@ -1290,7 +1137,14 @@ bobcat_status_t bobcat_decode_soft(
         return BOBCAT_ERR_INVALID_ARG;
     }
     return bobcat::fec_detail::decode_common_entry(
-        n_bits, k_bits, llr_q4, nullptr, opts, scratch, scratch_bytes, msg_out, diag_out);
+        n_bits, k_bits, {llr_q4, nullptr}, opts, scratch, scratch_bytes, msg_out, diag_out);
+}
+
+bobcat_status_t bobcat_decode_soft_q8(
+    uint32_t n_bits, uint32_t k_bits, const int16_t *llr_q8, const bobcat_decode_opts_t *opts,
+    void *scratch, size_t scratch_bytes, uint8_t *msg_out, bobcat_diag_t *diag_out) {
+    return bobcat::fec_detail::decode_common_entry(
+        n_bits, k_bits, {nullptr, nullptr, llr_q8}, opts, scratch, scratch_bytes, msg_out, diag_out);
 }
 
 bobcat_status_t bobcat_decode_hard(
@@ -1306,7 +1160,7 @@ bobcat_status_t bobcat_decode_hard(
         return BOBCAT_ERR_INVALID_ARG;
     }
     return bobcat::fec_detail::decode_common_entry(
-        n_bits, k_bits, nullptr, codeword_bytes, opts, scratch, scratch_bytes, msg_out, diag_out);
+        n_bits, k_bits, {nullptr, codeword_bytes}, opts, scratch, scratch_bytes, msg_out, diag_out);
 }
 
 int8_t bobcat_boxplus_q4_i8(int8_t a_q4, int8_t b_q4) {
@@ -1456,7 +1310,11 @@ bobcat_status_t bobcat_sip40_open(
     const size_t p_bytes = bobcat_packed_bytes(p_bits);
     const size_t k_bytes = bobcat_packed_bytes(k_bits);
 
+#if BOBCAT_MAX_BLOCK > 1024
     if (k_bytes <= 128u) {
+#else
+    {
+#endif
         uint8_t unwhitened[136] = {};
         memcpy(unwhitened, framed_msg_bytes, k_bytes);
         unwhitened[k_bytes - 1u] &= bobcat::fec_detail::tail_byte_mask(k_bits);
@@ -1477,6 +1335,7 @@ bobcat_status_t bobcat_sip40_open(
         return BOBCAT_OK;
     }
 
+#if BOBCAT_MAX_BLOCK > 1024
     /* Streaming constant-memory SipHash-2-4 tag check over `k_bits > 1,024` (`payload_out` may be NULL!) */
     uint8_t whdr[16] = {};
     whdr[0] = 'A';
@@ -1587,6 +1446,7 @@ bobcat_status_t bobcat_sip40_open(
             n_bits, k_bits, frame_id, whiten_key, payload_out, p_bytes);
     }
     return BOBCAT_OK;
+#endif
 }
 
 } // extern "C"

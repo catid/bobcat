@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — x86-64 AVX2 isolated SIMD TU for `src/fec/` (`0` FMA / `0` GFNI / `0` EVEX)
+ * Bobcat (BOBCAT_2.0) — x86-64 AVX2 isolated SIMD TU for `src/fec/` (`0` FMA / `0` GFNI / `0` EVEX)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

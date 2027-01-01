@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — Pure C99 23-Export BOBCAT_1.0 ABI & Layout Verification
+ * Bobcat 2.0.0 — Pure C99 26-Export BOBCAT_2.0 ABI & Layout Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -74,18 +74,52 @@ int main(void) {
     void *ws64 = (void *)aligned;
 
     /* 01-06. ABI metadata, enums under -fshort-enums, and status/ISA strings */
+    CHECK(sizeof(bobcat_wire_t) == 4u);
+    CHECK(sizeof(bobcat_plan_info_t) == 40u);
+    CHECK(offsetof(bobcat_plan_info_t, wire_fingerprint_u64) == 0u);
+    CHECK(offsetof(bobcat_plan_info_t, wire_id) == 16u);
+    CHECK(offsetof(bobcat_plan_info_t, scratch_bytes_greedy) == 36u);
     CHECK(sizeof(bobcat_status_t) == 4u);
     CHECK(sizeof(bobcat_isa_t) == 4u);
     CHECK(sizeof(bobcat_effort_t) == 4u);
     CHECK(sizeof(bobcat_diag_t) == 24u);
-    CHECK(bobcat_abi_version() == 0x00010000u);
-    CHECK(strcmp(bobcat_version_string(), "1.0.0") == 0);
+    CHECK(bobcat_abi_version() == 0x00020000u);
+    CHECK(strcmp(bobcat_version_string(), "2.0.0") == 0);
     CHECK(bobcat_workspace_alignment() == 64u);
     CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR &&
           bobcat_detected_isa() <= BOBCAT_ISA_WASM_SIMD128);
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_SCALAR), "Scalar") == 0);
     CHECK(strcmp(bobcat_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
     CHECK(strcmp(bobcat_status_string(BOBCAT_ERR_OVERLAP), "BOBCAT_ERR_OVERLAP") == 0);
+
+    {
+        static uint8_t storage[65536u + 64u];
+        void *plan = (void *)(((uintptr_t)storage + 63u) & ~(uintptr_t)63u);
+        bobcat_plan_info_t info;
+        uint8_t msg[2] = {0xe3u, 0x03u}, bits[12], out[2];
+        int16_t q8[96];
+        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+        const size_t size = bobcat_plan_bytes(96u, 10u);
+        size_t i;
+        opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+        opts.verify_cb = verify_exact_byte0_cb;
+        opts.verify_ctx = msg;
+        CHECK(size != 0u && size <= 65536u);
+        CHECK(bobcat_fec_plan_init(96u, 10u, plan, size) == BOBCAT_OK);
+        CHECK(bobcat_plan_info(plan, &info) == BOBCAT_OK);
+        CHECK(info.n_bits == 96u && info.k_bits == 10u && info.plan_bytes == size);
+        CHECK(info.wire_fingerprint_u64 == bobcat_wire_fingerprint(96u, 10u));
+        CHECK(info.wire_id == BOBCAT_WIRE_FWHT && info.engine_id == 1u);
+        CHECK(info.scratch_bytes_low_ram == 32768u && info.scratch_bytes_greedy == 8192u);
+        CHECK(bobcat_encode_with_plan(plan, msg, bits) == BOBCAT_OK);
+        for (i = 0; i < 96u; ++i)
+            q8[i] = (bits[i >> 3] >> (i & 7u)) & 1u ? -30 : 30;
+        CHECK(bobcat_decode_soft_q8(96u, 10u, q8, &opts, ws64, 32768u, out, NULL) == BOBCAT_OK);
+        CHECK(memcmp(msg, out, 2u) == 0);
+        memset(out, 0, sizeof(out));
+        CHECK(bobcat_decode_soft_q8_with_plan(plan, q8, &opts, ws64, 32768u, out, NULL) == BOBCAT_OK);
+        CHECK(memcmp(msg, out, 2u) == 0);
+    }
 
     /* By-value C arguments must reach the C++ boundary without an enum load there. */
     bobcat_effort_t invalid_effort;
@@ -395,6 +429,6 @@ int main(void) {
         CHECK(bobcat_decode_soft_with_plan(p, q, &opts, ws64, 524288, out, NULL) == BOBCAT_OK);
         CHECK(memcmp(out, m, sizeof m) == 0);
     }
-    printf("PASS: test_fec_c99_abi (23/23 BOBCAT_1.0 C99 exports verified)\n");
+    printf("PASS: test_fec_c99_abi (26/26 BOBCAT_2.0 C99 exports verified)\n");
     return 0;
 }

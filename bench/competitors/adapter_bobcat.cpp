@@ -491,7 +491,7 @@ static const RsSpec kRsSpecs[5] = {
 static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
     constexpr uint32_t F = 64u;
     bobcat_context_t ctx{};
-    if (api.context_init_abi(&ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION) != BOBCAT_OK) {
+    if (api.context_init_abi(&ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION) != BOBCAT_OK) {
         std::fprintf(stderr, "bobcat_context_init failed\n");
         BOBCAT_ADAPTER_FAIL();
     }
@@ -923,7 +923,7 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
     /* 9. ADS-B DF17 (112b) 2-Bit Error Repair */
     {
         bobcat_context_t ctx_adsb{};
-        if (api.context_init_abi(&ctx_adsb, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_ABI_VERSION) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+        if (api.context_init_abi(&ctx_adsb, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_SD_ABI_VERSION) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_adsb_params_t ap{
             BOBCAT_EXPERIMENTAL_ADSB,
             0xABCDEFu, 1u, BOBCAT_NO_INDEX, 0u };
@@ -1086,7 +1086,7 @@ static int run_bobcat_workload(
 
     const uint32_t ctx_flags = (workload == "adsb_df17_112_2err") ? BOBCAT_EXPERIMENTAL_ADSB : 0u;
     bobcat_context_t ctx{};
-    if (api.context_init_abi(&ctx, BOBCAT_ISA_AUTO, ctx_flags, BOBCAT_ABI_VERSION) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+    if (api.context_init_abi(&ctx, BOBCAT_ISA_AUTO, ctx_flags, BOBCAT_SD_ABI_VERSION) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
     const char *active_isa = api.isa_name(static_cast<bobcat_isa_t>(ctx.active_isa));
 
     AlignedBuf ws(4u * 1024u * 1024u);

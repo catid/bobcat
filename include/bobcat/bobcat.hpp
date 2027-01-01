@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Freestanding C++20 std::span / zero-heap / zero-exception wrapper
+ * Bobcat (BOBCAT_2.0) — Freestanding C++20 std::span / zero-heap / zero-exception wrapper
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -139,9 +139,13 @@ inline constexpr bool kIsVerifyCallable =
     std::is_invocable_r_v<bool, Fn &, std::span<const uint8_t>, uint32_t> ||
     std::is_invocable_r_v<bool, Fn &, const uint8_t *, uint32_t>;
 
+// Keep an addressable reference even when a bare function is passed.
+template <class Fn>
+struct VerifyRef { Fn &fn; };
+
 template <class Fn>
 bool verify_trampoline(const uint8_t *cand_bytes, uint32_t k_bits, void *ctx) noexcept {
-    auto &fn = *static_cast<std::remove_reference_t<Fn> *>(ctx);
+    auto &fn = static_cast<VerifyRef<Fn> *>(ctx)->fn;
     if constexpr (std::is_invocable_r_v<bool, Fn &, std::span<const uint8_t>, uint32_t>) {
         return fn(std::span<const uint8_t>(cand_bytes, packed_bytes(k_bits)), k_bits);
     } else {
@@ -166,54 +170,164 @@ inline bobcat_status_t encode(
     return bobcat_encode(n_bits, k_bits, msg_bytes.data(), codeword_bytes.data());
 }
 
-inline DecodeOutcome decode_soft(
-    uint32_t n_bits,
-    uint32_t k_bits,
-    std::span<const int8_t> llr_q4,
-    WorkspaceView scratch,
-    std::span<uint8_t> msg_out,
-    const Options &opts = {}) noexcept {
-    DecodeOutcome res{};
-    if (!bobcat_params_valid(n_bits, k_bits)) {
-        res.status = BOBCAT_ERR_INVALID_ARG;
-        return res;
-    }
-    if (llr_q4.size() < static_cast<size_t>(n_bits) ||
-        msg_out.size() < packed_bytes(k_bits)) {
-        res.status = BOBCAT_ERR_BUFFER_TOO_SMALL;
-        return res;
-    }
-    bobcat_decode_opts_t c_opts{};
-    if (!detail::prepare_c_opts(k_bits, opts, &c_opts)) {
-        res.status = BOBCAT_ERR_BUFFER_TOO_SMALL;
-        return res;
-    }
-    res.status = bobcat_decode_soft(
-        n_bits,
-        k_bits,
-        llr_q4.data(),
-        &c_opts,
-        scratch.data(),
-        scratch.size_bytes(),
-        msg_out.data(),
-        &res.diag);
-    return res;
+[[nodiscard]] inline uint64_t wire_fingerprint_u64(uint32_t n, uint32_t k) noexcept {
+    return bobcat_wire_fingerprint(n, k);
 }
 
-template <class VerifyFn,
-          std::enable_if_t<detail::kIsVerifyCallable<VerifyFn>, int> = 0>
+[[nodiscard]] inline size_t plan_bytes(uint32_t n, uint32_t k) noexcept {
+    return bobcat_plan_bytes(n, k);
+}
+
+[[nodiscard]] inline bobcat_status_t plan_init(
+    uint32_t n, uint32_t k, WorkspaceView storage) noexcept {
+    return bobcat_fec_plan_init(n, k, storage.data(), storage.size_bytes());
+}
+
+using PlanInfo = bobcat_plan_info_t;
+
+// An immutable, non-owning view. A plan and a scratch workspace must be
+// disjoint, and their backing storage must outlive all calls using them.
+class PlanView {
+public:
+    explicit constexpr PlanView(std::span<const std::byte> storage) noexcept
+        : data_(storage.data()), size_(storage.size()) {}
+    explicit constexpr PlanView(std::span<const uint8_t> storage) noexcept
+        : data_(storage.data()), size_(storage.size()) {}
+    explicit constexpr PlanView(WorkspaceView storage) noexcept
+        : data_(storage.data()), size_(storage.size_bytes()) {}
+
+    [[nodiscard]] constexpr const void *data() const noexcept { return data_; }
+    [[nodiscard]] bobcat_status_t info(PlanInfo &out) const noexcept {
+        if (size_ < BOBCAT_WORKSPACE_ALIGN)
+            return BOBCAT_ERR_BUFFER_TOO_SMALL;
+        PlanInfo value{};
+        const auto status = bobcat_plan_info(data_, &value);
+        if (status != BOBCAT_OK)
+            return status;
+        if (value.plan_bytes > size_)
+            return BOBCAT_ERR_BUFFER_TOO_SMALL;
+        const auto plan = reinterpret_cast<uintptr_t>(data_);
+        const auto dst = reinterpret_cast<uintptr_t>(&out);
+        if (dst >= plan ? dst - plan < value.plan_bytes : plan - dst < sizeof(out))
+            return BOBCAT_ERR_OVERLAP;
+        out = value;
+        return BOBCAT_OK;
+    }
+
+private:
+    const void *data_;
+    size_t size_;
+};
+
+[[nodiscard]] inline bobcat_status_t encode_with_plan(
+    PlanView plan, std::span<const uint8_t> msg, std::span<uint8_t> cw) noexcept {
+    PlanInfo info{};
+    const auto status = plan.info(info);
+    if (status != BOBCAT_OK)
+        return status;
+    if (msg.size() < packed_bytes(info.k_bits) || cw.size() < packed_bytes(info.n_bits))
+        return BOBCAT_ERR_BUFFER_TOO_SMALL;
+    return bobcat_encode_with_plan(plan.data(), msg.data(), cw.data());
+}
+
+namespace detail {
+template <typename Sample>
+inline DecodeOutcome decode_samples(
+    uint32_t n, uint32_t k, const PlanView *plan, std::span<const Sample> llr,
+    WorkspaceView scratch, std::span<uint8_t> out, const Options &opts) noexcept {
+    DecodeOutcome res{};
+    if (plan) {
+        PlanInfo info{};
+        res.status = plan->info(info);
+        if (res.status != BOBCAT_OK)
+            return res;
+        n = info.n_bits;
+        k = info.k_bits;
+    } else if (!bobcat_params_valid(n, k)) {
+        return res;
+    }
+    bobcat_decode_opts_t c{};
+    if (llr.size() < n || out.size() < packed_bytes(k) || !prepare_c_opts(k, opts, &c)) {
+        res.status = BOBCAT_ERR_BUFFER_TOO_SMALL;
+        return res;
+    }
+    void *work = scratch.data();
+    const size_t bytes = scratch.size_bytes();
+    if constexpr (std::is_same_v<Sample, int16_t>) {
+        res.status = plan
+            ? bobcat_decode_soft_q8_with_plan(plan->data(), llr.data(), &c, work, bytes, out.data(), &res.diag)
+            : bobcat_decode_soft_q8(n, k, llr.data(), &c, work, bytes, out.data(), &res.diag);
+    } else {
+        res.status = plan
+            ? bobcat_decode_soft_with_plan(plan->data(), llr.data(), &c, work, bytes, out.data(), &res.diag)
+            : bobcat_decode_soft(n, k, llr.data(), &c, work, bytes, out.data(), &res.diag);
+    }
+    return res;
+}
+} // namespace detail
+
 inline DecodeOutcome decode_soft(
-    uint32_t n_bits,
-    uint32_t k_bits,
-    std::span<const int8_t> llr_q4,
-    WorkspaceView scratch,
-    std::span<uint8_t> msg_out,
-    VerifyFn &&verify_fn,
-    Options opts = {}) noexcept {
+    uint32_t n, uint32_t k, std::span<const int8_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, const Options &opts = {}) noexcept {
+    return detail::decode_samples(n, k, nullptr, llr, scratch, out, opts);
+}
+
+template <class VerifyFn, std::enable_if_t<detail::kIsVerifyCallable<VerifyFn>, int> = 0>
+inline DecodeOutcome decode_soft(
+    uint32_t n, uint32_t k, std::span<const int8_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, VerifyFn &&verify_fn, Options opts = {}) noexcept {
+    detail::VerifyRef<VerifyFn> verify{verify_fn};
     opts.verify_cb = &detail::verify_trampoline<VerifyFn>;
-    opts.verify_ctx = const_cast<void *>(
-        static_cast<const void *>(&verify_fn));
-    return decode_soft(n_bits, k_bits, llr_q4, scratch, msg_out, opts);
+    opts.verify_ctx = &verify;
+    return decode_soft(n, k, llr, scratch, out, opts);
+}
+
+inline DecodeOutcome decode_soft_q8(
+    uint32_t n, uint32_t k, std::span<const int16_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, const Options &opts = {}) noexcept {
+    return detail::decode_samples(n, k, nullptr, llr, scratch, out, opts);
+}
+
+template <class VerifyFn, std::enable_if_t<detail::kIsVerifyCallable<VerifyFn>, int> = 0>
+inline DecodeOutcome decode_soft_q8(
+    uint32_t n, uint32_t k, std::span<const int16_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, VerifyFn &&verify_fn, Options opts = {}) noexcept {
+    detail::VerifyRef<VerifyFn> verify{verify_fn};
+    opts.verify_cb = &detail::verify_trampoline<VerifyFn>;
+    opts.verify_ctx = &verify;
+    return decode_soft_q8(n, k, llr, scratch, out, opts);
+}
+
+inline DecodeOutcome decode_soft_with_plan(
+    PlanView plan, std::span<const int8_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, const Options &opts = {}) noexcept {
+    return detail::decode_samples(0, 0, &plan, llr, scratch, out, opts);
+}
+
+template <class VerifyFn, std::enable_if_t<detail::kIsVerifyCallable<VerifyFn>, int> = 0>
+inline DecodeOutcome decode_soft_with_plan(
+    PlanView plan, std::span<const int8_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, VerifyFn &&verify_fn, Options opts = {}) noexcept {
+    detail::VerifyRef<VerifyFn> verify{verify_fn};
+    opts.verify_cb = &detail::verify_trampoline<VerifyFn>;
+    opts.verify_ctx = &verify;
+    return decode_soft_with_plan(plan, llr, scratch, out, opts);
+}
+
+inline DecodeOutcome decode_soft_q8_with_plan(
+    PlanView plan, std::span<const int16_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, const Options &opts = {}) noexcept {
+    return detail::decode_samples(0, 0, &plan, llr, scratch, out, opts);
+}
+
+template <class VerifyFn, std::enable_if_t<detail::kIsVerifyCallable<VerifyFn>, int> = 0>
+inline DecodeOutcome decode_soft_q8_with_plan(
+    PlanView plan, std::span<const int16_t> llr, WorkspaceView scratch,
+    std::span<uint8_t> out, VerifyFn &&verify_fn, Options opts = {}) noexcept {
+    detail::VerifyRef<VerifyFn> verify{verify_fn};
+    opts.verify_cb = &detail::verify_trampoline<VerifyFn>;
+    opts.verify_ctx = &verify;
+    return decode_soft_q8_with_plan(plan, llr, scratch, out, opts);
 }
 
 inline DecodeOutcome decode_hard(
@@ -260,9 +374,9 @@ inline DecodeOutcome decode_hard(
     std::span<uint8_t> msg_out,
     VerifyFn &&verify_fn,
     Options opts = {}) noexcept {
+    detail::VerifyRef<VerifyFn> verify{verify_fn};
     opts.verify_cb = &detail::verify_trampoline<VerifyFn>;
-    opts.verify_ctx = const_cast<void *>(
-        static_cast<const void *>(&verify_fn));
+    opts.verify_ctx = &verify;
     return decode_hard(n_bits, k_bits, codeword_bytes, scratch, msg_out, opts);
 }
 

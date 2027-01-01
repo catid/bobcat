@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — WebAssembly Fixed-Width SIMD128 isolated SIMD TU for `src/fec/`
+ * Bobcat (BOBCAT_2.0) — WebAssembly Fixed-Width SIMD128 isolated SIMD TU for `src/fec/`
  * (`0` WASM imports / `0` floating-point opcodes / `0` Relaxed-SIMD opcodes in strict builds)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause

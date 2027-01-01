@@ -15,11 +15,11 @@ enum class Engine : uint8_t {
 
 // Exclusive parity cutoff. The algebraic construction for n <= 96 also
 // applies above this cutoff, after the exact small-dimension paths.
-constexpr uint32_t p_alg(uint32_t n) noexcept {
+static constexpr uint32_t p_alg(uint32_t n) noexcept {
     return n <= 640 ? 41 : n <= 3072 ? 65 : n <= 8192 ? 80 : n <= 32768 ? 96 : 112;
 }
 
-constexpr Engine classify(uint32_t n, uint32_t k) noexcept {
+static constexpr Engine classify(uint32_t n, uint32_t k) noexcept {
     if (!k || k > n || n > 65536)
         return Engine::Invalid;
     if (k == n)

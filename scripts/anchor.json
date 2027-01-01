@@ -1,8 +1,8 @@
 {
-  "abi_export_count": 23,
-  "abi_version_node": "BOBCAT_1.0",
+  "abi_export_count": 26,
+  "abi_version_node": "BOBCAT_2.0",
   "anchor_heading": "### Repo Spec Anchor (Compaction-Proof \u2014 Edit Only on Explicit User Instruction)",
-  "anchor_section_sha256": "466cd6b49d40a01c00f2a4124f01d5f8d0d3e6eb642a727d64b1de53833c0f7c",
+  "anchor_section_sha256": "28b4e2750a6834ace3e76e925c967355a09b6b240b568b3f48e1db030883fc03",
   "required_bullets": [
     "- **Core Invariants.**",
     "- **Acceptance invariant.**",

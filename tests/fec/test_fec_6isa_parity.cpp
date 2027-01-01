@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — 6-ISA Bit-Exact FNV-1a Parity & Three-Engine Verification
+ * Bobcat 2.0.0 — 6-ISA Bit-Exact FNV-1a Parity & Four-Engine Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -534,8 +534,8 @@ int verify_api_contracts_and_layer2() noexcept {
     } while (0)
 
     // 1. Metadata & bounds
-    C_ASSERT(bobcat_abi_version() == 0x00010000u);
-    C_ASSERT(strcmp(bobcat_version_string(), "1.0.0") == 0);
+    C_ASSERT(bobcat_abi_version() == 0x00020000u);
+    C_ASSERT(strcmp(bobcat_version_string(), "2.0.0") == 0);
     C_ASSERT(bobcat_workspace_alignment() == 64u);
     C_ASSERT(!bobcat_params_valid(0u, 0u));
     C_ASSERT(!bobcat_params_valid(128u, 0u));

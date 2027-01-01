@@ -636,7 +636,7 @@ BOBCAT_API bobcat_status_t bobcat_context_init_abi(
     bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags, uint32_t abi_version);
 static inline bobcat_status_t bobcat_context_init(
     bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags) {
-    return bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION);
+    return bobcat_context_init_abi(out, requested, flags, BOBCAT_SD_ABI_VERSION);
 }
 BOBCAT_API size_t bobcat_sd_workspace_alignment(void);
 BOBCAT_API bobcat_status_t bobcat_workspace_soft_diag(

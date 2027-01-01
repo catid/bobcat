@@ -4,6 +4,8 @@ bobcat_boxplus_q4_i8
 bobcat_combine_xor_q4
 bobcat_decode_hard
 bobcat_decode_soft
+bobcat_decode_soft_q8
+bobcat_decode_soft_q8_with_plan
 bobcat_decode_soft_with_plan
 bobcat_detected_isa
 bobcat_encode
@@ -14,6 +16,7 @@ bobcat_glare_filter_quads224_q4
 bobcat_isa_name
 bobcat_params_valid
 bobcat_plan_bytes
+bobcat_plan_info
 bobcat_scratch_bytes
 bobcat_sip40_open
 bobcat_sip40_seal

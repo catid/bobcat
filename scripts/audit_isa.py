@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Strict Per-TU 7-ISA Isolation, GFNI, ARM64 v8.0 NEON, .su Stack Ceiling,
--fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Dual-Library BOBCAT_1.0 / BOBCAT_SOFT_DECISION_1.0 ABI Auditor."""
+-fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Dual-Library BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ABI Auditor."""
 
 from __future__ import annotations
 
@@ -17,15 +17,15 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen Dual-Library BOBCAT_1.0 (23) + BOBCAT_SOFT_DECISION_1.0 (67) C99 ABI Manifests
+# 1. Frozen Dual-Library BOBCAT_2.0 (26) + BOBCAT_SOFT_DECISION_1.0 (67) C99 ABI Manifests
 # ============================================================================
 
-EXPECTED_FEC_ELF_VERSION_NODE = "BOBCAT_1.0"
+EXPECTED_FEC_ELF_VERSION_NODE = "BOBCAT_2.0"
 EXPECTED_SD_ELF_VERSION_NODE = "BOBCAT_SOFT_DECISION_1.0"
 EXPECTED_ELF_VERSION_NODE = EXPECTED_FEC_ELF_VERSION_NODE
 EXPECTED_DEFAULT_VERSION_SUFFIX = f"@@{EXPECTED_ELF_VERSION_NODE}"
 
-FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
+FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_abi_version",
     "bobcat_boxplus_q4_array",
     "bobcat_boxplus_q4_i8",
@@ -39,6 +39,9 @@ FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_fec_plan_init",
     "bobcat_encode_with_plan",
     "bobcat_decode_soft_with_plan",
+    "bobcat_decode_soft_q8",
+    "bobcat_decode_soft_q8_with_plan",
+    "bobcat_plan_info",
     "bobcat_glare_filter_q4",
     "bobcat_glare_filter_quads224_q4",
     "bobcat_isa_name",
@@ -121,12 +124,12 @@ FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_workspace_soft_diag",
 })
 
-if len(FROZEN_BOBCAT_1_0_EXPORTS) != 23:
-    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_1_0_EXPORTS count: {len(FROZEN_BOBCAT_1_0_EXPORTS)}")
+if len(FROZEN_BOBCAT_2_0_EXPORTS) != 26:
+    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_2_0_EXPORTS count: {len(FROZEN_BOBCAT_2_0_EXPORTS)}")
 if len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS) != 67:
     raise RuntimeError(f"Corrupted FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS count: {len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}")
-if FROZEN_BOBCAT_1_0_EXPORTS & FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS:
-    raise RuntimeError("BOBCAT_1.0 and BOBCAT_SOFT_DECISION_1.0 symbol sets overlap!")
+if FROZEN_BOBCAT_2_0_EXPORTS & FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS:
+    raise RuntimeError("BOBCAT_2.0 and BOBCAT_SOFT_DECISION_1.0 symbol sets overlap!")
 
 # ============================================================================
 # 2. Per-ISA Disassembly Patterns (x86-64, ARM64 v8.0 & PMULL, WASM SIMD128)
@@ -1433,7 +1436,7 @@ def audit_wasm_obj(
 def check_wasm_reactor_metadata(
     label: str,
     meta: Dict[str, Any],
-    expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_1_0_EXPORTS,
+    expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_2_0_EXPORTS,
     *, caller_memory: bool = False,
 ) -> List[str]:
     errors: List[str] = []
@@ -1489,7 +1492,7 @@ def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxe
     exp_set = (
         FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS
         if "soft_decision" in wasm_path.name.lower()
-        else FROZEN_BOBCAT_1_0_EXPORTS
+        else FROZEN_BOBCAT_2_0_EXPORTS
     )
     errors = check_wasm_reactor_metadata(label, meta, exp_set, caller_memory=caller_memory)
     objdump_bin = pick_tool("llvm-objdump-20", "llvm-objdump")
@@ -1659,7 +1662,7 @@ def audit_hooks_off_symbols(artifacts: Iterable[Path]) -> Tuple[int, List[str]]:
 
 
 # ============================================================================
-# 6. Dual-Library BOBCAT_1.0 (17) & BOBCAT_SOFT_DECISION_1.0 (67) Shared-Library ABI Verification
+# 6. Dual-Library BOBCAT_2.0 (26) & BOBCAT_SOFT_DECISION_1.0 (67) Shared-Library ABI Verification
 # ============================================================================
 
 def parse_expected_map_symbols(
@@ -1883,7 +1886,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, str, List[st
         exp_txt_path = source_dir / "abi" / "soft_decision_exports.txt"
     else:
         ver_node = EXPECTED_FEC_ELF_VERSION_NODE
-        frozen_set = FROZEN_BOBCAT_1_0_EXPORTS
+        frozen_set = FROZEN_BOBCAT_2_0_EXPORTS
         map_path = source_dir / "src" / "fec" / "bobcat.map"
         macho_exp_path = source_dir / "src" / "fec" / "bobcat.exports"
         hdr_path = source_dir / "include" / "bobcat" / "bobcat.h"
@@ -2677,7 +2680,7 @@ def run_selftest() -> None:
     expect(bool(parse_wasm_binary_metadata(wasm_ctor_bin)["init_funcs"]), "WASM parser missed WASM_INIT_FUNCS subsection 6")
     good_reactor_meta = {
         "imports": [],
-        "exports": [("memory", 2), ("malloc", 0), ("free", 0), ("_initialize", 0)] + [(s, 0) for s in sorted(FROZEN_BOBCAT_1_0_EXPORTS)],
+        "exports": [("memory", 2), ("malloc", 0), ("free", 0), ("_initialize", 0)] + [(s, 0) for s in sorted(FROZEN_BOBCAT_2_0_EXPORTS)],
         "has_start": False,
         "comdats": [],
         "init_funcs": [],
@@ -2685,7 +2688,7 @@ def run_selftest() -> None:
     }
     caller_meta = {**good_reactor_meta, "exports": [
         ("memory", 2), ("__indirect_function_table", 1), ("__heap_base", 3),
-        *[(s, 0) for s in sorted(FROZEN_BOBCAT_1_0_EXPORTS)]]}
+        *[(s, 0) for s in sorted(FROZEN_BOBCAT_2_0_EXPORTS)]]}
     expect(not check_wasm_reactor_metadata("caller.wasm", caller_meta, caller_memory=True),
            "Caller-memory module rejected")
     expect(bool(check_wasm_reactor_metadata("caller.wasm", caller_meta)),
@@ -2731,9 +2734,9 @@ def run_selftest() -> None:
     expect(bool(parse_su_text("dyn_unb.su", "src/a.cpp:10:1:void f()\t128\tdynamic,unbounded\n", 12288)), "dynamic,unbounded .su not caught")
     expect(bool(parse_su_text("empty.su", "   \n\n", 12288)), "empty .su not caught")
 
-    # 6. Frozen 17-export BOBCAT_1.0 & 67-export BOBCAT_SOFT_DECISION_1.0 ELF readelf --dyn-syms / -V + Mach-O + .map fixtures
+    # 6. Frozen 26-export BOBCAT_2.0 & 67-export BOBCAT_SOFT_DECISION_1.0 ELF readelf --dyn-syms / -V + Mach-O + .map fixtures
     for frozen_set, ver_node in (
-        (FROZEN_BOBCAT_1_0_EXPORTS, EXPECTED_FEC_ELF_VERSION_NODE),
+        (FROZEN_BOBCAT_2_0_EXPORTS, EXPECTED_FEC_ELF_VERSION_NODE),
         (FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS, EXPECTED_SD_ELF_VERSION_NODE),
     ):
         sorted_exports = sorted(frozen_set)
@@ -2783,7 +2786,7 @@ def run_selftest() -> None:
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         wild_map = td_p / "wild.map"
-        wild_map.write_text("BOBCAT_1.0 {\n  global:\n    bobcat_*;\n  local:\n    *;\n};\n", encoding="utf-8")
+        wild_map.write_text("BOBCAT_2.0 {\n  global:\n    bobcat_*;\n  local:\n    *;\n};\n", encoding="utf-8")
         _, w_errs = parse_expected_map_symbols(wild_map, EXPECTED_FEC_ELF_VERSION_NODE)
         expect(bool(w_errs), "wildcard in bobcat.map global: was not rejected")
 
@@ -2904,7 +2907,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_selftest()
 
     ap = argparse.ArgumentParser(
-        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & BOBCAT_1.0 / BOBCAT_SOFT_DECISION_1.0 ABIs."
+        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ABIs."
     )
     ap.add_argument("build_dir_pos", nargs="?", type=Path, help="Optional positional CMake build directory.")
     ap.add_argument("--build-dir", default=None, type=Path, help="CMake build directory.")
@@ -2943,8 +2946,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             "PASS: audit_isa.py 7-ISA (x86-64/ARMv8.0-A/ARM64-PMULL/WASM-SIMD128), EVEX/VEX/opmask, "
             "ZMM/Q-spill, pure-binary GFNI, .su stack ceiling, linked-ELF, @rsp/-march=native & "
-            f"frozen {len(FROZEN_BOBCAT_1_0_EXPORTS)}+{len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}-export "
-            "BOBCAT_1.0 / BOBCAT_SOFT_DECISION_1.0 ELF/Mach-O ABI self-tests passed."
+            f"frozen {len(FROZEN_BOBCAT_2_0_EXPORTS)}+{len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}-export "
+            "BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ELF/Mach-O ABI self-tests passed."
         )
         return 0
 
@@ -3029,7 +3032,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 exp_tot = (
                     len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)
                     if "soft_decision" in sp.name.lower()
-                    else len(FROZEN_BOBCAT_1_0_EXPORTS)
+                    else len(FROZEN_BOBCAT_2_0_EXPORTS)
                 )
                 verified_shared_summaries.append(f"{n_exp}/{exp_tot} {abi_tag}")
     elif args.require_shared:
