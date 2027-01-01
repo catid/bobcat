@@ -99,7 +99,10 @@ struct Batch {
         : g(b.g), f(f), b(b), margin(margin), estimate(estimate), pass(pass), prior(prior) {
         wide = g.blocks >= 352;
         small = f.n <= 6144;
-        tight = pruned(f) && f.n > 3072 && f.n <= 8192 && f.p >= 192 && f.p <= 256;
+        // A verifier must see the same Pass 1 offers at both efforts.
+        // Only single-result calls can use different first-pass budgets.
+        tight = pruned(f) && (f.single || BOBCAT_HIGH_PRUNE_DEEP) &&
+                f.n > 3072 && f.n <= 8192 && f.p >= 192 && f.p <= 256;
         if (tight) {
             batches = small ? 3 : 4;
             keep = 2;
@@ -1423,10 +1426,13 @@ struct Batch {
         int passes = f.p > 256 ? 2 : f.n > 8192 ? 1 : f.n <= 6144 ? 3 : 2;
         if (passes == 3 && f.single && b.g.blocks >= 352)
             ++passes;
-        if (pruned(f))
+        if (BOBCAT_HIGH_PRUNE_DEEP && f.n > 1024)
             passes = 1;
         else if (f.n <= 1024 && !f.single)
             passes = std::min(passes, 2);
+        const bool prefix = passes > 1 && f.gate.opts.effort == BOBCAT_EFFORT_BALANCED;
+        if (prefix)
+            passes = 1;
         for (int pass = 1; pass <= passes; ++pass) {
             if (f.single && !f.best)
                 break;
@@ -1454,6 +1460,11 @@ struct Batch {
                     return true;
                 if (f.n > 1024 && a.small && estimate >= margin + (a.wide ? 10 : -18))
                     break;
+                // DEEP would rank the remaining entries against later
+                // bases. Stop BALANCED at the last common offer instead
+                // of draining those entries in a different order.
+                if (prefix)
+                    f.used = 0;
             } else {
                 int cut = a.wide ? (margin + estimate) / 2 + (a.small ? 20 : 27)
                                  : (margin + 9 * estimate) / 10 + (a.small ? 24 : 28);

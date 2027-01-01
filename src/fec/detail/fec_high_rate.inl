@@ -340,6 +340,17 @@ static __attribute__((noinline)) Bits collect(Receiver &f, const BCH &code) {
     return b;
 }
 
+// Keep the graph temporaries out of the algebraic collector. Inlining
+// both here spills AVX-512 masks in the combined fast path.
+static __attribute__((noinline)) int graph_syndrome(int n, int k, const Byte *word, Word *s) {
+    const Matrix g(n, k);
+    syndrome(g, word, s);
+    return g.hub_degree;
+}
+static __attribute__((noinline)) int graph_locate(int n, int k, const Word *s, int weight) {
+    return Matrix(n, k).locate(s, weight);
+}
+
 // A syndrome match gives a nearest word when its cost cannot exceed
 // that of any two changes. At tiny redundancy multiple columns can match.
 static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
@@ -357,11 +368,8 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             f.check = b;
         s[0] = b.lo;
         s[1] = b.hi;
-    } else {
-        const Matrix g(f.n, f.k);
-        hub_degree = g.hub_degree;
-        syndrome(g, f.word, s);
-    }
+    } else
+        hub_degree = graph_syndrome(f.n, f.k, f.word, s);
     int weight = 0;
     for (int j = 0; j < words(f.p); ++j)
         weight += __builtin_popcountll(s[j]);
@@ -454,7 +462,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             if (weight == 1 && f.single)
                 test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
         } else {
-            int i = Matrix(f.n, f.k).locate(s, weight);
+            int i = graph_locate(f.n, f.k, s, weight);
             if (i >= 0)
                 test(i);
         }
