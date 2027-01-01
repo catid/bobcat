@@ -1,5 +1,10 @@
 enable_testing()
 find_package(Threads REQUIRED)
+add_executable(test_v2_2billion_dispatch tests/fec/test_v2_2billion_dispatch.cpp)
+target_compile_features(test_v2_2billion_dispatch PRIVATE cxx_std_20)
+target_link_libraries(test_v2_2billion_dispatch PRIVATE Threads::Threads)
+add_test(NAME test_v2_2billion_dispatch COMMAND test_v2_2billion_dispatch)
+
 add_executable(test_fec_plans tests/fec/test_fec_plans.cpp)
 target_compile_features(test_fec_plans PRIVATE cxx_std_20)
 target_link_libraries(test_fec_plans PRIVATE bobcat::bobcat_fec Threads::Threads)

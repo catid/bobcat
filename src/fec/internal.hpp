@@ -8,6 +8,7 @@
 #define BOBCAT_FEC_INTERNAL_HPP
 
 #include "bobcat/bobcat.h"
+#include "detail/fec_wire_v2.hpp"
 
 #ifndef BOBCAT_MAX_BLOCK
 #define BOBCAT_MAX_BLOCK BOBCAT_MAX_N_BITS
