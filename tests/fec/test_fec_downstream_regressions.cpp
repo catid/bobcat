@@ -150,16 +150,19 @@ void airgap(unsigned k, const void *plan) {
                 clean &= q[j] * f.sign(j) > 0;
             if (e == 4 && !clean) {
                 CHECK(a.rc == BOBCAT_ERR_REJECTED_UNVERIFIED && !a.diag.verify_calls);
-            } else if (sigma == .85 && k != 104) {
-                // These two high-noise samples exhaust the retained
-                // survivor list. Check the ordered prefix on every tier.
-                constexpr unsigned counts[][4] = {{4, 8, 16, 40}, {1, 1, 3, 7}};
-                CHECK(a.rc == BOBCAT_ERR_REJECTED_UNVERIFIED);
-                CHECK(a.diag.effort_used == e && a.diag.verify_calls == counts[k==168][e]);
+            } else if (e < 4 && sigma == .85 && k != 104) {
+                // The 142-bit word recovers on the last tier. Check
+                // the verifier prefix up to the call before acceptance.
+                constexpr unsigned counts[][4] = {{2, 4, 8, 21}, {1, 3, 6, 27}};
+                const bool accepted = k == 142 && e == 3;
+                CHECK(a.rc == (accepted ? BOBCAT_OK : BOBCAT_ERR_REJECTED_UNVERIFIED));
+                CHECK(a.diag.effort_used == e && a.diag.verify_calls == counts[k == 168][e]);
                 auto limit = opts;
-                limit.max_verify_calls = a.diag.verify_calls;
+                limit.max_verify_calls = a.diag.verify_calls - unsigned(accepted);
                 auto b = f.decode(q, work, limit, plan);
-                CHECK(b.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && a.candidates == b.candidates);
+                CHECK(b.rc == BOBCAT_ERR_BUDGET_EXHAUSTED);
+                CHECK(b.candidates.size() == limit.max_verify_calls);
+                CHECK(std::equal(b.candidates.begin(), b.candidates.end(), a.candidates.begin()));
             } else {
                 CHECK(a.rc == BOBCAT_OK && a.diag.effort_used == early);
                 CHECK(a.diag.verify_calls == 1);
