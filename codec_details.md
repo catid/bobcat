@@ -41,9 +41,9 @@ With [`libbobcat`](docs/USAGE.md), start with the number of message bits and the
 
 Encode `n = 13` and `k = 6` with message byte `35` in hex. Its chronological bits are `1 0 1 0 1 1`. The compiled [encoder](src/fec/api.cpp#L1261-L1278) produces **`f5 08`**, whose chronological bits are `1 0 1 0 1 1 1 1 0 0 0 1 0`. The top three bits of the last byte are padding.
 
-For these dimensions the [generator](src/fec/fec_short_wire.hpp#L882-L933) is systematic. The low six bits carry the message. The set bits at positions 0, 2, 4 and 5 select four [parity rows](src/fec/fec_short_wire.hpp#L960-L975). In hexadecimal their XOR is `2e ^ 65 ^ 1a ^ 72 = 23`. Packing those seven parity bits above the message gives `(0x23 << 6) | 0x35 = 0x08f5`.
+For these dimensions the [generator](src/fec/fec_short_wire.hpp#L860-L911) is systematic. The low six bits carry the message. The set bits at positions 0, 2, 4 and 5 select four [parity rows](src/fec/fec_short_wire.hpp#L938-L953). In hexadecimal their XOR is `2e ^ 65 ^ 1a ^ 72 = 23`. Packing those seven parity bits above the message gives `(0x23 << 6) | 0x35 = 0x08f5`.
 
-For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1706-L1750) can test the check equations immediately. Six free bits also permit a complete 64-word search. Larger short codes use a reliable basis and Box-and-Match. The receiver still needs a way to tell the right message from other valid words.
+For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1696-L1740) can test the check equations immediately. Six free bits also permit a complete 64-word search. Larger short codes use a reliable basis and Box-and-Match. The receiver still needs a way to tell the right message from other valid words.
 
 ### A punctured 512-bit frame
 

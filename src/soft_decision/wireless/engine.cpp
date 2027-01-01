@@ -233,18 +233,6 @@ static inline uint32_t modes_crc24_msb(const uint8_t *frame14, size_t bit_count)
     return reg;
 }
 
-[[maybe_unused]] static inline void compute_modes_h_cols(uint32_t h_col[112]) noexcept {
-    static constexpr uint32_t kFullPoly = 0x1FFF409u;
-    uint32_t cur = 1u;
-    for (uint32_t e = 0u; e < 112u; ++e) {
-        h_col[111u - e] = cur;
-        cur <<= 1u;
-        if ((cur & (1u << 24u)) != 0u) {
-            cur ^= kFullPoly;
-        }
-    }
-}
-
 struct AdsbCand {
     uint8_t frame[14];
     int64_t disagree_q8;
@@ -2256,13 +2244,6 @@ struct RfidListEntry {
     uint32_t parent_ord;
     uint8_t traj[129];
 };
-
-[[maybe_unused]] static inline bool rfid_entry_better(const RfidListEntry &a, const RfidListEntry &b) noexcept {
-    if (a.cost != b.cost) return a.cost < b.cost;
-    if (a.split_t != b.split_t) return a.split_t > b.split_t;
-    if (a.alt_pred != b.alt_pred) return a.alt_pred < b.alt_pred;
-    return a.parent_ord < b.parent_ord;
-}
 
 struct RfidEpcCand {
     uint8_t bits128[16];

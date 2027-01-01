@@ -1220,16 +1220,6 @@ BOBCAT_FEC_SCALAR_FN void build_nibble_cost_tables(
     }
 }
 
-inline int32_t score_single_cw32(const Short32Workspace &ws, uint32_t cw, int n_nibs) noexcept {
-    int32_t c = 0;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int b = 0; b < n_nibs; ++b) {
-        const unsigned nib = (cw >> (4 * b)) & 0xFu;
-        c += static_cast<int32_t>(ws.T_lo[b][nib]) + (static_cast<int32_t>(ws.T_hi[b][nib]) << 8);
-    }
-    return c;
-}
-
 // Pure leaf SIMD 16-lane scorer (returns `true` if any lane <= `cut_cost` and writes `ws.costs_tmp[0..15]`;
 // contains ZERO function calls so zero SIMD registers are ever live across `ws.top.offer`!)
 BOBCAT_SHORT32_SIMD_LEAF bool simd_score_batch16_leaf(

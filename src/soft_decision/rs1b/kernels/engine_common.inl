@@ -1558,17 +1558,6 @@ __attribute__((always_inline)) static inline void cantor_radix4_fwd(
     x3 = Backend::bit_xor(x3, x2);
 }
 
-__attribute__((always_inline)) static inline void cantor_basis_cvt_4_strided(
-    uint8_t (*buf)[64], uint32_t base, uint32_t stride, size_t off) noexcept {
-    const uint32_t i1 = base + stride;
-    const uint32_t i2 = base + 2u * stride;
-    const uint32_t i3 = base + 3u * stride;
-    const typename Backend::Vec lane_word_2 =
-        Backend::bit_xor(Backend::loadu(buf[i2] + off), Backend::loadu(buf[i3] + off));
-    Backend::storeu(buf[i2] + off, lane_word_2);
-    Backend::storeu(buf[i1] + off, Backend::bit_xor(Backend::loadu(buf[i1] + off), lane_word_2));
-}
-
 __attribute__((always_inline)) static inline void cantor_basis_cvt_16_regs(
     typename Backend::Vec &lane_word_1, typename Backend::Vec &lane_word_2, typename Backend::Vec &v3,
     typename Backend::Vec &v4, typename Backend::Vec &v5, typename Backend::Vec &v6,

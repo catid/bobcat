@@ -18,11 +18,6 @@ template <typename ParamsT>
 }
 
 template <typename ParamsT>
-[[maybe_unused]] static inline bobcat_status_t check_hdr_res_arr(const ParamsT *p) noexcept {
-    return check_hdr_no_res(p);
-}
-
-template <typename ParamsT>
 [[maybe_unused]] static inline bobcat_status_t check_hdr_res1(const ParamsT *p) noexcept {
     return check_hdr_no_res(p);
 }

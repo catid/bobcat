@@ -47,35 +47,6 @@ constexpr bool test(const U64 *w, int j) noexcept { return (w[j >> 6] & bit(j)) 
 constexpr void flip(U64 *w, int j) noexcept { w[j >> 6] ^= bit(j); }
 constexpr U64 low(int i) noexcept { return (i % 64) ? (bit(i) - 1ULL) : ~U64(0); }
 
-inline constexpr uint8_t kFecDeBruijnCtz64[64] = {
-     0u,  1u, 48u,  2u, 57u, 49u, 28u,  3u,
-    61u, 58u, 50u, 42u, 38u, 29u, 17u,  4u,
-    62u, 55u, 59u, 36u, 53u, 51u, 43u, 22u,
-    45u, 39u, 33u, 30u, 24u, 18u, 12u,  5u,
-    63u, 47u, 56u, 27u, 60u, 41u, 37u, 16u,
-    54u, 35u, 52u, 21u, 44u, 32u, 23u, 11u,
-    46u, 26u, 40u, 15u, 34u, 20u, 31u, 10u,
-    25u, 14u, 19u,  9u, 13u,  8u,  7u,  6u
-};
-
-__attribute__((always_inline)) inline int ctz64_nb(uint64_t x) noexcept {
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
-    uint64_t out;
-    __asm__("bsfq %1, %0" : "=r"(out) : "r"(x) : "cc");
-    return static_cast<int>(out);
-#elif defined(__x86_64__) || defined(_M_X64)
-    const uint64_t lsb = x & (uint64_t{0} - x);
-    const uint64_t idx = (lsb * 0x03F79D71B4CB0A89ULL) >> 58u;
-    return static_cast<int>(kFecDeBruijnCtz64[idx]);
-#else
-    return __builtin_ctzll(x);
-#endif
-}
-
-__attribute__((always_inline)) inline int ctz32_nb(uint32_t x) noexcept {
-    return ctz64_nb(static_cast<uint64_t>(x));
-}
-
 #if ((BOBCAT_FEC_TU_ISA == 3) || (BOBCAT_FEC_TU_ISA == 4)) && defined(__GNUC__) && !defined(__clang__)
   #define BOBCAT_FEC_SCALAR_FN __attribute__((optimize("no-tree-vectorize", "no-tree-slp-vectorize")))
 #else

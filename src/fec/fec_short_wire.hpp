@@ -63,7 +63,6 @@ inline constexpr int kMaxBlockN = 96;
 namespace formula {
 
 [[maybe_unused]] static constexpr int min2(int a, int b) noexcept { return (a < b) ? a : b; }
-[[maybe_unused]] static constexpr int max2(int a, int b) noexcept { return (a > b) ? a : b; }
 
 [[maybe_unused]] static constexpr uint32_t gcd_u32(uint32_t a, uint32_t b) noexcept {
     while (b != 0u) {
@@ -103,14 +102,6 @@ static inline void set_bit_bytes(uint8_t *buf, uint32_t i, unsigned b) noexcept 
     else        buf[i >> 3u] &= static_cast<uint8_t>(~m);
 }
 
-[[maybe_unused]] static constexpr unsigned parity16(unsigned a) noexcept {
-    a ^= a >> 8u;
-    a ^= a >> 4u;
-    a ^= a >> 2u;
-    a ^= a >> 1u;
-    return a & 1u;
-}
-
 // The caller removes zero before scanning. Keep the baseline x86
 // instruction encoding independent of optional bit-manipulation extensions.
 static constexpr int ctz64_wire(uint64_t x) noexcept {
@@ -142,19 +133,6 @@ struct EbchShortCode {
     uint8_t  sys_perm[kShortEbchMaxN];
     uint64_t r_words[kShortEbchMaxN][2]; // systematic parity rows (`k <= 95, m <= 94`)
 };
-
-[[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline void zero_bytes_wire(void *dst, size_t n) noexcept {
-    uint8_t *p = static_cast<uint8_t *>(dst);
-#if defined(__GNUC__) || defined(__clang__)
-    __asm__ volatile("" : "+r"(p) : : "memory");
-#endif
-#if defined(__clang__)
-    #pragma clang loop vectorize(disable) unroll(disable)
-#endif
-    for (size_t i = 0; i < n; ++i) {
-        p[i] = 0u;
-    }
-}
 
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
 #pragma GCC push_options
@@ -986,12 +964,6 @@ static BOBCAT_WIRE_SCALAR_FN inline bool build_short_rows(int n, int k, EbchShor
         const uint64_t pv = (c < 64) ? p0 : p1;
         tx_phys[code.sys_perm[code.k + c]] = static_cast<uint8_t>((pv >> (c & 63)) & 1ULL);
     }
-}
-static inline bool encode_single_block_u64(int n,int k,const uint64_t *u,uint8_t *tx) noexcept {
-    EbchShortCode code;
-    build_short_ebch_nk(n,k,code);
-    encode_short_ebch(code,u,tx);
-    return true;
 }
 static inline void load_subblock_u64(const uint8_t *msg_bytes, uint32_t k_off, uint32_t k_len,
                               uint64_t u_out[16]) noexcept {

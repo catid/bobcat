@@ -28,8 +28,6 @@
 
 namespace {
 
-#include "generated/logadd.inc"
-
 #ifndef BOBCAT_RUNNER_TABLE_PATH
 #error "Define BOBCAT_RUNNER_TABLE_PATH to the generated runner table .inc"
 #endif
@@ -194,35 +192,6 @@ struct AwgnBoxMullerQ8 {
         }
     }
 };
-
-[[maybe_unused]] static void score_template_q8_local(
-    const int16_t *llrs_q8,
-    const uint8_t *tmpl_msb,
-    uint32_t n_bits,
-    uint32_t log2_m_bits,
-    int64_t *out_lo_q16,
-    int64_t *out_hi_q16) noexcept {
-    int64_t common_lo = 0;
-    int64_t common_hi = 0;
-    int64_t dis_q8 = 0;
-    for (uint32_t i = 0u; i < n_bits; ++i) {
-        const int32_t ell = llrs_q8[i];
-        const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
-        const uint32_t bit = (tmpl_msb != nullptr) ? get_bit_msb(tmpl_msb, i) : 0u;
-        if ((bit == 0u && ell < 0) || (bit != 0u && ell > 0)) {
-            dis_q8 += static_cast<int64_t>(mag);
-        }
-        const uint32_t idx = (mag <= 8192u) ? mag : 8193u;
-        const int64_t corr_lo = (idx <= 8192u) ? static_cast<int64_t>(kLogAddCeilQ16[idx]) : int64_t{1};
-        const int64_t corr_hi = (idx <= 8192u) ? static_cast<int64_t>(kLogAddFloorQ16[idx]) : int64_t{0};
-        common_lo += int64_t{65536} - corr_lo;
-        common_hi += int64_t{65536} - corr_hi;
-    }
-    const int64_t prior_q16 = static_cast<int64_t>(log2_m_bits) * int64_t{65536};
-    const int64_t dist_q16 = dis_q8 * int64_t{256};
-    *out_lo_q16 = common_lo - dist_q16 - prior_q16;
-    *out_hi_q16 = common_hi - dist_q16 - prior_q16;
-}
 
 static uint32_t make_wsjtx_std_call28(uint32_t seed_idx) noexcept {
     static constexpr uint32_t kBase = 2063592u + 4194304u;

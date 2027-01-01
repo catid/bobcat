@@ -41,20 +41,6 @@ static inline void unpack_msb_bytes_to_limbs(
     }
 }
 
-static inline void pack_limbs_to_msb_bytes(
-    const uint64_t *src_limbs,
-    uint32_t bit_count,
-    uint8_t *dst_msb) noexcept {
-    const size_t out_bytes = packed_bit_bytes(bit_count);
-    for (size_t B = 0u; B < out_bytes; ++B) {
-        dst_msb[B] = 0u;
-    }
-    for (uint32_t j = 0u; j < bit_count; ++j) {
-        const uint64_t bit = (src_limbs[j >> 6u] >> (j & 63u)) & 1ULL;
-        dst_msb[j >> 3u] |= static_cast<uint8_t>(bit << (7u - (j & 7u)));
-    }
-}
-
 // Validates bobcat_osd_params_t (including CUSTOM rank deficiency check) without caller workspace.
 bobcat_status_t validate_osd_params(
     const bobcat_osd_params_t *p,

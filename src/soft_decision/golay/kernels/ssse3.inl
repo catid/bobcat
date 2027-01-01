@@ -4,11 +4,6 @@ static inline __m128i ssse3_max_s32(__m128i a, __m128i b) noexcept {
     return _mm_or_si128(_mm_and_si128(gt, a), _mm_andnot_si128(gt, b));
 }
 
-static inline __m128i ssse3_min_s32(__m128i a, __m128i b) noexcept {
-    const __m128i gt = _mm_cmpgt_epi32(a, b);
-    return _mm_or_si128(_mm_andnot_si128(gt, a), _mm_and_si128(gt, b));
-}
-
 static void turyn_ml_impl(
     const int16_t *llr_q8_24,
     int32_t *out_w3x64,
