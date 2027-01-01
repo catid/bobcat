@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 · Memory and kernel map
+# Bobcat 2.0.0 · Memory and kernel map
 
 ## Bit FEC scratch layout
 

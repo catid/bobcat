@@ -104,11 +104,11 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 
 def test_abi_and_header_parity() -> None:
     assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00020000
-    assert bobcat.soft_decision.abi_version() == bobcat.BOBCAT_SD_ABI_VERSION == 0x00010000
+    assert bobcat.soft_decision.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00020000
     assert bobcat.workspace_alignment() == 64
     assert bobcat.soft_decision.workspace_alignment() == 64
     assert bobcat.version_string() == "2.0.0"
-    assert bobcat.soft_decision.version_string() == "1.0.0"
+    assert bobcat.soft_decision.version_string() == "2.0.0"
     det = bobcat.detected_isa()
     assert isinstance(det, bobcat.Isa)
     assert len(bobcat.isa_name(det)) > 0
@@ -3432,7 +3432,7 @@ def test_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         ffi = bobcat._ffi
         c_ctx = ffi.ContextC()
         assert ffi.lib.bobcat_context_init_abi(
-            ctypes.byref(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB), bobcat.BOBCAT_SD_ABI_VERSION
+            ctypes.byref(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB), bobcat.BOBCAT_ABI_VERSION
         ) == 0
         c_acc = (ctypes.c_int16 * 4)(100, -100, 50, -50)
         c_frm = (ctypes.c_int8 * 4)(10, 20, -30, 40)
@@ -4360,7 +4360,7 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
         self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.SD_SYMBOL_SPECS), sorted(sd_exports))
         self.assertEqual(bobcat.__version__, "2.0.0")
         self.assertEqual(bobcat.abi_version(), 0x00020000)
-        self.assertEqual(bobcat.soft_decision.abi_version(), 0x00010000)
+        self.assertEqual(bobcat.soft_decision.abi_version(), 0x00020000)
         self.assertEqual(int(bobcat.soft_decision.Codec.TPC), 11)
         self.assertEqual(int(bobcat.soft_decision.Codec.QR_MODEL2), 12)
         for _s in ("Context", "Workspace", "Rs1b", "GolayShort", "ViterbiWava", "Osd", "LdpcHf", "VaraHf", "Plan", "Codec"):
@@ -4524,7 +4524,7 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
 
             # 4. Library versions, Geometry.decoded_bytes, workspace_*_diag, QrModel2.auto_grid
             self.assertEqual(bobcat.version_string(), "2.0.0")
-            self.assertEqual(bobcat.soft_decision.version_string(), "1.0.0")
+            self.assertEqual(bobcat.soft_decision.version_string(), "2.0.0")
             rs_pl = bobcat.soft_decision.Rs1b(ctx, 26, 19).compile_plan()
             self.assertEqual(rs_pl.geometry.decoded_bytes, 26)
             self.assertEqual(bobcat.soft_decision.decoded_bytes(rs_pl.geometry), 26)

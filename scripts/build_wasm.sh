@@ -2,8 +2,8 @@
 # Build freestanding zero-import WebAssembly reactor modules for Bobcat 2.0.0:
 # <out_dir>/bobcat_simd128.wasm               (Primary BOBCAT_2.0 26-symbol Bit-FEC, SIMD128)
 # <out_dir>/bobcat_scalar.wasm                (Primary BOBCAT_2.0 26-symbol Bit-FEC, Scalar)
-# <out_dir>/bobcat_soft_decision_simd128.wasm (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, SIMD128)
-# <out_dir>/bobcat_soft_decision_scalar.wasm  (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, Scalar)
+# <out_dir>/bobcat_soft_decision_simd128.wasm (Companion BOBCAT_2.0 67-symbol suite, SIMD128)
+# <out_dir>/bobcat_soft_decision_scalar.wasm  (Companion BOBCAT_2.0 67-symbol suite, Scalar)
 #
 # Usage: scripts/build_wasm.sh [out_dir]
 # Set WASM_RELAXED_SIMD=ON for an additional *_relaxed_simd128.wasm.

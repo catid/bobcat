@@ -2,7 +2,7 @@
 
 [Overview](../../math.md) · [API](../USAGE.md) · [Scratch layouts](../../code_math.md#bit-fec-scratch-layout) · [SIMD](../../simd_details.md#bit-fec-kernels) · [product codes and QR](07-tpc-and-qr-model2.md)
 
-This chapter follows the 23-export `libbobcat` in Bobcat 1.0.0. The transmitter knows $`(n,k)`$ and the message. The receiver additionally knows a channel observation, optional message constraints and a rule for accepting a complete candidate.
+This chapter follows the 23-export `libbobcat` in Bobcat 2.0.0. The transmitter knows $`(n,k)`$ and the message. The receiver additionally knows a channel observation, optional message constraints and a rule for accepting a complete candidate.
 
 ## Likelihood and quantization
 

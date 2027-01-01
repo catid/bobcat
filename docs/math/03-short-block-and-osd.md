@@ -1,6 +1,6 @@
 # How do you search a short block?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Code and storage](../../code_math.md) · [Reed–Solomon](02-rs1b-and-qr-headers.md) · [Next — Trellises](04-viterbi-wava-and-mlse.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Code and storage](../../code_math.md) · [Reed–Solomon](02-rs1b-and-qr-headers.md) · [Next — Trellises](04-viterbi-wava-and-mlse.md)
 
 A QR format strip has 32 possible messages. An M17 Golay word has 4,096. A POCSAG word has 2,097,152.
 

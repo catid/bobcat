@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — ISO/IEC 18004 QR Model 2 (LaneWord1..V40, L/M/Q/H) KAT & VTC suite
+ * Bobcat (BOBCAT_2.0) — ISO/IEC 18004 QR Model 2 (LaneWord1..V40, L/M/Q/H) KAT & VTC suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

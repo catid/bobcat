@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 · SIMD implementation
+# Bobcat 2.0.0 · SIMD implementation
 
 Bobcat builds [separate translation units](cmake/BobcatISA.cmake) for each vector backend. The [ten dispatch tables](code_math.md#3-where-is-each-operation-implemented) contain 54 function pointers. Six belong to bit FEC and 48 to the companion.
 

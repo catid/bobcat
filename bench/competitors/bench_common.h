@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Out-of-Tree Process-Isolated OSS Competitor Bench Harness
+ * Bobcat (BOBCAT_2.0) — Out-of-Tree Process-Isolated OSS Competitor Bench Harness
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

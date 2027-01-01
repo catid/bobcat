@@ -44,9 +44,11 @@ int main(void) {
 
     /* 1. Verify zero collisions across all 6 utility symbols on BOTH libraries */
     CHECK(bobcat_abi_version() == 0x00020000u);
-    CHECK(bobcat_sd_abi_version() == 0x00010000u);
+    CHECK(bobcat_abi_version() == BOBCAT_ABI_VERSION);
+    CHECK(bobcat_sd_abi_version() == bobcat_abi_version());
     CHECK(strcmp(bobcat_version_string(), "2.0.0") == 0);
-    CHECK(strcmp(bobcat_sd_version_string(), "1.0.0") == 0);
+    CHECK(strcmp(bobcat_version_string(), BOBCAT_VERSION_STRING) == 0);
+    CHECK(strcmp(bobcat_sd_version_string(), bobcat_version_string()) == 0);
     CHECK(bobcat_workspace_alignment() == 64u);
     CHECK(bobcat_sd_workspace_alignment() == 64u);
     CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR &&
@@ -201,6 +203,6 @@ int main(void) {
         CHECK((g_dec[0] == g_in[0]) && ((g_dec[1] & 0xF0u) == (g_in[1] & 0xF0u)));
     }
 
-    printf("PASS: test_coexistence_c99 (BOBCAT_2.0 + BOBCAT_SOFT_DECISION_1.0 dual C99 ABI)\n");
+    printf("PASS: test_coexistence_c99 (BOBCAT_2.0 dual C99 ABI)\n");
     return 0;
 }

@@ -2,11 +2,10 @@
  * TypeScript declarations for Bobcat 2.0.0 zero-copy WebAssembly bindings:
  *   - Primary `loadBobcatWasm` (`BobcatFecWasm`, `BOBCAT_2.0`, 26 C99 exports)
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`,
- *     `BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports)
+ *     `BOBCAT_2.0`, 67 C99 exports)
  */
 
 export const BOBCAT_ABI_VERSION: 0x00020000;
-export const BOBCAT_SD_ABI_VERSION: 0x00010000;
 export const BOBCAT_WORKSPACE_ALIGN: 64;
 export const BOBCAT_MAX_N_BITS: 65536;
 export const BOBCAT_DEFAULT_VERIFY_CALLS: 64;
@@ -780,7 +779,7 @@ export function loadBobcatSoftDecisionWasm(
 ): Promise<BobcatSoftDecisionWasm>;
 
 export const softDecision: Readonly<{
-  BOBCAT_ABI_VERSION: typeof BOBCAT_SD_ABI_VERSION;
+  BOBCAT_ABI_VERSION: typeof BOBCAT_ABI_VERSION;
   BOBCAT_WORKSPACE_ALIGN: typeof BOBCAT_WORKSPACE_ALIGN;
   BobcatStatus: typeof BobcatStatus;
   BobcatIsa: typeof BobcatIsa;

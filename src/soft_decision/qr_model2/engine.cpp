@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Atomic RS Helper
+ * Bobcat (BOBCAT_2.0) — ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Atomic RS Helper
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

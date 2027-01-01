@@ -1,6 +1,6 @@
 # When should a decoder stay silent?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Notation and API](../../math_details.md) · [Worked example](../../codec_details.md) · [Next — Reed–Solomon](02-rs1b-and-qr-headers.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Notation and API](../../math_details.md) · [Worked example](../../codec_details.md) · [Next — Reed–Solomon](02-rs1b-and-qr-headers.md)
 
 A receiver has a best word, a runner-up with one millionth of its weight, and a plausible explanation involving noise alone. Is the best word safe to deliver?
 

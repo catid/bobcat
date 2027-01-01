@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Directed log mass for strictly excluded OSD tiles
+ * Bobcat (BOBCAT_2.0) — Directed log mass for strictly excluded OSD tiles
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

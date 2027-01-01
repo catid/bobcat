@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Strict Per-TU 7-ISA Isolation, GFNI, ARM64 v8.0 NEON, .su Stack Ceiling,
--fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Dual-Library BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ABI Auditor."""
+-fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Dual-Library BOBCAT_2.0 ABI Auditor."""
 
 from __future__ import annotations
 
@@ -17,15 +17,13 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen Dual-Library BOBCAT_2.0 (26) + BOBCAT_SOFT_DECISION_1.0 (67) C99 ABI Manifests
+# 1. Frozen Dual-Library BOBCAT_2.0 FEC (26) and Soft Decision (67) C99 ABI Manifests
 # ============================================================================
 
-EXPECTED_FEC_ELF_VERSION_NODE = "BOBCAT_2.0"
-EXPECTED_SD_ELF_VERSION_NODE = "BOBCAT_SOFT_DECISION_1.0"
-EXPECTED_ELF_VERSION_NODE = EXPECTED_FEC_ELF_VERSION_NODE
+EXPECTED_ELF_VERSION_NODE = "BOBCAT_2.0"
 EXPECTED_DEFAULT_VERSION_SUFFIX = f"@@{EXPECTED_ELF_VERSION_NODE}"
 
-FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
+FROZEN_BOBCAT_FEC_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_abi_version",
     "bobcat_boxplus_q4_array",
     "bobcat_boxplus_q4_i8",
@@ -54,7 +52,7 @@ FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_workspace_alignment",
 })
 
-FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS: FrozenSet[str] = frozenset({
+FROZEN_BOBCAT_SOFT_DECISION_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_adsb_decode",
     "bobcat_adsb_encode",
     "bobcat_adsb_workspace_bytes",
@@ -124,12 +122,12 @@ FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_workspace_soft_diag",
 })
 
-if len(FROZEN_BOBCAT_2_0_EXPORTS) != 26:
-    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_2_0_EXPORTS count: {len(FROZEN_BOBCAT_2_0_EXPORTS)}")
-if len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS) != 67:
-    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS count: {len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}")
-if FROZEN_BOBCAT_2_0_EXPORTS & FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS:
-    raise RuntimeError("BOBCAT_2.0 and BOBCAT_SOFT_DECISION_1.0 symbol sets overlap!")
+if len(FROZEN_BOBCAT_FEC_EXPORTS) != 26:
+    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_FEC_EXPORTS count: {len(FROZEN_BOBCAT_FEC_EXPORTS)}")
+if len(FROZEN_BOBCAT_SOFT_DECISION_EXPORTS) != 67:
+    raise RuntimeError(f"Corrupted FROZEN_BOBCAT_SOFT_DECISION_EXPORTS count: {len(FROZEN_BOBCAT_SOFT_DECISION_EXPORTS)}")
+if FROZEN_BOBCAT_FEC_EXPORTS & FROZEN_BOBCAT_SOFT_DECISION_EXPORTS:
+    raise RuntimeError("Bit-FEC and Soft Decision symbol sets overlap!")
 
 # ============================================================================
 # 2. Per-ISA Disassembly Patterns (x86-64, ARM64 v8.0 & PMULL, WASM SIMD128)
@@ -1436,7 +1434,7 @@ def audit_wasm_obj(
 def check_wasm_reactor_metadata(
     label: str,
     meta: Dict[str, Any],
-    expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_2_0_EXPORTS,
+    expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_FEC_EXPORTS,
     *, caller_memory: bool = False,
 ) -> List[str]:
     errors: List[str] = []
@@ -1490,9 +1488,9 @@ def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxe
     except ValueError as exc:
         return 0, 0, 0, [f"{label}: {exc}"]
     exp_set = (
-        FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS
+        FROZEN_BOBCAT_SOFT_DECISION_EXPORTS
         if "soft_decision" in wasm_path.name.lower()
-        else FROZEN_BOBCAT_2_0_EXPORTS
+        else FROZEN_BOBCAT_FEC_EXPORTS
     )
     errors = check_wasm_reactor_metadata(label, meta, exp_set, caller_memory=caller_memory)
     objdump_bin = pick_tool("llvm-objdump-20", "llvm-objdump")
@@ -1662,18 +1660,19 @@ def audit_hooks_off_symbols(artifacts: Iterable[Path]) -> Tuple[int, List[str]]:
 
 
 # ============================================================================
-# 6. Dual-Library BOBCAT_2.0 (26) & BOBCAT_SOFT_DECISION_1.0 (67) Shared-Library ABI Verification
+# 6. Dual-Library BOBCAT_2.0 FEC (26) and Soft Decision (67) Shared-Library ABI Verification
 # ============================================================================
 
 def parse_expected_map_symbols(
     map_path: Path,
-    version_node: str = EXPECTED_FEC_ELF_VERSION_NODE,
+    version_node: str = EXPECTED_ELF_VERSION_NODE,
 ) -> Tuple[Set[str], List[str]]:
     errors: List[str] = []
     text = map_path.read_text(encoding="utf-8")
-    blk_m = re.search(rf"{re.escape(version_node)}\s*\{{([^}}]*)\}}", text, re.S)
+    text = re.sub(r"#[^\n]*", "", text)
+    blk_m = re.fullmatch(rf"\s*{re.escape(version_node)}\s*\{{([^{{}}]*)\}}\s*;\s*", text, re.S)
     if not blk_m:
-        return set(), [f"{map_path}: missing {version_node} version block"]
+        return set(), [f"{map_path}: expected only the {version_node} version block"]
     syms: Set[str] = set()
     in_global = False
     for raw in blk_m.group(1).splitlines():
@@ -1693,7 +1692,11 @@ def parse_expected_map_symbols(
             if s.endswith(";"):
                 name = s[:-1].strip()
                 if name:
+                    if name in syms:
+                        errors.append(f"{map_path}: duplicate export '{name}'")
                     syms.add(name)
+    if not re.search(r"\blocal:\s*\*\s*;\s*$", blk_m.group(1)):
+        errors.append(f"{map_path}: missing local wildcard")
     return syms, errors
 
 
@@ -1729,10 +1732,17 @@ def parse_macho_nm_exports(nm_stdout: str) -> Tuple[Set[str], List[str]]:
     return syms, errs
 
 
+def check_soname(dynamic_text: str, expected: str) -> List[str]:
+    names = re.findall(r"\(SONAME\)[^\n]*?\[([^\]]+)\]", dynamic_text)
+    if names != [expected]:
+        return [f"expected DT_SONAME '{expected}', found {names}"]
+    return []
+
+
 def parse_shared_readelf(
     dynsym_text: str,
     version_text: str,
-    expected_version_node: str = EXPECTED_FEC_ELF_VERSION_NODE,
+    expected_version_node: str = EXPECTED_ELF_VERSION_NODE,
 ) -> Tuple[Set[str], List[str], List[str], bool, List[str]]:
     """Fail-closed ELF dynamic export & GNU symbol-version parser using readelf --dyn-syms -W and -V -W."""
     expected_default_suffix = f"@@{expected_version_node}"
@@ -1777,6 +1787,11 @@ def parse_shared_readelf(
         version_errors.append("missing ELF '.gnu.version_d' section")
     if not saw_versym:
         version_errors.append("missing ELF '.gnu.version' section")
+
+    nonbase = [(name, idx) for name, entries in verdefs.items()
+               for idx, flags in entries if flags != "BASE"]
+    if len(nonbase) != 1:
+        version_errors.append(f"expected exactly one non-BASE ELF version definition, found {nonbase}")
 
     matching_verdefs = [
         (idx, flags)
@@ -1877,16 +1892,15 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, str, List[st
         return 0, "", [f"Shared library {so_path} does not exist"]
 
     is_sd = "soft_decision" in so_path.name.lower()
+    ver_node = EXPECTED_ELF_VERSION_NODE
     if is_sd:
-        ver_node = EXPECTED_SD_ELF_VERSION_NODE
-        frozen_set = FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS
+        frozen_set = FROZEN_BOBCAT_SOFT_DECISION_EXPORTS
         map_path = source_dir / "src" / "soft_decision" / "bobcat_soft_decision.map"
         macho_exp_path = source_dir / "src" / "soft_decision" / "bobcat_soft_decision.exports"
         hdr_path = source_dir / "include" / "bobcat" / "soft_decision.h"
         exp_txt_path = source_dir / "abi" / "soft_decision_exports.txt"
     else:
-        ver_node = EXPECTED_FEC_ELF_VERSION_NODE
-        frozen_set = FROZEN_BOBCAT_2_0_EXPORTS
+        frozen_set = FROZEN_BOBCAT_FEC_EXPORTS
         map_path = source_dir / "src" / "fec" / "bobcat.map"
         macho_exp_path = source_dir / "src" / "fec" / "bobcat.exports"
         hdr_path = source_dir / "include" / "bobcat" / "bobcat.h"
@@ -1967,6 +1981,17 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, str, List[st
         return 0, ver_node, [f"{so_path}: 'readelf' tool not found; cannot verify ELF dynamic ABI"]
     dynsym_out = subprocess.run([readelf_bin, "--dyn-syms", "-W", str(so_path)], check=True, capture_output=True, text=True).stdout
     ver_out = subprocess.run([readelf_bin, "-V", "-W", str(so_path)], check=True, capture_output=True, text=True).stdout
+    dyn_out = subprocess.run([readelf_bin, "-d", "-W", str(so_path)], check=True, capture_output=True, text=True).stdout
+    soname = "libbobcat_soft_decision.so" if is_sd else "libbobcat.so"
+    # Android packages require unversioned .so names. Both targets still
+    # share the project SOVERSION and the same symbol version.
+    cache = so_path.parent / "CMakeCache.txt"
+    android = cache.is_file() and re.search(
+        r"^(?:CMAKE_SYSTEM_NAME:[^=]+=Android|ANDROID_ABI:[^=]+=.+)$",
+        cache.read_text(encoding="utf-8"), flags=re.M)
+    if not android:
+        soname += ".2"
+    errors.extend(f"{so_path}: {err}" for err in check_soname(dyn_out, soname))
     got_syms, non_ocelot, bad_undef, has_verdef, ver_errs = parse_shared_readelf(dynsym_out, ver_out, ver_node)
     for ve in ver_errs:
         errors.append(f"{so_path}: ELF version metadata error: {ve}")
@@ -2680,7 +2705,7 @@ def run_selftest() -> None:
     expect(bool(parse_wasm_binary_metadata(wasm_ctor_bin)["init_funcs"]), "WASM parser missed WASM_INIT_FUNCS subsection 6")
     good_reactor_meta = {
         "imports": [],
-        "exports": [("memory", 2), ("malloc", 0), ("free", 0), ("_initialize", 0)] + [(s, 0) for s in sorted(FROZEN_BOBCAT_2_0_EXPORTS)],
+        "exports": [("memory", 2), ("malloc", 0), ("free", 0), ("_initialize", 0)] + [(s, 0) for s in sorted(FROZEN_BOBCAT_FEC_EXPORTS)],
         "has_start": False,
         "comdats": [],
         "init_funcs": [],
@@ -2688,7 +2713,7 @@ def run_selftest() -> None:
     }
     caller_meta = {**good_reactor_meta, "exports": [
         ("memory", 2), ("__indirect_function_table", 1), ("__heap_base", 3),
-        *[(s, 0) for s in sorted(FROZEN_BOBCAT_2_0_EXPORTS)]]}
+        *[(s, 0) for s in sorted(FROZEN_BOBCAT_FEC_EXPORTS)]]}
     expect(not check_wasm_reactor_metadata("caller.wasm", caller_meta, caller_memory=True),
            "Caller-memory module rejected")
     expect(bool(check_wasm_reactor_metadata("caller.wasm", caller_meta)),
@@ -2734,10 +2759,11 @@ def run_selftest() -> None:
     expect(bool(parse_su_text("dyn_unb.su", "src/a.cpp:10:1:void f()\t128\tdynamic,unbounded\n", 12288)), "dynamic,unbounded .su not caught")
     expect(bool(parse_su_text("empty.su", "   \n\n", 12288)), "empty .su not caught")
 
-    # 6. Frozen 26-export BOBCAT_2.0 & 67-export BOBCAT_SOFT_DECISION_1.0 ELF readelf --dyn-syms / -V + Mach-O + .map fixtures
-    for frozen_set, ver_node in (
-        (FROZEN_BOBCAT_2_0_EXPORTS, EXPECTED_FEC_ELF_VERSION_NODE),
-        (FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS, EXPECTED_SD_ELF_VERSION_NODE),
+    # 6. Frozen 26-export BOBCAT_2.0 & 67-export BOBCAT_2.0 ELF readelf --dyn-syms / -V + Mach-O + .map fixtures
+    ver_node = EXPECTED_ELF_VERSION_NODE
+    for frozen_set, soname in (
+        (FROZEN_BOBCAT_FEC_EXPORTS, "libbobcat.so.2"),
+        (FROZEN_BOBCAT_SOFT_DECISION_EXPORTS, "libbobcat_soft_decision.so.2"),
     ):
         sorted_exports = sorted(frozen_set)
         dynsym_lines = ["   0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND "]
@@ -2756,12 +2782,21 @@ def run_selftest() -> None:
             ver_lines.append(f"  {off:03x}:   " + "   ".join(versym_entries[off:off + 4]))
         ver_lines.extend([
             "Version definition section '.gnu.version_d' contains 2 entries:",
-            "  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libbobcat.so.3",
+            f"  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: {soname}",
             f"  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: {ver_node}",
         ])
         got, non_oc, bad_u, ok_vd, v_errs = parse_shared_readelf("\n".join(dynsym_lines), "\n".join(ver_lines), ver_node)
         expect(got == frozen_set and not non_oc and not bad_u and ok_vd and not v_errs,
                f"valid {len(sorted_exports)}-export {ver_node} ELF fixture failed: non_oc={non_oc}, bad_u={bad_u}, ok_vd={ok_vd}, v_errs={v_errs}")
+
+        dynamic = f" 0x000000000000000e (SONAME)   Library soname: [{soname}]\n"
+        expect(not check_soname(dynamic, soname), "valid DT_SONAME rejected")
+        for wrong in ("", dynamic + dynamic, dynamic.replace(soname, "libunexpected.so.7")):
+            expect(bool(check_soname(wrong, soname)), "missing, duplicate or incorrect DT_SONAME accepted")
+        extra_version = "\n".join(ver_lines + [
+            "  0x0038: Rev: 1  Flags: none  Index: 3  Cnt: 1  Name: UNEXPECTED"])
+        *_, extra_errors = parse_shared_readelf("\n".join(dynsym_lines), extra_version, ver_node)
+        expect(any("exactly one" in e for e in extra_errors), "additional ELF version node accepted")
 
         # Missing verdef must fail
         _, _, _, ok_vd_no, v_errs_no = parse_shared_readelf("\n".join(dynsym_lines), "", ver_node)
@@ -2787,8 +2822,14 @@ def run_selftest() -> None:
         td_p = Path(td)
         wild_map = td_p / "wild.map"
         wild_map.write_text("BOBCAT_2.0 {\n  global:\n    bobcat_*;\n  local:\n    *;\n};\n", encoding="utf-8")
-        _, w_errs = parse_expected_map_symbols(wild_map, EXPECTED_FEC_ELF_VERSION_NODE)
+        _, w_errs = parse_expected_map_symbols(wild_map, EXPECTED_ELF_VERSION_NODE)
         expect(bool(w_errs), "wildcard in bobcat.map global: was not rejected")
+
+        one_map = "BOBCAT_2.0 {\n  global:\n    bobcat_status_string;\n  local: *;\n};\n"
+        wild_map.write_text(one_map, encoding="utf-8")
+        expect(not parse_expected_map_symbols(wild_map)[1], "valid single version map rejected")
+        wild_map.write_text(one_map + "UNEXPECTED {};\n", encoding="utf-8")
+        expect(bool(parse_expected_map_symbols(wild_map)[1]), "additional map version node accepted")
 
         rsp_f = td_p / "flags.rsp"
         rsp_f.write_text("-std=c++20 -fno-exceptions -fno-rtti -fno-lto -march=native\n", encoding="utf-8")
@@ -2907,7 +2948,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_selftest()
 
     ap = argparse.ArgumentParser(
-        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ABIs."
+        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & BOBCAT_2.0 ABIs."
     )
     ap.add_argument("build_dir_pos", nargs="?", type=Path, help="Optional positional CMake build directory.")
     ap.add_argument("--build-dir", default=None, type=Path, help="CMake build directory.")
@@ -2946,8 +2987,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             "PASS: audit_isa.py 7-ISA (x86-64/ARMv8.0-A/ARM64-PMULL/WASM-SIMD128), EVEX/VEX/opmask, "
             "ZMM/Q-spill, pure-binary GFNI, .su stack ceiling, linked-ELF, @rsp/-march=native & "
-            f"frozen {len(FROZEN_BOBCAT_2_0_EXPORTS)}+{len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)}-export "
-            "BOBCAT_2.0 / BOBCAT_SOFT_DECISION_1.0 ELF/Mach-O ABI self-tests passed."
+            f"frozen {len(FROZEN_BOBCAT_FEC_EXPORTS)}+{len(FROZEN_BOBCAT_SOFT_DECISION_EXPORTS)}-export "
+            "BOBCAT_2.0 ELF/Mach-O ABI self-tests passed."
         )
         return 0
 
@@ -3030,9 +3071,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 n_exp, abi_tag, s_errs = audit_shared_lib(sp, args.source_dir)
                 errs.extend(s_errs)
                 exp_tot = (
-                    len(FROZEN_BOBCAT_SOFT_DECISION_1_0_EXPORTS)
+                    len(FROZEN_BOBCAT_SOFT_DECISION_EXPORTS)
                     if "soft_decision" in sp.name.lower()
-                    else len(FROZEN_BOBCAT_2_0_EXPORTS)
+                    else len(FROZEN_BOBCAT_FEC_EXPORTS)
                 )
                 verified_shared_summaries.append(f"{n_exp}/{exp_tot} {abi_tag}")
     elif args.require_shared:

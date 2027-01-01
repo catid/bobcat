@@ -2,7 +2,7 @@
   "abi_export_count": 26,
   "abi_version_node": "BOBCAT_2.0",
   "anchor_heading": "### Repo Spec Anchor (Compaction-Proof \u2014 Edit Only on Explicit User Instruction)",
-  "anchor_section_sha256": "28b4e2750a6834ace3e76e925c967355a09b6b240b568b3f48e1db030883fc03",
+  "anchor_section_sha256": "bf82bcc61bdc8df5b33d9fab2d80f97ae3a1fd3e8d5b667221c80cb9d3042bfa",
   "required_bullets": [
     "- **Core Invariants.**",
     "- **Acceptance invariant.**",
@@ -12,7 +12,6 @@
   ],
   "rules_heading": "### Mandatory Anti-Regression Rules (No Exceptions)",
   "sd_abi_export_count": 67,
-  "sd_abi_version_node": "BOBCAT_SOFT_DECISION_1.0",
   "selectors": [
     "Auto",
     "Scalar",

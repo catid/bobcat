@@ -1,7 +1,7 @@
-//! Runnable showcase of `catid/bobcat` (`BOBCAT_1.0` + companion `soft_decision`) Rust bindings:
+//! Runnable showcase of `catid/bobcat` (`BOBCAT_2.0` + companion `soft_decision`) Rust bindings:
 //!   1. Arbitrary-`(n = 512, k = 256)` Bit-FEC + `Sip40` authenticated soft-decision rescue
 //!   2. QC-LDPC `(n = 2048, k = 1024)` inside `32 KiB` L1 scratch + Layer-2 `glare_filter_q4`
-//!   3. Companion `BOBCAT_SOFT_DECISION_1.0` QR RS(26, 9) + M17 Golay(24, 12) (when `soft-decision` enabled)
+//!   3. Companion `BOBCAT_2.0` QR RS(26, 9) + M17 Golay(24, 12) (when `soft-decision` enabled)
 
 use purrfec_bobcat::{
     abi_version, decode_soft, decode_soft_with, detected_isa, encode, glare_filter_q4,
@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         detected_isa().name()
     );
 
-    // 1. Primary BOBCAT_1.0 (512, 256) Bit-FEC + Sip40 authentication
+    // 1. Primary BOBCAT_2.0 (512, 256) Bit-FEC + Sip40 authentication
     {
         let n_bits = 512u32;
         let k_bits = 256u32;
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         assert_eq!(dec_payload, payload);
         println!(
-            "  [1/3 BOBCAT_1.0 (512,256)+Sip40] verified={}, effort={:?}, isa={}, calls={}, text={:?}",
+            "  [1/3 BOBCAT_2.0 (512,256)+Sip40] verified={}, effort={:?}, isa={}, calls={}, text={:?}",
             diag.is_verified(),
             diag.effort_used(),
             diag.isa_used().name(),
@@ -121,7 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         assert_eq!(dec, msg);
         println!(
-            "  [2/3 BOBCAT_1.0 (2048,1024) 32K] subblocks={}/{}, low_ram_32k={}, calls={}",
+            "  [2/3 BOBCAT_2.0 (2048,1024) 32K] subblocks={}/{}, low_ram_32k={}, calls={}",
             diag.subblocks_verified(),
             diag.subblocks(),
             diag.is_low_ram_32k(),
@@ -129,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 3. Companion BOBCAT_SOFT_DECISION_1.0 classical standards (default `soft-decision` feature)
+    // 3. Companion BOBCAT_2.0 classical standards (default `soft-decision` feature)
     #[cfg(feature = "soft-decision")]
     {
         use purrfec_bobcat::soft_decision::{

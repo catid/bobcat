@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — Permanent Dogfood & Pre-Tag Regression Verification Suite
+ * Bobcat 2.0.0 — Permanent Dogfood & Pre-Tag Regression Verification Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *

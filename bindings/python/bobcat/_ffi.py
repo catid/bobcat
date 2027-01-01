@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Low-level ctypes declarations & layout verification for all 67 BOBCAT_SOFT_DECISION_1.0 C99 exports.
+"""Low-level ctypes declarations & layout verification for all 67 BOBCAT_2.0 C99 exports.
 
 High-level `bobcat.codec` requires the compiled `_libbobcat_ext` CPython C extension
 for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 67
@@ -22,10 +22,6 @@ BOBCAT_VERSION_MAJOR = 2
 BOBCAT_VERSION_MINOR = 0
 BOBCAT_VERSION_PATCH = 0
 BOBCAT_ABI_VERSION = 0x00020000
-BOBCAT_SD_ABI_VERSION = 0x00010000
-BOBCAT_SD_VERSION_MAJOR = 1
-BOBCAT_SD_VERSION_MINOR = 0
-BOBCAT_SD_VERSION_PATCH = 0
 BOBCAT_WORKSPACE_ALIGN = 64
 BOBCAT_MAX_N_BITS = 65536
 BOBCAT_DEFAULT_VERIFY_CALLS = 64
@@ -309,7 +305,7 @@ class QrFlag(enum.IntFlag):
 
 
 class BobcatError(Exception):
-    """Base exception for BOBCAT_SOFT_DECISION_1.0 operational errors."""
+    """Base exception for BOBCAT_2.0 operational errors."""
 
     status: int = int(Status.ERR_INTERNAL)
 
@@ -713,7 +709,7 @@ class GeometryC(ctypes.Structure):
 
 def _require_abi_layout(cond: bool, label: str) -> None:
     if not cond:
-        raise RuntimeError(f"BOBCAT_SOFT_DECISION_1.0 ctypes ABI layout mismatch: {label}")
+        raise RuntimeError(f"BOBCAT_2.0 ctypes ABI layout mismatch: {label}")
 
 
 _U64_PAD = ctypes.alignment(ctypes.c_uint64) - 4
@@ -946,7 +942,7 @@ _p_sz = ctypes.POINTER(ctypes.c_size_t)
 _p_vara_state = ctypes.c_void_p
 _p_plan = ctypes.c_void_p
 
-# All 67 BOBCAT_SOFT_DECISION_1.0 C99 exports in exact include/bobcat/soft_decision.h order:
+# All 67 BOBCAT_2.0 C99 exports in exact include/bobcat/soft_decision.h order:
 SD_SYMBOL_SPECS = [
     ("bobcat_sd_version_string", [], ctypes.c_char_p),
     ("bobcat_sd_abi_version", [], ctypes.c_uint32),
@@ -1076,9 +1072,9 @@ for _sym_name, _argtypes, _restype in SD_SYMBOL_SPECS:
     _fn.restype = _restype
     _fn_addrs.append(ctypes.cast(_fn, ctypes.c_void_p).value)
 
-if int(sd_lib.bobcat_sd_abi_version()) != BOBCAT_SD_ABI_VERSION:
+if int(sd_lib.bobcat_sd_abi_version()) != BOBCAT_ABI_VERSION:
     raise RuntimeError(
-        f"BOBCAT_SOFT_DECISION_1.0 ABI mismatch: expected 0x{BOBCAT_SD_ABI_VERSION:08x}, got 0x{int(sd_lib.bobcat_sd_abi_version()):08x}"
+        f"BOBCAT_2.0 ABI mismatch: expected 0x{BOBCAT_ABI_VERSION:08x}, got 0x{int(sd_lib.bobcat_sd_abi_version()):08x}"
     )
 
 if int(sd_lib.bobcat_sd_workspace_alignment()) != BOBCAT_WORKSPACE_ALIGN:

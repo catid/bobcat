@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Rectangular Extended-BCH Turbo Product Code (TPC) Engine & VTC Verifier
+ * Bobcat (BOBCAT_2.0) — Rectangular Extended-BCH Turbo Product Code (TPC) Engine & VTC Verifier
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

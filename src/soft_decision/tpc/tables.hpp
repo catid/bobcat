@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Consteval GF(2^7) 0x89 & GF(2^8) 0x11D eBCH(N,K,6) + CRC-32C tables
+ * Bobcat (BOBCAT_2.0) — Consteval GF(2^7) 0x89 & GF(2^8) 0x11D eBCH(N,K,6) + CRC-32C tables
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

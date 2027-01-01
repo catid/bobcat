@@ -2,14 +2,13 @@
  * Zero-copy WebAssembly ESM bindings for Bobcat 2.0.0:
  *   - Primary `loadBobcatWasm` (`BobcatFecWasm`): `BOBCAT_2.0` 26-symbol arbitrary-(n, k) Bit-FEC & Layer-2 API.
  *   - Companion `loadBobcatSoftDecisionWasm` (`BobcatSoftDecisionWasm` / `softDecision`):
- *     `BOBCAT_SOFT_DECISION_1.0` 67-symbol classical standards codec suite.
+ *     `BOBCAT_2.0` 67-symbol classical standards codec suite.
  *
  * Compatible with Browser, Web Worker, Cloudflare Worker, Deno, Bun, and Node V8.
  * Zero host imports in `.wasm` binaries, zero SharedArrayBuffer requirement, zero native C++ hot-path allocations.
  */
 
 export const BOBCAT_ABI_VERSION = 0x00020000;
-export const BOBCAT_SD_ABI_VERSION = 0x00010000;
 export const BOBCAT_WORKSPACE_ALIGN = 64;
 export const BOBCAT_MAX_N_BITS = 65536;
 export const BOBCAT_DEFAULT_VERIFY_CALLS = 64;
@@ -820,15 +819,15 @@ export class BobcatSoftDecisionWasm {
     this._spanBase = base + 1024;        // 16 x 8 B = 128 B
     this._candBase = base + 1280;        // 64 x 32 B = 2048 B
 
-    const fnAbi = this.exports.bobcat_sd_abi_version ?? this.exports.bobcat_abi_version;
-    const fnVer = this.exports.bobcat_sd_version_string ?? this.exports.bobcat_version_string;
-    const fnDet = this.exports.bobcat_sd_detected_isa ?? this.exports.bobcat_detected_isa;
-    const fnAlign = this.exports.bobcat_sd_workspace_alignment ?? this.exports.bobcat_workspace_alignment;
-    this._fnStatusStr = this.exports.bobcat_sd_status_string ?? this.exports.bobcat_status_string;
-    this._fnIsaName = this.exports.bobcat_sd_isa_name ?? this.exports.bobcat_isa_name;
+    const fnAbi = this.exports.bobcat_sd_abi_version;
+    const fnVer = this.exports.bobcat_sd_version_string;
+    const fnDet = this.exports.bobcat_sd_detected_isa;
+    const fnAlign = this.exports.bobcat_sd_workspace_alignment;
+    this._fnStatusStr = this.exports.bobcat_sd_status_string;
+    this._fnIsaName = this.exports.bobcat_sd_isa_name;
 
     this.abiVersion = fnAbi() >>> 0;
-    if (this.abiVersion !== BOBCAT_SD_ABI_VERSION) {
+    if (this.abiVersion !== BOBCAT_ABI_VERSION) {
       this.dispose();
       throw new BobcatError(BobcatStatus.ERR_ABI_MISMATCH, "Standards ABI mismatch", "bobcat_sd_abi_version");
     }
@@ -838,11 +837,11 @@ export class BobcatSoftDecisionWasm {
 
     try {
       this._check(
-        this.exports.bobcat_context_init_abi(this._ctxDefaultPtr, BobcatIsa.AUTO, 0, BOBCAT_SD_ABI_VERSION),
+        this.exports.bobcat_context_init_abi(this._ctxDefaultPtr, BobcatIsa.AUTO, 0, BOBCAT_ABI_VERSION),
         "bobcat_context_init_abi(default)"
       );
       this._check(
-        this.exports.bobcat_context_init_abi(this._ctxAdsbPtr, BobcatIsa.AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_SD_ABI_VERSION),
+        this.exports.bobcat_context_init_abi(this._ctxAdsbPtr, BobcatIsa.AUTO, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_ABI_VERSION),
         "bobcat_context_init_abi(adsb)"
       );
     } catch (err) {
@@ -1573,7 +1572,7 @@ export class BobcatSoftDecisionWasm {
     }
   }
 
-  // --- BOBCAT_SOFT_DECISION_1.0 Rectangular Extended-BCH Turbo Product Codes (TPC) ---
+  // --- BOBCAT_2.0 Rectangular Extended-BCH Turbo Product Codes (TPC) ---
 
   tpcWorkspaceBytes(tpcParams) {
     this._ensureAlive();
@@ -1650,7 +1649,7 @@ export class BobcatSoftDecisionWasm {
     return packSoftResult(this._dv(), this._softRepPtr);
   }
 
-  // --- BOBCAT_SOFT_DECISION_1.0 ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Helper ---
+  // --- BOBCAT_2.0 ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Helper ---
 
   qrModel2Geometry(qrParams) {
     this._ensureAlive();
@@ -1829,6 +1828,15 @@ export class BobcatFecWasm {
                   // decoder's candidate and temporary WASM memory private.
                   const accepted = self._activeVerifyFn(view.slice(), kBits >>> 0);
                   if (typeof accepted !== "boolean") {
+                    // Observe rejected promises even when the caller catches
+                    // the contract error. Never invoke a user-supplied then().
+                    if (accepted !== null && typeof accepted === "object") {
+                      try {
+                        Promise.prototype.then.call(accepted, undefined, () => {});
+                      } catch {
+                        // The result lacks Promise internals.
+                      }
+                    }
                     throw new TypeError("verifyFn must return a synchronous boolean");
                   }
                   return accepted ? 1 : 0;
@@ -2419,7 +2427,7 @@ export async function loadBobcatSoftDecisionWasm(source) {
 
 
 export const softDecision = Object.freeze({
-  BOBCAT_ABI_VERSION: BOBCAT_SD_ABI_VERSION,
+  BOBCAT_ABI_VERSION,
   BOBCAT_WORKSPACE_ALIGN,
   BOBCAT_MAX_WORDS,
   BOBCAT_MAX_SHORT_BATCH_LOOKS,

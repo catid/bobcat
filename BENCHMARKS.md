@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 benchmarks
+# Bobcat 2.0.0 benchmarks
 
 A receiver needs to know how quickly clean frames finish, how long difficult frames can take, and how often a frame is actually recovered. The tables below keep those questions separate. The comparison below gives the fitted thresholds. The fixed-signal sweeps and companion tables link to their recorded inputs.
 

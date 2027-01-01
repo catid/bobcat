@@ -27,7 +27,7 @@ def exact_q64_floor(j: int) -> int:
 def render_table() -> str:
     lines = [
         "/*",
-        " * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Exact Q64 floor table floor(2^(64 - j/256)) for j = 0..255",
+        " * Bobcat (BOBCAT_2.0) — Exact Q64 floor table floor(2^(64 - j/256)) for j = 0..255",
         " * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.",
         " * SPDX-License-Identifier: BSD-3-Clause",
         " */",

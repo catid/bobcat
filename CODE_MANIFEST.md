@@ -1,8 +1,8 @@
-# Bobcat 1.0.0 code manifest
+# Bobcat 2.0.0 code manifest
 
 ## C99 interfaces
 
-[Bit-FEC](include/bobcat/bobcat.h) has 23 entries under `BOBCAT_1.0`. The optional [standards library](include/bobcat/soft_decision.h) has 67 under `BOBCAT_SOFT_DECISION_1.0`. The [Bit-FEC inventory](abi/exports.txt) and [standards inventory](abi/soft_decision_exports.txt) list every linker name. Both libraries use the [common types](include/bobcat/common.h). Applications can link both archives into a single C99 or C++20 executable.
+[Bit-FEC](include/bobcat/bobcat.h) has 23 entries under `BOBCAT_2.0`. The optional [standards library](include/bobcat/soft_decision.h) has 67 under `BOBCAT_2.0`. The [Bit-FEC inventory](abi/exports.txt) and [standards inventory](abi/soft_decision_exports.txt) list every linker name. Both libraries use the [common types](include/bobcat/common.h). Applications can link both archives into a single C99 or C++20 executable.
 
 The default build accepts every integer pair with `1 <= k <= n <= 65536`. Pack messages and codewords least significant bit first. A positive Q4 observation favors zero, a negative observation favors one and zero denotes an erasure. The decoder treats −128 and −127 identically. Identity, repetition and single parity have specialized paths.
 

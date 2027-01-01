@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 equations and API index
+# Bobcat 2.0.0 equations and API index
 
 For a custom frame length, start with [general bit FEC](docs/math/08-general-bit-fec-and-list-search.md). Chapters 1–7 cover the companion. Chapter 8 follows the frame encoder, soft observations and verifier.
 
@@ -92,7 +92,7 @@ For array sizes and the minimum number of looks, see [the companion guide](docs/
 
 ## 4. Which function implements it?
 
-For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**23** exported functions under `@@BOBCAT_1.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
+For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**23** exported functions under `@@BOBCAT_2.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
 
 | Bit API group | C functions after `bobcat_` |
 | --- | --- |
@@ -106,7 +106,7 @@ The [shortened graph decoder](docs/math/08-general-bit-fec-and-list-search.md#sh
 
 For high-rate checks with 4, 8 or 16 lanes, the [sum-product kernel](src/fec/detail/thin/bp.hpp) rotates beliefs into check order and packs the outgoing signs. The [array XOR kernel](src/fec/detail/fec_layer2_kernels.inl) uses six 16-byte threshold rows on 128-bit SIMD targets. The trellis-only AirGap build uses the same scalar rule without the rows.
 
-For the optional companion classical standards suite, the [C99 header](include/bobcat/soft_decision.h), [export list](abi/soft_decision_exports.txt) and [ELF symbol map](src/soft_decision/bobcat_soft_decision.map) describe **67 exported functions** ([`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)). The default ELF symbol suffix is `@@BOBCAT_SOFT_DECISION_1.0`.
+For the optional companion classical standards suite, the [C99 header](include/bobcat/soft_decision.h), [export list](abi/soft_decision_exports.txt) and [ELF symbol map](src/soft_decision/bobcat_soft_decision.map) describe **67 exported functions** ([`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)). The default ELF symbol suffix is `@@BOBCAT_2.0`.
 
 [The layout file](abi/layout.json) lists 31 public structures on LP64. Plans and HF states use opaque handles.
 

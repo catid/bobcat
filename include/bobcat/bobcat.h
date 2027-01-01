@@ -44,7 +44,10 @@ extern "C" {
  *   Scratch memory must be 64-byte aligned (`BOBCAT_WORKSPACE_ALIGN`) and sized
  *   to at least `bobcat_scratch_bytes(n_bits, k_bits, effort, flags)`.
  *   Keep scratch, msg_out, and diag_out mutually disjoint and separate
- *   from all input buffers and any immutable plan.
+ *   from all input buffers and any immutable plan. Argument validation errors
+ *   leave the message and diagnostics untouched. Once a search begins, the
+ *   decoder reports its diagnostics even if the verifier rejects every result.
+ *   The decoder writes the output message only on BOBCAT_OK.
  * - Fail-closed verification: unless `BOBCAT_FLAG_ALLOW_UNVERIFIED` is set in
  *   `opts->flags` (or `k_bits == n_bits` uncoded identity), `opts->verify_cb`
  *   must be non-NULL. On any error or rejection, `msg_out` is never modified.

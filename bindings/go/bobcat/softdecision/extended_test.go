@@ -24,7 +24,7 @@ func TestHeaderEnumAnd67ExportParity(t *testing.T) {
 		}
 	}
 	if len(exports) != 67 {
-		t.Fatalf("expected 67 BOBCAT_SOFT_DECISION_1.0 exports, got %d", len(exports))
+		t.Fatalf("expected 67 BOBCAT_2.0 exports, got %d", len(exports))
 	}
 	hdrRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "include", "bobcat", "soft_decision.h"))
 	if err != nil {
@@ -34,8 +34,8 @@ func TestHeaderEnumAnd67ExportParity(t *testing.T) {
 	if !strings.Contains(hdr, "BOBCAT_CODEC_TPC          = 11u") || !strings.Contains(hdr, "BOBCAT_CODEC_QR_MODEL2    = 12u") {
 		t.Fatalf("soft_decision.h missing TPC/QR_MODEL2 codec enum definitions")
 	}
-	if bobcat.ABIVersion() != 0x00010000 {
-		t.Fatalf("ABIVersion() = 0x%08x, want 0x00010000", bobcat.ABIVersion())
+	if bobcat.ABIVersion() != 0x00020000 {
+		t.Fatalf("ABIVersion() = 0x%08x, want 0x00020000", bobcat.ABIVersion())
 	}
 	if bobcat.CodecTpc != 11 || bobcat.CodecQrModel2 != 12 {
 		t.Fatalf("unexpected CodecTpc=%d CodecQrModel2=%d", bobcat.CodecTpc, bobcat.CodecQrModel2)

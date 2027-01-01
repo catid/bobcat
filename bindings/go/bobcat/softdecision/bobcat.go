@@ -1,5 +1,5 @@
 // Package softdecision provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat's companion classical standards library (BOBCAT_SOFT_DECISION_1.0, all 67 C99 exports).
+// catid/bobcat's companion classical standards library (BOBCAT_2.0, all 67 C99 exports).
 package softdecision
 
 //go:generate bash ../../build_native.sh
@@ -21,10 +21,10 @@ import (
 
 // ABI and protocol constants matching include/bobcat/bobcat.h.
 const (
-	VersionMajor         uint32 = C.BOBCAT_SD_VERSION_MAJOR
-	VersionMinor         uint32 = C.BOBCAT_SD_VERSION_MINOR
-	VersionPatch         uint32 = C.BOBCAT_SD_VERSION_PATCH
-	ABIVersionConst      uint32 = C.BOBCAT_SD_ABI_VERSION
+	VersionMajor         uint32 = C.BOBCAT_VERSION_MAJOR
+	VersionMinor         uint32 = C.BOBCAT_VERSION_MINOR
+	VersionPatch         uint32 = C.BOBCAT_VERSION_PATCH
+	ABIVersionConst      uint32 = C.BOBCAT_ABI_VERSION
 	WorkspaceAlignConst  int    = C.BOBCAT_WORKSPACE_ALIGN
 	MaxWords             int    = C.BOBCAT_MAX_WORDS
 	MaxCandidates        int    = C.BOBCAT_MAX_CANDIDATES
@@ -34,7 +34,7 @@ const (
 	FlagExperimentalADSB uint32 = C.BOBCAT_EXPERIMENTAL_ADSB
 )
 
-// Status represents a BOBCAT_SOFT_DECISION_1.0 status code.
+// Status represents a BOBCAT_2.0 status code.
 type Status int32
 
 const (
@@ -111,7 +111,7 @@ const (
 	ISAWASMSIMD128 ISA = C.BOBCAT_ISA_WASM_SIMD128
 )
 
-// Codec identifies a BOBCAT_SOFT_DECISION_1.0 codec family.
+// Codec identifies a BOBCAT_2.0 codec family.
 type Codec uint32
 
 const (
@@ -270,12 +270,12 @@ func packedBitBytes(bits uint32) int {
 	return int((uint64(bits) + 7) / 8)
 }
 
-// VersionString returns the compiled companion library semantic version string ("1.0.0").
+// VersionString returns the compiled companion library semantic version string ("2.0.0").
 func VersionString() string {
 	return C.GoString(C.bobcat_sd_version_string())
 }
 
-// ABIVersion returns the compiled BOBCAT_SD_ABI_VERSION constant (0x00010000).
+// ABIVersion returns the compiled BOBCAT_ABI_VERSION constant (0x00020000).
 func ABIVersion() uint32 {
 	return uint32(C.bobcat_sd_abi_version())
 }
@@ -585,7 +585,7 @@ func (st *contextState) ensureOpenRLocked() error {
 	return nil
 }
 
-// Context holds an immutable initialized BOBCAT_SOFT_DECISION_1.0 dispatch context.
+// Context holds an immutable initialized BOBCAT_2.0 dispatch context.
 type Context struct {
 	state *contextState
 }

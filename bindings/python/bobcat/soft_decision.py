@@ -1,9 +1,9 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Companion `bobcat.soft_decision` (`BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports) classical standards codec suite."""
+"""Companion `bobcat.soft_decision` (`BOBCAT_2.0`, 67 C99 exports) classical standards codec suite."""
 
 from ._ffi import (
-    BOBCAT_SD_ABI_VERSION as BOBCAT_ABI_VERSION,
+    BOBCAT_ABI_VERSION,
     BOBCAT_EXPERIMENTAL_ADSB,
     BOBCAT_GOLAY24_COSET_BALANCED,
     BOBCAT_LOG_ZERO,
@@ -18,9 +18,9 @@ from ._ffi import (
     BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE,
     BOBCAT_SHORT_FLAG_POLARITY_INVARIANT,
     BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER,
-    BOBCAT_SD_VERSION_MAJOR as BOBCAT_VERSION_MAJOR,
-    BOBCAT_SD_VERSION_MINOR as BOBCAT_VERSION_MINOR,
-    BOBCAT_SD_VERSION_PATCH as BOBCAT_VERSION_PATCH,
+    BOBCAT_VERSION_MAJOR,
+    BOBCAT_VERSION_MINOR,
+    BOBCAT_VERSION_PATCH,
     BOBCAT_WORKSPACE_ALIGN,
     BobcatBudgetExhaustedError,
     BobcatError,

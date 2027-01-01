@@ -1,4 +1,4 @@
-# <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle"> Bobcat 1.0.0
+# <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle"> Bobcat 2.0.0
 
 *Part of the [PurrFEC](https://purrfec.com/) collection of open-source forward error correction releases.*
 

@@ -980,7 +980,7 @@ uint32_t bobcat_abi_version(void) {
 }
 
 const char *bobcat_version_string(void) {
-    return "2.0.0";
+    return BOBCAT_VERSION_STRING;
 }
 
 bobcat_isa_t bobcat_detected_isa(void) {

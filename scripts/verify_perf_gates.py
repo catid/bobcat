@@ -1704,17 +1704,17 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 f"core_invariants={c99_cnts}, primary_floors={exp_cnts}"
             )
 
-    # 2. Dual 4-Way Frozen BOBCAT_2.0 (26-symbol) + BOBCAT_SOFT_DECISION_1.0 (67-symbol) ABI check
+    # 2. Both BOBCAT_2.0 manifests must agree with their headers and export maps.
     raw_sd_cnt = anchor_cfg.get("sd_abi_export_count", 67)
     expected_sd_abi_exports = raw_sd_cnt if (isinstance(raw_sd_cnt, int) and not isinstance(raw_sd_cnt, bool) and raw_sd_cnt > 0) else 67
-    fec_ver_node = str(anchor_cfg.get("abi_version_node", "BOBCAT_2.0"))
-    sd_ver_node = str(anchor_cfg.get("sd_abi_version_node", "BOBCAT_SOFT_DECISION_1.0"))
+    abi_ver_node = str(anchor_cfg.get("abi_version_node", "BOBCAT_2.0"))
 
     def _parse_version_script_syms(map_txt_in: str, map_rel: str, ver_node: str) -> List[str]:
-        m_b = re.search(rf"\b{re.escape(ver_node)}\s*\{{([^}}]*)\}}", map_txt_in, flags=re.S)
+        text = re.sub(r"#[^\n]*", "", map_txt_in)
+        m_b = re.fullmatch(rf"\s*{re.escape(ver_node)}\s*\{{([^{{}}]*)\}}\s*;\s*", text, flags=re.S)
         syms_out: List[str] = []
         if not m_b:
-            errors.append(f"{map_rel}: missing {ver_node} version node")
+            errors.append(f"{map_rel}: expected only the {ver_node} version node")
             return syms_out
         in_g = False
         saw_loc = False
@@ -1751,7 +1751,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     if "bobcat_fec_abi_guard_" not in fec_hdr_clean:
         errors.append("include/bobcat/bobcat.h: missing bobcat_fec_abi_guard_ static size/offset check")
 
-    fec_map_syms = _parse_version_script_syms(files["src/fec/bobcat.map"], "src/fec/bobcat.map", fec_ver_node)
+    fec_map_syms = _parse_version_script_syms(files["src/fec/bobcat.map"], "src/fec/bobcat.map", abi_ver_node)
     fec_exp_syms = [ln.strip() for ln in files["abi/exports.txt"].splitlines() if ln.strip()]
     if (
         set(fec_hdr_decls) != set(fec_map_syms)
@@ -1779,7 +1779,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     sd_map_syms = _parse_version_script_syms(
         files["src/soft_decision/bobcat_soft_decision.map"],
         "src/soft_decision/bobcat_soft_decision.map",
-        sd_ver_node,
+        abi_ver_node,
     )
     sd_exp_syms = [ln.strip() for ln in files["abi/soft_decision_exports.txt"].splitlines() if ln.strip()]
     if (
@@ -1788,7 +1788,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         or len(sd_exp_syms) != expected_sd_abi_exports
     ):
         errors.append(
-            f"4-way BOBCAT_SOFT_DECISION_1.0 ABI symbol mismatch (expected {expected_sd_abi_exports}): "
+            f"4-way Soft Decision BOBCAT_2.0 ABI symbol mismatch (expected {expected_sd_abi_exports}): "
             f"header={len(set(hdr_decls))}, map={len(set(sd_map_syms))}, exports.txt={len(set(sd_exp_syms))}"
         )
 
@@ -1799,8 +1799,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
 
     try:
         layout = json.loads(files["abi/layout.json"])
-        if layout.get("abi_version") != 0x00010000:
-            errors.append("abi/layout.json: abi_version != 0x00010000")
+        if layout.get("abi_version") != 0x00020000:
+            errors.append("abi/layout.json: abi_version != 0x00020000")
         enums_l = layout.get("enums", {})
         if (
             enums_l.get("bobcat_status_t") != 4
@@ -1891,7 +1891,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if m_bad:
             errors.append(f"{path_k}: forbidden allocator/exception/float/STL construct '{m_bad.group(0).strip()}'")
 
-    # 5. Full BOBCAT_2.0 + BOBCAT_SOFT_DECISION_1.0 10-Table (53/53-Slot, 71/71-TU) KernelTable Liveness & Production Reachability Gate
+    # 5. Full BOBCAT_2.0 10-Table (53/53-Slot, 71/71-TU) KernelTable Liveness & Production Reachability Gate
     try:
         reach = json.loads(files["scripts/reachability.json"])
     except Exception as exc:
@@ -3495,7 +3495,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             "bobcat_soft_decision_shared",
             sd_tus_b,
             "abi/soft_decision_exports.txt",
-            "BOBCAT_SOFT_DECISION_1.0",
+            "BOBCAT_2.0",
         )
     return errors
 
@@ -6002,11 +6002,11 @@ def run_selftest(repo_root: Path) -> int:
            "unexpected Mach-O data export accepted")
     sd_exports = base_files["abi/soft_decision_exports.txt"].split()
     sd_macho = "".join(f"0000000000001000 T _{name}\n" for name in sd_exports)
-    expect(macho_exports_match(sd_macho, sd_exports), "valid Mach-O BOBCAT_SOFT_DECISION_1.0 export set rejected")
+    expect(macho_exports_match(sd_macho, sd_exports), "valid Mach-O BOBCAT_2.0 export set rejected")
     clean_errs = check_source_map(base_files)
     expect(not clean_errs, f"Clean BOBCAT_2.0 repository failed check_source_map: {clean_errs}")
 
-    # Negative source mutations across BOBCAT_2.0 + BOBCAT_SOFT_DECISION_1.0 (every single mutation must independently force errors!)
+    # Negative source mutations across BOBCAT_2.0 (every single mutation must independently force errors!)
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None], Tuple[str, ...]]] = [
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
             ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
@@ -6301,12 +6301,18 @@ def run_selftest(repo_root: Path) -> int:
         ("duplicate anchor heading", lambda m: m.__setitem__(
             "AGENTS.md", m["AGENTS.md"] + "\n### Repo Spec Anchor (Compaction-Proof — Edit Only on Explicit User Instruction)\n"),
             ("AGENTS.md must contain exactly 1 column-0 '### Repo Spec Anchor",)),
+        ("extra FEC version node", lambda m: m.__setitem__(
+            "src/fec/bobcat.map", m["src/fec/bobcat.map"] + "\nUNEXPECTED {};\n"),
+            ("src/fec/bobcat.map: expected only the BOBCAT_2.0 version node",)),
+        ("extra Soft Decision version node", lambda m: m.__setitem__(
+            "src/soft_decision/bobcat_soft_decision.map", m["src/soft_decision/bobcat_soft_decision.map"] + "\nUNEXPECTED {};\n"),
+            ("src/soft_decision/bobcat_soft_decision.map: expected only the BOBCAT_2.0 version node",)),
         ("missing export in src/fec/bobcat.map", lambda m: m.__setitem__(
             "src/fec/bobcat.map", m["src/fec/bobcat.map"].replace("bobcat_decode_soft;", "")),
             ("4-way BOBCAT_2.0 ABI symbol mismatch (expected 26): header=26, map=25",)),
         ("missing export in src/soft_decision/bobcat_soft_decision.map", lambda m: m.__setitem__(
             "src/soft_decision/bobcat_soft_decision.map", m["src/soft_decision/bobcat_soft_decision.map"].replace("bobcat_verify;", "")),
-            ("4-way BOBCAT_SOFT_DECISION_1.0 ABI symbol mismatch (expected 67): header=67, map=66",)),
+            ("4-way Soft Decision BOBCAT_2.0 ABI symbol mismatch (expected 67): header=67, map=66",)),
         ("wildcard in bobcat_soft_decision.map global", lambda m: m.__setitem__(
             "src/soft_decision/bobcat_soft_decision.map", m["src/soft_decision/bobcat_soft_decision.map"].replace("bobcat_verify;", "bobcat_*;")),
             ("src/soft_decision/bobcat_soft_decision.map: forbidden wildcard in global section",)),
@@ -9439,8 +9445,8 @@ def run_selftest(repo_root: Path) -> int:
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
         (bdir_st / "libbobcat_static.a").unlink()
         (bdir_st / "libbobcat_soft_decision_static.a").unlink()
-        ver_dylib = bdir_st / "libbobcat.1.0.0.dylib"
-        ver_sd_dylib = bdir_st / "libbobcat_soft_decision.1.0.0.dylib"
+        ver_dylib = bdir_st / "libbobcat.2.0.0.dylib"
+        ver_sd_dylib = bdir_st / "libbobcat_soft_decision.2.0.0.dylib"
         ver_dylib.write_bytes(b"")
         ver_sd_dylib.write_bytes(b"")
         fec_obj_toks = " ".join(
@@ -9450,8 +9456,8 @@ def run_selftest(repo_root: Path) -> int:
             f"CMakeFiles/{tu_tgts_st[t]}.dir/{t}.o" for t in sd_x86_req
         )
         (bdir_st / "build.ninja").write_text(
-            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
-            f"build libbobcat_soft_decision.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {sd_obj_toks}\n",
+            f"build libbobcat.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
+            f"build libbobcat_soft_decision.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {sd_obj_toks}\n",
             encoding="utf-8",
         )
         errs_ver_dylib = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9465,8 +9471,8 @@ def run_selftest(repo_root: Path) -> int:
             f"CMakeFiles/{tu_tgts_st[t]}.dir/{t}.o" for t in sd_x86_req if t != "src/soft_decision/core/plan.cpp"
         )
         (bdir_st / "build.ninja").write_text(
-            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
-            f"build libbobcat_soft_decision.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} || {plan_obj_tok}\n",
+            f"build libbobcat.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
+            f"build libbobcat_soft_decision.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} || {plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_oo_dep = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9476,8 +9482,8 @@ def run_selftest(repo_root: Path) -> int:
         )
         # Build-tree escaping ./../ object path in link.txt and ../ in build.ninja MUST fail!
         (bdir_st / "build.ninja").write_text(
-            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
-            f"build libbobcat_soft_decision.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} ../{plan_obj_tok}\n",
+            f"build libbobcat.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
+            f"build libbobcat_soft_decision.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} ../{plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_ninja_esc = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9488,11 +9494,11 @@ def run_selftest(repo_root: Path) -> int:
         (bdir_st / "build.ninja").unlink()
         fec_link_txt_st = bdir_st / "CMakeFiles" / "bobcat_shared.dir" / "link.txt"
         fec_link_txt_st.parent.mkdir(parents=True, exist_ok=True)
-        fec_link_txt_st.write_text(f"g++ -shared -o libbobcat.1.0.0.dylib {fec_obj_toks}\n", encoding="utf-8")
+        fec_link_txt_st.write_text(f"g++ -shared -o libbobcat.2.0.0.dylib {fec_obj_toks}\n", encoding="utf-8")
         link_txt_st = bdir_st / "CMakeFiles" / "bobcat_soft_decision_shared.dir" / "link.txt"
         link_txt_st.parent.mkdir(parents=True, exist_ok=True)
         link_txt_st.write_text(
-            f"g++ -shared -o libbobcat_soft_decision.1.0.0.dylib {rest_sd_obj_toks} ./../{plan_obj_tok}\n",
+            f"g++ -shared -o libbobcat_soft_decision.2.0.0.dylib {rest_sd_obj_toks} ./../{plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_link_esc = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9501,7 +9507,7 @@ def run_selftest(repo_root: Path) -> int:
             f"link.txt ./../ escaped object path unexpectedly satisfied link inputs: {errs_link_esc}",
         )
         link_txt_st.write_text(
-            f"g++ -shared -o libbobcat_soft_decision.1.0.0.dylib {rest_sd_obj_toks} ./{plan_obj_tok}\n",
+            f"g++ -shared -o libbobcat_soft_decision.2.0.0.dylib {rest_sd_obj_toks} ./{plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_link_ok = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9511,7 +9517,7 @@ def run_selftest(repo_root: Path) -> int:
         )
         # Linker flag token ending in .o (-Wl,...plan.cpp.o) and unresolved Ninja $var MUST NOT satisfy link inputs!
         link_txt_st.write_text(
-            f"g++ -shared -o libbobcat_soft_decision.1.0.0.dylib {rest_sd_obj_toks} -Wl,--foo={plan_obj_tok}\n",
+            f"g++ -shared -o libbobcat_soft_decision.2.0.0.dylib {rest_sd_obj_toks} -Wl,--foo={plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_flag_o = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9522,8 +9528,8 @@ def run_selftest(repo_root: Path) -> int:
         link_txt_st.unlink()
         fec_link_txt_st.unlink()
         (bdir_st / "build.ninja").write_text(
-            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
-            f"build libbobcat_soft_decision.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} $out/{plan_obj_tok}\n",
+            f"build libbobcat.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
+            f"build libbobcat_soft_decision.2.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} $out/{plan_obj_tok}\n",
             encoding="utf-8",
         )
         errs_ninja_var = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9541,7 +9547,7 @@ def run_selftest(repo_root: Path) -> int:
             f"build dir with no library artifact unexpectedly passed: {errs_no_art}",
         )
 
-    # verify_elf_dynsyms enforces exact 26-symbol BOBCAT_2.0 & 67-symbol BOBCAT_SOFT_DECISION_1.0 manifests & rejects leaks
+    # verify_elf_dynsyms enforces exact 26-symbol BOBCAT_2.0 & 67-symbol BOBCAT_2.0 manifests & rejects leaks
     exp_exports_st = {
         ln.strip() for ln in (repo_root / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
     }
@@ -9565,14 +9571,14 @@ def run_selftest(repo_root: Path) -> int:
         "Symbol table '.dynsym' contains 70 entries:",
         "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
         "     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND ",
-        "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_SOFT_DECISION_1.0",
+        "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_2.0",
         "     2: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end",
     ]
     for idx_e, sym_e in enumerate(sorted(exp_sd_exports_st), start=3):
-        clean_sd_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_SOFT_DECISION_1.0")
+        clean_sd_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_2.0")
     expect(
-        verify_elf_dynsyms("\n".join(clean_sd_dyn_lines), exp_sd_exports_st, "libbobcat_soft_decision.so", version_node="BOBCAT_SOFT_DECISION_1.0") == [],
-        "clean 67-symbol BOBCAT_SOFT_DECISION_1.0 dynsym table unexpectedly failed",
+        verify_elf_dynsyms("\n".join(clean_sd_dyn_lines), exp_sd_exports_st, "libbobcat_soft_decision.so", version_node="BOBCAT_2.0") == [],
+        "clean 67-symbol BOBCAT_2.0 dynsym table unexpectedly failed",
     )
     leaked_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 bobcat_unversioned_leak",
@@ -9636,7 +9642,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"SELF-TEST FAILURE: {exc}", file=sys.stderr)
         return 1
 
-    ap = argparse.ArgumentParser(description="BOBCAT_2.0 + BOBCAT_SOFT_DECISION_1.0 Spec-Anchor, 10-Table Reachability & CSV Ratchet Verifier.")
+    ap = argparse.ArgumentParser(description="BOBCAT_2.0 Spec-Anchor, 10-Table Reachability & CSV Ratchet Verifier.")
     ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 53/53 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
@@ -9691,7 +9697,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 26+67-symbol dual 4-way ABI (BOBCAT_2.0 + BOBCAT_SOFT_DECISION_1.0), "
+            "Spec Anchor, 26+67-symbol dual 4-way ABI (BOBCAT_2.0), "
             "zero-alloc/zero-float source, VTC, 8193-entry Fixtures.lean==logadd.inc parity & "
             "53/53 KernelTable reachability across 10 tables (71/71 ISA TUs) verified"
         )

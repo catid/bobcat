@@ -84,7 +84,7 @@ func (st *planState) ensureOpenRLocked() error {
 	return nil
 }
 
-// Plan holds an immutable precompiled BOBCAT_SOFT_DECISION_1.0 codec plan (exports 10..15).
+// Plan holds an immutable precompiled BOBCAT_2.0 codec plan (exports 10..15).
 // A single *Plan may be shared safely across concurrent goroutines (each using its own *Workspace).
 type Plan struct {
 	state *planState

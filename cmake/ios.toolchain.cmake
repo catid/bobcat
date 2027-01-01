@@ -1,4 +1,4 @@
-# Bobcat (BOBCAT_1.0) — Minimal CMake iOS Cross-Compilation Toolchain
+# Bobcat (BOBCAT_2.0) — Minimal CMake iOS Cross-Compilation Toolchain
 # Supports PLATFORM = OS64 (default), SIMULATORARM64, SIMULATOR64
 # SPDX-License-Identifier: BSD-3-Clause
 

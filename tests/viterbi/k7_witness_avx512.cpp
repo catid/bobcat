@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — AVX-512 TU for K=7 6550 vs 6551 dispatch threshold witness
+ * Bobcat (BOBCAT_2.0) — AVX-512 TU for K=7 6550 vs 6551 dispatch threshold witness
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

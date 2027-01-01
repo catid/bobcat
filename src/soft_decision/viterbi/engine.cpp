@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Convolutional, WAVA, Concatenated CCSDS & MLSE Engine
+ * Bobcat (BOBCAT_2.0) — Convolutional, WAVA, Concatenated CCSDS & MLSE Engine
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

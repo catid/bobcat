@@ -1,6 +1,6 @@
 # Which claims can I check in Lean?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 95 statements and proofs](../../proofs/bobcat_bounds/README.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 95 statements and proofs](../../proofs/bobcat_bounds/README.md)
 
 A hard M17 decoder can correct any three errors. In the [worked example](../../codec_details.md), it changes three bits and delivers the wrong message. Is that a contradiction?
 

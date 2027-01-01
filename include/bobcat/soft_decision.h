@@ -1,5 +1,5 @@
 /*
- * Bobcat Soft-Decision Standards Suite (BOBCAT_SOFT_DECISION_1.0) — Classical standard-profile codecs
+ * Bobcat Soft-Decision Standards Suite (BOBCAT_2.0) — Classical standard-profile codecs
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -19,7 +19,7 @@ extern "C" {
 #endif
 
 /* --------------------------------------------------------------------------
- * BOBCAT_SOFT_DECISION_1.0 caller contract
+ * BOBCAT_2.0 caller contract
  * --------------------------------------------------------------------------
  * All pointers are borrowed. A context and a compiled plan are immutable after
  * successful init and safe to share concurrently across threads. Zero-init (`= {0}`)
@@ -636,7 +636,7 @@ BOBCAT_API bobcat_status_t bobcat_context_init_abi(
     bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags, uint32_t abi_version);
 static inline bobcat_status_t bobcat_context_init(
     bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags) {
-    return bobcat_context_init_abi(out, requested, flags, BOBCAT_SD_ABI_VERSION);
+    return bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION);
 }
 BOBCAT_API size_t bobcat_sd_workspace_alignment(void);
 BOBCAT_API bobcat_status_t bobcat_workspace_soft_diag(

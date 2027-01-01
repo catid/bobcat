@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Gated GF(2^8)/0x187 Closed-Form deg <= 4 & SIMD Chien Helpers
+ * Bobcat (BOBCAT_2.0) — Gated GF(2^8)/0x187 Closed-Form deg <= 4 & SIMD Chien Helpers
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *

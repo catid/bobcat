@@ -1,6 +1,6 @@
 # How can a receiver use parity checks and repeat transmissions?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Trellises](04-viterbi-wava-and-mlse.md) · [Next — Proofs](06-formal-proofs-map.md) · [Scalar guide](../../codec_details.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Trellises](04-viterbi-wava-and-mlse.md) · [Next — Proofs](06-formal-proofs-map.md) · [Scalar guide](../../codec_details.md)
 
 Take the check `a ⊕ b ⊕ c = 0`. The incoming scores in decoder units are `+10, −8, +2`. The first two bits look different, so the check tells the third bit to be **one**, with strength limited by the weaker of 10 and 8.
 

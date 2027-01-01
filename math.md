@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 in five minutes
+# Bobcat 2.0.0 in five minutes
 
 A weak negative reading and a strong negative reading both look like a one after slicing. If a parity check fails, which one would you change? Bobcat keeps the strengths so a decoder can answer that question.
 

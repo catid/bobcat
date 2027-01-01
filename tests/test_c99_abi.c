@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 60-symbol ABI & KAT test
+ * Bobcat (BOBCAT_2.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 60-symbol ABI & KAT test
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -46,8 +46,8 @@ int main(void) {
     size_t ws_bytes = 0u;
 
     /* 01–07: Version, status, ISA & context */
-    CHECK(strcmp(bobcat_sd_version_string(), "1.0.0") == 0);
-    CHECK(bobcat_sd_abi_version() == BOBCAT_SD_ABI_VERSION);
+    CHECK(strcmp(bobcat_sd_version_string(), "2.0.0") == 0);
+    CHECK(bobcat_sd_abi_version() == BOBCAT_ABI_VERSION);
     CHECK(bobcat_sd_workspace_alignment() == 64u);
     CHECK(strcmp(bobcat_sd_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
     CHECK(strcmp(bobcat_sd_status_string(BOBCAT_ERR_REJECTED_UNVERIFIED), "BOBCAT_ERR_REJECTED_UNVERIFIED") == 0);
@@ -65,7 +65,9 @@ int main(void) {
     /* Context & policy trailing-byte preservation & ABI version guard */
     memset(ctx_u.raw, 0xA5, sizeof(ctx_u.raw));
     ctx = &ctx_u.v;
-    CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
+    CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION - (1u << 16)) == BOBCAT_ERR_ABI_MISMATCH);
+    CHECK(check_all_bytes(ctx_u.raw, sizeof(ctx_u.raw), 0xA5u));
+    CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
     CHECK(check_all_bytes(ctx_u.raw, sizeof(ctx_u.raw), 0xA5u));
     CHECK(bobcat_context_init(ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     CHECK(ctx->active_isa == (uint32_t)bobcat_sd_detected_isa());
@@ -528,6 +530,6 @@ int main(void) {
         CHECK(qg.total_blocks == 4u && qg.group1_blocks == 2u && qg.group2_blocks == 2u);
         CHECK(qg.group1_n == 33u && qg.group1_k == 15u && qg.group2_n == 34u && qg.group2_k == 16u);
     }
-    printf("PASS: test_c99_abi (67/67 BOBCAT_SOFT_DECISION_1.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
+    printf("PASS: test_c99_abi (67/67 BOBCAT_2.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
     return 0;
 }

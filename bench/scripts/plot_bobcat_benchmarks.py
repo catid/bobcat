@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate publication-grade benchmark charts for catid/bobcat (BOBCAT_SOFT_DECISION_1.0).
+"""Generate publication-grade benchmark charts for catid/bobcat (BOBCAT_2.0).
 
 Strictly 100% CSV-driven from verified Bobcat benchmark bundles (latency.csv,
 quality.csv, alarms.csv, golden.csv, isa_scaling.csv) with zero hardcoded
@@ -939,7 +939,7 @@ def plot_isa_scaling(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Plot BOBCAT_SOFT_DECISION_1.0 publication benchmark charts from CSV bundle.")
+    ap = argparse.ArgumentParser(description="Plot BOBCAT_2.0 publication benchmark charts from CSV bundle.")
     ap.add_argument("--input-dir", type=pathlib.Path, default=pathlib.Path("results"))
     ap.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("docs/charts"))
     ap.add_argument("--host-label", type=str, default="")

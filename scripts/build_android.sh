@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bobcat (BOBCAT_1.0) — Android NDK Cross-Build & 16 KiB ELF Page-Size Verifier
+# Bobcat (BOBCAT_2.0) — Android NDK Cross-Build & 16 KiB ELF Page-Size Verifier
 # Builds arm64-v8a, armeabi-v7a, x86_64 and verifies LOAD p_align >= 0x4000.
 # SPDX-License-Identifier: BSD-3-Clause
 

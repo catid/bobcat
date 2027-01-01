@@ -1,6 +1,6 @@
 # How do the check bytes locate an error?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Verification](01-verification-and-vtc.md) · [Next — Short codes](03-short-block-and-osd.md) · [QR grids](07-tpc-and-qr-model2.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Verification](01-verification-and-vtc.md) · [Next — Short codes](03-short-block-and-osd.md) · [QR grids](07-tpc-and-qr-model2.md)
 
 Take the [five-byte example](../../codec_details.md#4-how-do-you-correct-a-whole-byte). At the two check points 1 and 2, `01 02 03 04 04` evaluates to zero.
 

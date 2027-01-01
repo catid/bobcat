@@ -1,4 +1,4 @@
-//! Safe, zero-allocation Rust bindings for the companion `BOBCAT_SOFT_DECISION_1.0`
+//! Safe, zero-allocation Rust bindings for the companion `BOBCAT_2.0`
 //! classical standards suite (`libbobcat_soft_decision`, 67 C99 ABI functions).
 
 use crate::{check, workspace_alignment, AlignedBuf};
@@ -10,8 +10,8 @@ use core::ptr::NonNull;
 use purrfec_bobcat_sys as sys;
 
 pub use sys::{
-    BOBCAT_SD_ABI_VERSION as BOBCAT_ABI_VERSION, BOBCAT_SD_VERSION_MAJOR as BOBCAT_VERSION_MAJOR,
-    BOBCAT_SD_VERSION_MINOR as BOBCAT_VERSION_MINOR, BOBCAT_SD_VERSION_PATCH as BOBCAT_VERSION_PATCH,
+    BOBCAT_ABI_VERSION, BOBCAT_VERSION_MAJOR,
+    BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH,
     BOBCAT_WORKSPACE_ALIGN,
     BOBCAT_CHECK_CRC, BOBCAT_CHECK_PARITY, BOBCAT_CHECK_REENCODE, BOBCAT_CHECK_SESSION,
     BOBCAT_CHECK_SYNC, BOBCAT_CHECK_SYNDROME, BOBCAT_CHECK_SYNTAX, BOBCAT_CHECK_TRACK,
@@ -181,7 +181,7 @@ impl Codec {
     }
 }
 
-/// Returns the companion `libbobcat_soft_decision` version string (`"1.0.0"`).
+/// Returns the companion `libbobcat_soft_decision` version string (`"2.0.0"`).
 pub fn sd_version_string() -> &'static str {
     sys::enforce_abi_link_guard();
     let ptr = unsafe { sys::bobcat_sd_version_string() };
@@ -192,7 +192,7 @@ pub fn sd_version_string() -> &'static str {
     }
 }
 
-/// Returns the companion `libbobcat_soft_decision` ABI version (`0x0001_0000`).
+/// Returns the companion `libbobcat_soft_decision` ABI version (`0x0002_0000`).
 pub fn sd_abi_version() -> u32 {
     sys::enforce_abi_link_guard();
     unsafe { sys::bobcat_sd_abi_version() }

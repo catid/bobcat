@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Shared API validation, overlap checks & scratch diagnostics
+ * Bobcat (BOBCAT_2.0) — Shared API validation, overlap checks & scratch diagnostics
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -81,7 +81,7 @@ struct SpanRef {
     if (ctx == nullptr || !is_aligned_ptr(ctx, alignof(bobcat_context_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (ctx->abi_cookie != BOBCAT_SD_ABI_VERSION) {
+    if (ctx->abi_cookie != BOBCAT_ABI_VERSION) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if ((ctx->flags & ~BOBCAT_EXPERIMENTAL_ADSB) != 0u) {

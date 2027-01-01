@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bobcat (BOBCAT_1.0) — Build iOS & iOS Simulator Bobcat.xcframework
+# Bobcat (BOBCAT_2.0) — Build iOS & iOS Simulator Bobcat.xcframework
 # Slices: OS64 (arm64), SIMULATORARM64 (arm64), SIMULATOR64 (x86_64)
 # SPDX-License-Identifier: BSD-3-Clause
 

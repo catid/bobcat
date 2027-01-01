@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 patent grant and non-assertion pledge
+# Bobcat 2.0.0 patent grant and non-assertion pledge
 
 Copyright (c) 2026 Christopher A. Taylor (`catid`, `<mrcatid@gmail.com>`).
 

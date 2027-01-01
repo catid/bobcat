@@ -29,14 +29,11 @@
 extern "C" {
 #endif
 
+#define BOBCAT_VERSION_STRING  "2.0.0"
 #define BOBCAT_VERSION_MAJOR   2u
 #define BOBCAT_VERSION_MINOR   0u
 #define BOBCAT_VERSION_PATCH   0u
 #define BOBCAT_ABI_VERSION     0x00020000u
-#define BOBCAT_SD_VERSION_MAJOR 1u
-#define BOBCAT_SD_VERSION_MINOR 0u
-#define BOBCAT_SD_VERSION_PATCH 0u
-#define BOBCAT_SD_ABI_VERSION  0x00010000u
 #define BOBCAT_WORKSPACE_ALIGN 64u
 
 typedef enum bobcat_status_t {

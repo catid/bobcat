@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 proofs in Lean 4
+# Bobcat 2.0.0 proofs in Lean 4
 
 The [M17 example](../../codec_details.md) starts with `001 → 00 18 eb`. That exact encoding appears in [statement 19](Challenge.lean#L267). [The proof](BobcatBounds/Golay.lean) also covers the other 4,095 messages.
 

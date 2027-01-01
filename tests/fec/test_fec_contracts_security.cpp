@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — Contract, Budget, Known-Mask Pinning, SipHash-40 FA & Layer-2 Stress
+ * Bobcat 2.0.0 — Contract, Budget, Known-Mask Pinning, SipHash-40 FA & Layer-2 Stress
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *

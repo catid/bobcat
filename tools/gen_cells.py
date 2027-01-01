@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Holdout Clopper-Pearson calibrated cell table generator & verifier (BOBCAT_1.0).
+"""Holdout Clopper-Pearson calibrated cell table generator & verifier (BOBCAT_2.0).
 
 Modes:
   python3 tools/gen_cells.py                      # Verify data/calibration.json & emit src/generated/cell_bounds.inc
@@ -372,7 +372,7 @@ LDPC_REQUIRE_SYNC = {1, 2, 3, 4, 5, 17, 18, 19, 20, 21}
 
 
 def build_cell_specs() -> List[Dict[str, Any]]:
-    """Build exhaustive injective list of calibrated decoder cells across BOBCAT_1.0 (0 standalone cells)."""
+    """Build exhaustive injective list of calibrated decoder cells across BOBCAT_2.0 (0 standalone cells)."""
     specs: List[Dict[str, Any]] = []
     seen_keys = set()
 

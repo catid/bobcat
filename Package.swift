@@ -1,5 +1,5 @@
 // swift-tools-version: 5.9
-// Bobcat (BOBCAT_1.0) — Swift Package Manager manifest (zero unsafeFlags per SwiftPM remote-dependency rules;
+// Bobcat (BOBCAT_2.0) — Swift Package Manager manifest (zero unsafeFlags per SwiftPM remote-dependency rules;
 // exposes both `Bobcat` arbitrary-(n, k) Bit-FEC and `BobcatSoftDecision` classical standards codec suite)
 // Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 // SPDX-License-Identifier: BSD-3-Clause

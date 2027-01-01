@@ -1,5 +1,5 @@
 /*
- * Bobcat Soft-Decision Standards Suite (BOBCAT_SOFT_DECISION_1.0) — Freestanding C++20 wrapper
+ * Bobcat Soft-Decision Standards Suite (BOBCAT_2.0) — Freestanding C++20 wrapper
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

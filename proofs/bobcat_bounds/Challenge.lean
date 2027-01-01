@@ -1,6 +1,6 @@
 /-
   Challenge.lean
-  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 95/95 Closure).
+  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, BOBCAT_2.0 95/95 Closure).
   Imports `BobcatBounds.Defs` and `BobcatBounds.Fixtures` ONLY (`0` implementation imports,
   `0` custom postulates, `0` unfinished proof holes). Stores all 95 closed public theorem
   statements (`01..95` across all 11 proof modules) as named `Prop` definitions.
@@ -1835,7 +1835,7 @@ def stmt_66_wava_second_path_gap_ml : Prop :=
        wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = false ∧
        wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd true = true))
 
-/-! ### 11. `BOBCAT_1.0` `BobcatBounds/TPC.lean` (IDs `67..71`) -/
+/-! ### 11. `BOBCAT_2.0` `BobcatBounds/TPC.lean` (IDs `67..71`) -/
 
 def stmt_67_ebch_t2_quadratic_locator_iff : Prop :=
   (bvEval7 kEbch128T2Gen15 (gf7Pow 0x02#7 1) = 0#7 ∧

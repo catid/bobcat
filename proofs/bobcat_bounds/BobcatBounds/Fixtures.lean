@@ -1,6 +1,6 @@
 /-
   BobcatBounds/Fixtures.lean
-  Pinned BOBCAT_1.0 wire, GFNI, Reed-Solomon, M17 Extended Golay, Turyn & verifier constants
+  Pinned BOBCAT_2.0 wire, GFNI, Reed-Solomon, M17 Extended Golay, Turyn & verifier constants
   synchronized directly against `include/bobcat/bobcat.h`, `src/core/metrics.hpp`, and Section 3.
 -/
 

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Adversarial ABI, overlap, calibration, tie, Plan, Diag & C++20 matrix
+ * Bobcat (BOBCAT_2.0) — Adversarial ABI, overlap, calibration, tie, Plan, Diag & C++20 matrix
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -35,8 +35,8 @@ int main() {
     /* 1. Context, channel & policy structural mutations */
     {
         bobcat_context_t bad_ctx{};
-        CHECK(bobcat_context_init_abi(&bad_ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
-        CHECK(bobcat_context_init_abi(&bad_ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_SD_ABI_VERSION - 1u) == BOBCAT_ERR_ABI_MISMATCH);
+        CHECK(bobcat_context_init_abi(&bad_ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
+        CHECK(bobcat_context_init_abi(&bad_ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION - 1u) == BOBCAT_ERR_ABI_MISMATCH);
 
         bad_ctx = ctx;
         bad_ctx.abi_cookie ^= 1u;

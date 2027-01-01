@@ -17,7 +17,7 @@ if(NOT BOBCAT_MAX_BLOCK MATCHES "^(256|2048|65536)$")
 endif()
 add_compile_definitions(BOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK})
 
-option(BOBCAT_BUILD_SHARED "Build shared libraries libbobcat and libbobcat_soft_decision with BOBCAT_2.0 and BOBCAT_SOFT_DECISION_1.0 version scripts" ${_bobcat_native_default})
+option(BOBCAT_BUILD_SHARED "Build shared libraries libbobcat and libbobcat_soft_decision with BOBCAT_2.0 version scripts" ${_bobcat_native_default})
 option(BOBCAT_BUILD_SOFT_DECISION "Build libbobcat_soft_decision standards codec suite" ON)
 option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null/coexistence test suite" ${_bobcat_native_default})
 option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
@@ -71,13 +71,7 @@ function(bobcat_configure_shared_target _target _output_name _win_exports_file _
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )
-    if(NOT ANDROID)
-        if(_output_name STREQUAL "bobcat_soft_decision")
-            set_target_properties(${_target} PROPERTIES VERSION 1.0.0 SOVERSION 1)
-        else()
-            set_target_properties(${_target} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
-        endif()
-    endif()
+    set_target_properties(${_target} PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
     target_include_directories(${_target} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>

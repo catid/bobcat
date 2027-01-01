@@ -1,6 +1,6 @@
 /-
   BobcatBounds/Defs.lean
-  Core zero-Mathlib mathematical & BOBCAT_1.0 operational definitions for:
+  Core zero-Mathlib mathematical & BOBCAT_2.0 operational definitions for:
     - GF(2^8) binary polynomial arithmetic, GFNI qword affine transforms & 4-representation groupoid
     - Cyclic Reed-Solomon systematic encoding, shortening, modified syndromes, Chien & Forney
     - M17 Extended Golay (24,12), Turyn (T x H x H) octet decomposition & soft-ML correlation
@@ -155,7 +155,7 @@ def gfniSection32Row (M : BitVec 64) (i : Nat) : BitVec 8 :=
 def gfniParityRows (M : BitVec 64) (x : BitVec 8) : BitVec 8 :=
   packBits8 (fun i => byteParity (x &&& gfniSection32Row M i))
 
-/-- The four BOBCAT_1.0 `rs1b` wire representations (Section 3.2 Table). -/
+/-- The four BOBCAT_2.0 `rs1b` wire representations (Section 3.2 Table). -/
 inductive GF8WireRepr where
   | poly11D
   | poly12D
@@ -165,11 +165,11 @@ inductive GF8WireRepr where
 
 /-! ### 3. Cyclic Reed-Solomon Polynomials, Encoding, Syndromes, Chien & Forney -/
 
-/-- Valid BOBCAT_1.0 RS field moduli (`0x11D`, `0x12D`, `0x187`, where `0x02` has order 255). -/
+/-- Valid BOBCAT_2.0 RS field moduli (`0x11D`, `0x12D`, `0x187`, where `0x02` has order 255). -/
 def ValidRSModulus (m16 : BitVec 16) : Prop :=
   m16 = 0x11D#16 ∨ m16 = 0x12D#16 ∨ m16 = 0x187#16
 
-/-- Valid BOBCAT_1.0 RS configuration domain (Section 3.2 & Section 6.3). -/
+/-- Valid BOBCAT_2.0 RS configuration domain (Section 3.2 & Section 6.3). -/
 def ValidRSParams (m16 : BitVec 16) (n k fcr prim : Nat) : Prop :=
   ValidRSModulus m16 ∧
   1 ≤ k ∧ k < n ∧ n ≤ 255 ∧
@@ -1385,7 +1385,7 @@ def minSumClampedLayerEdge {d : Nat} (scaleNum scaleDen : Nat)
     (diffs : Fin d → Int) (edge : Fin d) : Int :=
   minSumTwoMinEdge scaleNum scaleDen (fun j => clampSymInt 127 (diffs j)) edge
 
-/-- Valid initial channel/pinned variable-total domain in `BOBCAT_1.0`
+/-- Valid initial channel/pinned variable-total domain in `BOBCAT_2.0`
     (`src/ldpc/kernels_common.hpp:41-70`): either an active wire bit normalized to `[-127, 127]`
     or a shortened fixed-one variable pinned at `-16384`. -/
 def ValidLdpcChannelPin (chLlr : Int) : Prop :=
@@ -2909,7 +2909,7 @@ def wavaGapCertifiesUniqueCircularMl {S : Nat}
       if u == sStar then true else wavaDiagLbExceeds cStar (lbEnv u))
 
 
-/-! ### 15. `BOBCAT_1.0` Turbo Product Code (`eBCH` Chase-Pyndiah) & QR Model 2 Multi-Block Primitives (`Theorems 67..71`) -/
+/-! ### 15. `BOBCAT_2.0` Turbo Product Code (`eBCH` Chase-Pyndiah) & QR Model 2 Multi-Block Primitives (`Theorems 67..71`) -/
 
 /-- Degree-14 binary BCH generator `g(x) = 0x4377` of `eBCH(128, 113, 6)` over `GF(2^7)` (`0x89`). -/
 def kEbch128T2Gen15 : BitVec 15 := 0x4377#15

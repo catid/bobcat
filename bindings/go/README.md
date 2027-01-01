@@ -1,11 +1,11 @@
-# Bobcat 1.0.0 for Go
+# Bobcat 2.0.0 for Go
 
 Choose a Go package by the format you receive. Both packages use cgo and provide reusable native scratch.
 
 | Import path | Native API | Use it for |
 | --- | --- | --- |
-| `github.com/catid/bobcat/bindings/go/bobcat` | `BOBCAT_1.0`, 23 C99 exports | Bit frames with 1 ≤ k ≤ n ≤ 65,536, channel helpers and Sip40 |
-| `github.com/catid/bobcat/bindings/go/bobcat/softdecision` | `BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports | Standard formats such as Reed–Solomon, Golay, QR and HF radio |
+| `github.com/catid/bobcat/bindings/go/bobcat` | `BOBCAT_2.0`, 23 C99 exports | Bit frames with 1 ≤ k ≤ n ≤ 65,536, channel helpers and Sip40 |
+| `github.com/catid/bobcat/bindings/go/bobcat/softdecision` | `BOBCAT_2.0`, 67 C99 exports | Standard formats such as Reed–Solomon, Golay, QR and HF radio |
 
 ## Building the native archives
 

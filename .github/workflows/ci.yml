@@ -26,6 +26,7 @@ jobs:
           python-version: "3.12.9"
       - name: Run Hard Patent-Clean Gate (Self-Tests + Source Tree)
         run: |
+          python3 -B scripts/audit_isa.py --self-test
           python3 -B scripts/verify_patent_clean.py --self-test
           python3 -B scripts/verify_patent_clean.py --source-dir .
       - name: Artifact Schema & Self-Consistency Validation (Slot-4 9980X uses immutable baseline dir)
@@ -35,6 +36,27 @@ jobs:
       - name: Run Generator Self-Tests
         run: |
           python3 -B tools/gen_cells.py --self-test
+
+  fec-profiles:
+    name: GCC Release FEC cap ${{ matrix.cap }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        cap: [256, 2048]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build standalone FEC with warnings as errors
+        env:
+          CC: gcc
+          CXX: g++
+          MAX_BLOCK: ${{ matrix.cap }}
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBOBCAT_MAX_BLOCK="$MAX_BLOCK" -DBOBCAT_BUILD_SOFT_DECISION=OFF \
+            -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_BUILD_TESTS=ON \
+            -DBOBCAT_WARNINGS_AS_ERRORS=ON -DBOBCAT_TEST_HOOKS=OFF
+          cmake --build build --parallel 2
+          ctest --test-dir build --no-tests=error --output-on-failure
 
   build-test-audit:
     name: ${{ matrix.name }}
@@ -149,7 +171,7 @@ jobs:
               assert "-O3" not in toks, f"Unexpected -O3 override in {fname}: {toks}"
           print(f"Verified {len(cmds)} TUs in compile_commands.json: all -O2, zero -O3.")
           PY
-      - name: Run CTest Suite (incl. 67/67 C99 ABI Adversarial Harness)
+      - name: Run CTest Suite (incl. FEC and Soft Decision ABI Harnesses)
         run: ctest --test-dir build --output-on-failure
       - name: Install LLVM Objdump on Linux ARM64 (Canonical Disassembler for audit_isa.py)
         if: ${{ matrix.audit_elf && matrix.os == 'ubuntu-24.04-arm' }}
@@ -157,7 +179,7 @@ jobs:
           if ! command -v llvm-objdump >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm
           fi
-      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (x86-64)
+      - name: Audit ISA Purity, 26+67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (x86-64)
         if: ${{ matrix.audit_elf && matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared --check-linked-elfs
@@ -167,12 +189,12 @@ jobs:
         run: |
           python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
           python3 -B -O -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
-      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (ARM64)
+      - name: Audit ISA Purity, 26+67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (ARM64)
         if: ${{ matrix.audit_elf && !matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
           python3 -B scripts/verify_patent_clean.py --source-dir . --build-dir build --require-elf
-      - name: Audit macOS Mach-O 67-Symbol BOBCAT_2.0 Exports
+      - name: Audit macOS Mach-O 26+67-Symbol BOBCAT_2.0 Exports
         if: ${{ !matrix.audit_elf && matrix.audit_shared }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared

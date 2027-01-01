@@ -1,6 +1,6 @@
 /-
   AxiomAudit.lean
-  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, BOBCAT_1.0 95/95 Closure).
+  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, BOBCAT_2.0 95/95 Closure).
   Enforces six fail-closed kernel invariants:
     1. Presence, uniqueness, `ConstantInfo.thmInfo`, and syntactic non-vacuity (`type != True`) for
        all 95 closed public theorems (`01..95` across all 11 proof modules).

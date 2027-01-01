@@ -68,10 +68,121 @@ static bool verify_reject_check_dedup_cb(const uint8_t *cand, uint32_t k_bits, v
     return false;
 }
 
+static bool reject_counted(const uint8_t *candidate, uint32_t k, void *ctx) {
+    uint32_t *calls = (uint32_t *)ctx;
+    (void)candidate;
+    (void)k;
+    ++*calls;
+    return false;
+}
+
+static void verify_decode_limits(void *ws) {
+    static const uint32_t pins[] = {64u, 1u, 63u};
+    static const uint32_t shapes[][2] = {{64u, 32u}, {512u, 511u}};
+    int8_t soft[512];
+    int16_t wide[512];
+    uint8_t mask[64] = {1}, bits[64] = {1}, out[64], saved[64];
+    bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+    bobcat_diag_t diag;
+    uint32_t i, j;
+    memset(out, 0xa5, sizeof(out));
+    memcpy(saved, out, sizeof(saved));
+    opts.known_mask = mask;
+    opts.known_bits = bits;
+    opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED | BOBCAT_FLAG_GREEDY_ONLY;
+    for (i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        /* An erasure or contradiction at a required bit cannot pass a hard check. */
+        for (j = 0; j < 64u; ++j) {
+            soft[j] = 32;
+            wide[j] = 512;
+        }
+        for (j = 0; j < 2; ++j) {
+            if (j) {
+                soft[0] = 0;
+                wide[0] = 0;
+            }
+            CHECK(bobcat_decode_soft(64, pins[i], soft, &opts, ws, 8192, out, &diag) ==
+                  BOBCAT_ERR_UNCORRECTABLE);
+            CHECK(!diag.verify_calls && !memcmp(out, saved, sizeof(out)));
+            CHECK(bobcat_decode_soft_q8(64, pins[i], wide, &opts, ws, 8192, out, &diag) ==
+                  BOBCAT_ERR_UNCORRECTABLE);
+            CHECK(!diag.verify_calls && !memcmp(out, saved, sizeof(out)));
+        }
+    }
+    memset(soft, 0, sizeof(soft));
+    memset(wide, 0, sizeof(wide));
+    opts = bobcat_decode_opts_default();
+    opts.verify_cb = reject_counted;
+    for (i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
+        const uint32_t n = shapes[i][0], k = shapes[i][1];
+        const size_t bytes = bobcat_scratch_bytes(n, k, opts.effort, opts.flags);
+        uint32_t calls = 0;
+        opts.verify_ctx = &calls;
+        for (j = 64; j <= 65; ++j) {
+            const bobcat_status_t expected =
+                j == 64 ? BOBCAT_ERR_BUDGET_EXHAUSTED : BOBCAT_ERR_REJECTED_UNVERIFIED;
+            int q8;
+            opts.max_verify_calls = j;
+            for (q8 = 0; q8 < 2; ++q8) {
+                bobcat_status_t status;
+                calls = 0;
+                status = q8 ? bobcat_decode_soft_q8(n, k, wide, &opts, ws, bytes, out, &diag)
+                            : bobcat_decode_soft(n, k, soft, &opts, ws, bytes, out, &diag);
+                CHECK(status == expected && calls == 64 && diag.verify_calls == calls);
+                CHECK(!!(diag.flags_out & BOBCAT_DIAG_FLAG_BUDGET_HIT) == (j == 64));
+                CHECK(!memcmp(out, saved, sizeof(out)));
+            }
+        }
+    }
+}
+
+static void verify_decode_aliasing(void *ws) {
+    union storage {
+        bobcat_diag_t diag;
+        uint8_t pins[64];
+        int8_t q4[512];
+        int16_t q8[512];
+    } mask, bits, frame;
+    bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+    bobcat_diag_t diag;
+    uint8_t out[64], ref_out[64], ref_diag[sizeof(diag)], ref_opts[sizeof(opts)];
+    const size_t bytes = 32768;
+    memset(&mask, 0, sizeof(mask));
+    memset(&bits, 0, sizeof(bits));
+    memset(&frame, 0, sizeof(frame));
+    memset(&diag, 0xa5, sizeof(diag));
+    memcpy(ref_diag, &diag, sizeof(diag));
+    memset(out, 0x5a, sizeof(out));
+    memcpy(ref_out, out, sizeof(out));
+    opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED | BOBCAT_FLAG_LOW_RAM_32K;
+    opts.known_mask = mask.pins;
+    opts.known_bits = bits.pins;
+    memcpy(ref_opts, &opts, sizeof(opts));
+    CHECK(bobcat_decode_soft(0, 0, frame.q4, &opts, ws, bytes, out, &diag) == BOBCAT_ERR_INVALID_ARG);
+    CHECK(!memcmp(ref_diag, &diag, sizeof(diag)));
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, &opts, ws, bytes, out, &frame.diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_soft_q8(512, 256, frame.q8, &opts, ws, bytes, out, &frame.diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_hard(512, 256, frame.pins, &opts, ws, bytes, out, &frame.diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, &opts, ws, bytes, out, &mask.diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, &opts, ws, bytes, out, &bits.diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, &opts, ws, bytes, out,
+                             (bobcat_diag_t *)(void *)&opts) == BOBCAT_ERR_OVERLAP);
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, &opts, ws, bytes,
+                             (uint8_t *)(void *)&opts, &diag) == BOBCAT_ERR_OVERLAP);
+    memcpy(ws, &opts, sizeof(opts));
+    CHECK(bobcat_decode_soft(512, 256, frame.q4, (const bobcat_decode_opts_t *)ws, ws, bytes, out,
+                             &diag) == BOBCAT_ERR_OVERLAP);
+    CHECK(!memcmp(ref_diag, &diag, sizeof(diag)) && !memcmp(out, ref_out, sizeof(out)));
+    CHECK(!memcmp(&opts, ref_opts, sizeof(opts)) && !memcmp(ws, ref_opts, sizeof(opts)));
+}
+
 int main(void) {
     static uint8_t raw_ws[524288u + 128u];
     uintptr_t aligned = ((uintptr_t)raw_ws + 63u) & ~(uintptr_t)63u;
     void *ws64 = (void *)aligned;
+
+    verify_decode_limits(ws64);
+    verify_decode_aliasing(ws64);
 
     /* 01-06. ABI metadata, enums under -fshort-enums, and status/ISA strings */
     CHECK(sizeof(bobcat_wire_t) == 4u);

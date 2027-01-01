@@ -1,6 +1,6 @@
 # How do product codes and QR symbols use two dimensions?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Proofs](06-formal-proofs-map.md) · [Implementation](../../code_math.md) · [Next — general bit FEC](08-general-bit-fec-and-list-search.md)
+[Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Proofs](06-formal-proofs-map.md) · [Implementation](../../code_math.md) · [Next — general bit FEC](08-general-bit-fec-and-list-search.md)
 
 In a turbo product code (TPC), a bit belongs to **two codes**, its row and its column. In a QR Model 2 symbol, a data module belongs to **one RS block**. The geometry tells you where to send its reading.
 

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Parameterized x86 SIMD kernels for Rectangular TPC (SSSE3 / AVX2 / AVX-512 / GFNI)
+ * Bobcat (BOBCAT_2.0) — Parameterized x86 SIMD kernels for Rectangular TPC (SSSE3 / AVX2 / AVX-512 / GFNI)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

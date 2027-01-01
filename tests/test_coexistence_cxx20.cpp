@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — C++20 Dual-Library Wrapper & Namespace Coexistence Verification
+ * Bobcat 2.0.0 — C++20 Dual-Library Wrapper & Namespace Coexistence Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -25,6 +25,12 @@
     } while (0)
 
 int main() {
+    static_assert(BOBCAT_ABI_VERSION == 0x00020000u);
+    CHECK(bobcat_abi_version() == BOBCAT_ABI_VERSION);
+    CHECK(bobcat_sd_abi_version() == bobcat_abi_version());
+    CHECK(std::strcmp(bobcat_version_string(), BOBCAT_VERSION_STRING) == 0);
+    CHECK(std::strcmp(bobcat_sd_version_string(), bobcat_version_string()) == 0);
+
     /* 1. Exercise C++20 `bobcat::*` primary Bit-FEC wrapper with lambda verifier */
     static bobcat::WorkspaceL1 fec_ws;
     static constexpr uint32_t kN = 192u;

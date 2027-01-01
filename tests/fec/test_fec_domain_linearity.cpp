@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — Full Domain, GF(2) Linearity, Rank-K Bijection & Large Frame Suite
+ * Bobcat 2.0.0 — Full Domain, GF(2) Linearity, Rank-K Bijection & Large Frame Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *

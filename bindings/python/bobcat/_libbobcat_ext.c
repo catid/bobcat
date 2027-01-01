@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Zero-allocation baseline-ISA CPython C11 bridge
+ * Bobcat (BOBCAT_2.0) — Zero-allocation baseline-ISA CPython C11 bridge
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -9,7 +9,7 @@
  *
  * Provides:
  * - Compile-time C11 _Static_assert(_Generic(...)) signature verification
- * across all 67 BOBCAT_SOFT_DECISION_1.0 C99 ABI functions and 28 ABI structs.
+ * across all 67 BOBCAT_2.0 C99 ABI functions and 28 ABI structs.
  * - Cross-platform POSIX/Win32 NativeContext, NativePlan, NativeWorkspace
  * (64B-aligned arena + mutex + PEP 3118 buffer + soft/hard workspace diag),
  * NativeVaraState, ChannelModel, VerifyPolicy, VerifyResult, HardResult,
@@ -723,7 +723,7 @@ static void *alloc_aligned_64(size_t nbytes) {
 }
 
 /* --------------------------------------------------------------------------
- * Overflow-checked size arithmetic & intrinsic BOBCAT_SOFT_DECISION_1.0 buffer dimensions
+ * Overflow-checked size arithmetic & intrinsic BOBCAT_2.0 buffer dimensions
  * -------------------------------------------------------------------------- */
 
 static int checked_mul_sz(size_t a, size_t b, size_t *out) {
@@ -1077,7 +1077,7 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
     if (self->initialized) {
         already_init = 1;
     } else {
-        st = g_fn.context_init_abi(c, (bobcat_isa_t)req_isa, flags, BOBCAT_SD_ABI_VERSION);
+        st = g_fn.context_init_abi(c, (bobcat_isa_t)req_isa, flags, BOBCAT_ABI_VERSION);
         if (st == BOBCAT_OK) {
             self->ctx = c;
             c = NULL;
@@ -3381,9 +3381,9 @@ static PyObject *py_bind_fn_table(PyObject *Py_UNUSED(self), PyObject *args) {
     memcpy(&tbl, addrs, sizeof(tbl));
 
     uint32_t abi = tbl.abi_version();
-    if (abi != BOBCAT_SD_ABI_VERSION) {
+    if (abi != BOBCAT_ABI_VERSION) {
         PyErr_Format(PyExc_RuntimeError, "BOBCAT ABI mismatch: header=0x%08x library=0x%08x",
-                     (unsigned)BOBCAT_SD_ABI_VERSION, (unsigned)abi);
+                     (unsigned)BOBCAT_ABI_VERSION, (unsigned)abi);
         return NULL;
     }
     g_fn = tbl;
@@ -6892,7 +6892,7 @@ static PyTypeObject NativeContextType = {
     .tp_itemsize = 0,
     .tp_dealloc = (destructor)NativeContext_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Thread-safe immutable BOBCAT_SOFT_DECISION_1.0 execution context.",
+    .tp_doc = "Thread-safe immutable BOBCAT_2.0 execution context.",
     .tp_methods = NativeContext_methods,
     .tp_getset = NativeContext_getset,
     .tp_init = (initproc)NativeContext_init,
@@ -6920,7 +6920,7 @@ static PyTypeObject NativeChannelModelType = {
     .tp_basicsize = sizeof(NativeChannelModelObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "4-byte BOBCAT_SOFT_DECISION_1.0 channel variance model (sigma^2 in Q20).",
+    .tp_doc = "4-byte BOBCAT_2.0 channel variance model (sigma^2 in Q20).",
     .tp_methods = NativeChannelModel_methods,
     .tp_getset = NativeChannelModel_getset,
     .tp_init = (initproc)NativeChannelModel_init,
@@ -6933,7 +6933,7 @@ static PyTypeObject NativeVerifyPolicyType = {
     .tp_basicsize = sizeof(NativeVerifyPolicyObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "40-byte BOBCAT_SOFT_DECISION_1.0 verification policy.",
+    .tp_doc = "40-byte BOBCAT_2.0 verification policy.",
     .tp_methods = NativeVerifyPolicy_methods,
     .tp_getset = NativeVerifyPolicy_getset,
     .tp_init = (initproc)NativeVerifyPolicy_init,
@@ -6946,7 +6946,7 @@ static PyTypeObject NativeVerifyResultType = {
     .tp_basicsize = sizeof(NativeVerifyResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 32-byte BOBCAT_SOFT_DECISION_1.0 verification report.",
+    .tp_doc = "Reusable 32-byte BOBCAT_2.0 verification report.",
     .tp_getset = NativeVerifyResult_getset,
     .tp_init = (initproc)NativeVerifyResult_init,
     .tp_new = PyType_GenericNew,
@@ -6958,7 +6958,7 @@ static PyTypeObject NativeHardResultType = {
     .tp_basicsize = sizeof(NativeHardResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 20-byte BOBCAT_SOFT_DECISION_1.0 hard bounded-distance / erasure decode report.",
+    .tp_doc = "Reusable 20-byte BOBCAT_2.0 hard bounded-distance / erasure decode report.",
     .tp_getset = NativeHardResult_getset,
     .tp_init = (initproc)NativeHardResult_init,
     .tp_new = PyType_GenericNew,
@@ -6970,7 +6970,7 @@ static PyTypeObject NativeResultType = {
     .tp_basicsize = sizeof(NativeResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 64-byte BOBCAT_SOFT_DECISION_1.0 verified soft-decision decode report.",
+    .tp_doc = "Reusable 64-byte BOBCAT_2.0 verified soft-decision decode report.",
     .tp_getset = NativeResult_getset,
     .tp_init = (initproc)NativeResult_init,
     .tp_new = PyType_GenericNew,
@@ -6983,7 +6983,7 @@ static PyTypeObject NativeShortBatchResultType = {
     .tp_itemsize = 0,
     .tp_as_mapping = &NativeShortBatchResult_as_mapping,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 80-byte BOBCAT_SOFT_DECISION_1.0 multi-hypothesis short-code batch report.",
+    .tp_doc = "Reusable 80-byte BOBCAT_2.0 multi-hypothesis short-code batch report.",
     .tp_methods = NativeShortBatchResult_methods,
     .tp_getset = NativeShortBatchResult_getset,
     .tp_init = (initproc)NativeShortBatchResult_init,
@@ -7009,13 +7009,13 @@ static PyTypeObject NativePlanType = {
     .tp_itemsize = 0,
     .tp_dealloc = (destructor)NativePlan_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_doc = "Thread-safe immutable 64-byte-aligned BOBCAT_SOFT_DECISION_1.0 compiled codec plan.",
+    .tp_doc = "Thread-safe immutable 64-byte-aligned BOBCAT_2.0 compiled codec plan.",
     .tp_methods = NativePlan_methods,
     .tp_getset = NativePlan_getset,
 };
 
 static PyMethodDef ext_methods[] = {
-    {"_bind_fn_table", py_bind_fn_table, METH_VARARGS, "Bind 67 BOBCAT_SOFT_DECISION_1.0 C function pointers."},
+    {"_bind_fn_table", py_bind_fn_table, METH_VARARGS, "Bind 67 BOBCAT_2.0 C function pointers."},
     {"_bind_fec_fn_table", py_bind_fec_fn_table, METH_VARARGS, "Bind 26 BOBCAT_2.0 Bit-FEC C function pointers."},
     {"fec_encode_fast", (PyCFunction)(void (*)(void))py_fec_encode_fast, METH_FASTCALL, "Zero-alloc bobcat_encode."},
     {"fec_decode_fast", (PyCFunction)(void (*)(void))py_fec_decode_fast, METH_FASTCALL, "Zero-alloc bobcat_decode_soft / bobcat_decode_hard."},
@@ -7047,7 +7047,7 @@ static PyMethodDef ext_methods[] = {
 static struct PyModuleDef ext_module = {
     PyModuleDef_HEAD_INIT,
     .m_name = "bobcat._libbobcat_ext",
-    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_2.0 & BOBCAT_SOFT_DECISION_1.0.",
+    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_2.0.",
     .m_size = -1,
     .m_methods = ext_methods,
 };

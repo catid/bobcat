@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed BOBCAT_1.0 patent & lookalike exclusion auditor (source, docs, AST tokens & compiled ELFs)."""
+"""Fail-closed BOBCAT_2.0 patent & lookalike exclusion auditor (source, docs, AST tokens & compiled ELFs)."""
 
 from __future__ import annotations
 
@@ -825,7 +825,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"SELF-TEST FAILURE: {exc}", file=sys.stderr)
         return 1
 
-    ap = argparse.ArgumentParser(description="Fail-closed BOBCAT_1.0 patent & lookalike exclusion scanner.")
+    ap = argparse.ArgumentParser(description="Fail-closed BOBCAT_2.0 patent & lookalike exclusion scanner.")
     ap.add_argument("--source-dir", type=Path, default=Path(__file__).resolve().parent.parent)
     ap.add_argument("--build-dir", type=Path, default=None)
     ap.add_argument("--require-elf", action="store_true")

@@ -1612,7 +1612,7 @@ fn main() {
         );
     }
 
-    // 2. Companion BOBCAT_SOFT_DECISION_1.0 Standards Suite (`src/soft_decision`)
+    // 2. Companion BOBCAT_2.0 Standards Suite (`src/soft_decision`)
     let mut sd_core_sources: Vec<String> = Vec::new();
     let mut sd_simd_tus: Vec<SimdTu> = Vec::new();
     if build_soft_decision {

@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — C++20 `bobcat.hpp` Wrapper, Zero-Heap Allocation & Thread-Safety Test
+ * Bobcat 2.0.0 — C++20 `bobcat.hpp` Wrapper, Zero-Heap Allocation & Thread-Safety Test
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

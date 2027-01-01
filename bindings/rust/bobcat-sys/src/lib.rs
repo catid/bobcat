@@ -1,5 +1,5 @@
 //! Low-level C99 FFI bindings to all 26 `BOBCAT_2.0` Bit-FEC exports in `include/bobcat/bobcat.h`
-//! and (with the default `soft-decision` feature) all 67 `BOBCAT_SOFT_DECISION_1.0` exports in
+//! and (with the default `soft-decision` feature) all 67 `BOBCAT_2.0` exports in
 //! `include/bobcat/soft_decision.h`.
 #![allow(non_camel_case_types)]
 #![allow(clippy::missing_safety_doc)]
@@ -11,10 +11,6 @@ pub const BOBCAT_VERSION_MAJOR: u32 = 2;
 pub const BOBCAT_VERSION_MINOR: u32 = 0;
 pub const BOBCAT_VERSION_PATCH: u32 = 0;
 pub const BOBCAT_ABI_VERSION: u32 = 0x0002_0000;
-pub const BOBCAT_SD_ABI_VERSION: u32 = 0x0001_0000;
-pub const BOBCAT_SD_VERSION_MAJOR: u32 = 1;
-pub const BOBCAT_SD_VERSION_MINOR: u32 = 0;
-pub const BOBCAT_SD_VERSION_PATCH: u32 = 0;
 pub const BOBCAT_WORKSPACE_ALIGN: usize = 64;
 pub const BOBCAT_MAX_N_BITS: u32 = 65536;
 pub const BOBCAT_DEFAULT_VERIFY_CALLS: u32 = 64;
@@ -745,7 +741,7 @@ pub fn enforce_fec_abi_link_guard() {
 static ABI_GUARD_VERIFIED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Forces a guaranteed live link-time dependency on `bobcat_context_init_abi` (`BOBCAT_SOFT_DECISION_1.0`).
+/// Forces a guaranteed live link-time dependency on `bobcat_context_init_abi` (`BOBCAT_2.0`).
 #[cfg(feature = "soft-decision")]
 #[inline]
 pub fn enforce_abi_link_guard() {
@@ -756,7 +752,7 @@ pub fn enforce_abi_link_guard() {
                 core::ptr::null_mut(),
                 BOBCAT_ISA_SCALAR,
                 0,
-                BOBCAT_SD_ABI_VERSION,
+                BOBCAT_ABI_VERSION,
             )
         };
         ABI_GUARD_VERIFIED.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -780,7 +776,7 @@ pub unsafe fn bobcat_context_init(
     requested: bobcat_isa_t,
     flags: u32,
 ) -> bobcat_status_t {
-    unsafe { bobcat_context_init_abi(out, requested, flags, BOBCAT_SD_ABI_VERSION) }
+    unsafe { bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION) }
 }
 
 #[inline]
@@ -963,7 +959,7 @@ extern "C" {
 }
 
 // --------------------------------------------------------------------------
-// Companion BOBCAT_SOFT_DECISION_1.0 Classical Standards C99 Exports (67)
+// Companion BOBCAT_2.0 Classical Standards C99 Exports (67)
 // --------------------------------------------------------------------------
 #[cfg(feature = "soft-decision")]
 extern "C" {

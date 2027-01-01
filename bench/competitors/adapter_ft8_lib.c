@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Out-of-Tree Benchmark Adapter for kgoba/ft8_lib
+ * Bobcat (BOBCAT_2.0) — Out-of-Tree Benchmark Adapter for kgoba/ft8_lib
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -228,7 +228,7 @@ theorem sol_65_osd_byte_dp_tail_conservative : Challenge.stmt_65_osd_byte_dp_tai
 theorem sol_66_wava_second_path_gap_ml : Challenge.stmt_66_wava_second_path_gap_ml := by
   exact @BobcatBounds.wava_second_path_gap_ml
 
-/-! ### 11. `BOBCAT_1.0` `BobcatBounds/TPC.lean` (IDs `67..71`) -/
+/-! ### 11. `BOBCAT_2.0` `BobcatBounds/TPC.lean` (IDs `67..71`) -/
 
 theorem sol_67_ebch_t2_quadratic_locator_iff : Challenge.stmt_67_ebch_t2_quadratic_locator_iff := by
   exact @BobcatBounds.ebch_t2_quadratic_locator_iff

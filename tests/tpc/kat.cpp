@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Exhaustive 1D Chien-free eBCH & 2D TPC KAT + regression suite
+ * Bobcat (BOBCAT_2.0) — Exhaustive 1D Chien-free eBCH & 2D TPC KAT + regression suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

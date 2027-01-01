@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Multi-hypothesis short-code batch, coset/polarity, LLR stacker & encoder symmetry tests
+ * Bobcat (BOBCAT_2.0) — Multi-hypothesis short-code batch, coset/polarity, LLR stacker & encoder symmetry tests
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

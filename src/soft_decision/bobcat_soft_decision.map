@@ -1,4 +1,4 @@
-BOBCAT_SOFT_DECISION_1.0 {
+BOBCAT_2.0 {
   global:
     bobcat_adsb_decode;
     bobcat_adsb_encode;

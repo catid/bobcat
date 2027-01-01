@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Algorithmic Soundness, Cross-ISA & Sensitivity Suite
+ * Bobcat (BOBCAT_2.0) — Algorithmic Soundness, Cross-ISA & Sensitivity Suite
  * 1. Support-Conditioned MDS Partition Bounds (Eq. 5 DP + Eq. 7 Fast-Cert + 1-Word BDD Fast-Path)
  * 2. Binary-Rank Eq. 16 Linear Product-Code Certificate (Stage-1 SIMD Pre-Filter + Stage-2 Fallback)
  * 3. 16-Entry Block-Exp Turyn Partition & 416 B 52-Limb Exact Multi-Look Accumulator

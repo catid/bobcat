@@ -1,11 +1,11 @@
 //! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_2.0` + companion
-//! `BOBCAT_SOFT_DECISION_1.0`).
+//! `BOBCAT_2.0`).
 //!
 //! - **Primary `BOBCAT_2.0` Arbitrary-`(n, k)` Bit-FEC (`26` C99 exports, always available):**
 //!   Stateless, zero-allocation LSB-first bit-level encoder and Q4 (`i8`) soft/hard decoder
 //!   covering `1 <= k <= n <= 65,536` bits with 64-byte-aligned [`FecScratch`], plus
 //!   opt-in Layer-2 channel and `Sip40` authenticated framing helpers.
-//! - **Companion `BOBCAT_SOFT_DECISION_1.0` Classical Standards (`67` C99 exports, enabled by
+//! - **Companion `BOBCAT_2.0` Classical Standards (`67` C99 exports, enabled by
 //!   default `soft-decision` feature):** RS1B, Golay/Short, Viterbi/WAVA, MLSE, OSD, HF LDPC,
 //!   VARA HF HARQ, BLE Coded, EPC Gen2 RFID, Rectangular eBCH TPC, QR Model 2, and standalone
 //!   posterior verification ([`soft_decision`]).
@@ -20,7 +20,7 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 pub use sys::{
-    bobcat_plan_info_t as FecPlanInfo, BOBCAT_SD_ABI_VERSION,
+    bobcat_plan_info_t as FecPlanInfo,
     BOBCAT_WIRE_INVALID, BOBCAT_WIRE_IDENTITY, BOBCAT_WIRE_REPETITION, BOBCAT_WIRE_SPC,
     BOBCAT_WIRE_FWHT, BOBCAT_WIRE_ALGEBRAIC, BOBCAT_WIRE_TRELLIS, BOBCAT_WIRE_RATES, BOBCAT_WIRE_HIGH,
     BOBCAT_ABI_VERSION, BOBCAT_DEFAULT_VERIFY_CALLS, BOBCAT_DIAG_FLAG_BUDGET_HIT,

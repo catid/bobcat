@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 · Decoder architecture and worked examples
+# Bobcat 2.0.0 · Decoder architecture and worked examples
 
 ## Choosing the wire
 

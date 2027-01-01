@@ -1,12 +1,12 @@
 /*
- * Bobcat (BOBCAT_1.0) — Multi-threaded Holdout H1 Cell Calibration Runner
+ * Bobcat (BOBCAT_2.0) — Multi-threaded Holdout H1 Cell Calibration Runner
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Runs N >= 3,000,000 (10,000,000 for B > 10, 18,000,000 for F >= 24 VARA_HF) independent
  * holdout BPSK AWGN H1 trials per registered observation cell using an untruncated
  * double-precision Box-Muller Gaussian sampler (53-bit IEEE-754 uniform mantissas -> +-8.65 sigma
- * tail reach) and the real BOBCAT_1.0 decoder entry points, emitting raw empirical counts and
+ * tail reach) and the real BOBCAT_2.0 decoder entry points, emitting raw empirical counts and
  * runtime-verified canonical experiment_sha256 digests for tools/gen_cells.py --ingest.
  */
 

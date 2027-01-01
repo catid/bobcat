@@ -1,4 +1,4 @@
-# `purrfec-bobcat` — Safe Rust Bindings for Bobcat 1.0.0
+# `purrfec-bobcat` — Safe Rust Bindings for Bobcat 2.0.0
 
 Add `purrfec-bobcat` to your `Cargo.toml` and import `purrfec_bobcat` in Rust code.
 
@@ -6,7 +6,7 @@ Add `purrfec-bobcat` to your `Cargo.toml` and import `purrfec_bobcat` in Rust co
 
 Choose 1 ≤ k_bits ≤ n_bits ≤ 65,536 and pack the message low bit first. Give the decoder one Q4 `i8` reading per wire bit. Positive favors zero, negative favors one and zero means erasure.
 
-The `BOBCAT_1.0` decoder reuses 64-byte-aligned `FecScratch` storage. Choose 32 KiB (`DecodeOpts::new().low_ram_32k()`), 8 KiB clean-link pre-pass (`DecodeOpts::new().greedy_only()`), or 512 KiB and keep one scratch area per active call.
+The `BOBCAT_2.0` decoder reuses 64-byte-aligned `FecScratch` storage. Choose 32 KiB (`DecodeOpts::new().low_ram_32k()`), 8 KiB clean-link pre-pass (`DecodeOpts::new().greedy_only()`), or 512 KiB and keep one scratch area per active call.
 
 For a fixed shape, check `wire_fingerprint(n_bits, k_bits)` and create a reusable `FecPlan::new(n_bits, k_bits)?`. The plan and scratch allocate aligned storage when constructed. The plan’s `encode` and `decode_soft` methods reuse that storage and write into caller buffers.
 
@@ -73,6 +73,6 @@ For application-defined CRC, MAC, or header checks, pass a Rust closure to `deco
 
 ## Companion classical standards (`soft_decision`)
 
-The default `soft-decision` feature exposes the 67-export `BOBCAT_SOFT_DECISION_1.0` library through `purrfec_bobcat::soft_decision`. Use `Context`, `Plan` and `Workspace` for standard formats including Reed–Solomon, Golay, Viterbi, LDPC, BLE, RFID and QR.
+The default `soft-decision` feature exposes the 67-export `BOBCAT_2.0` library through `purrfec_bobcat::soft_decision`. Use `Context`, `Plan` and `Workspace` for standard formats including Reed–Solomon, Golay, Viterbi, LDPC, BLE, RFID and QR.
 
-Set `default-features = false` to compile and link only the standalone `23`-symbol `BOBCAT_1.0` core.
+Set `default-features = false` to compile and link only the standalone `23`-symbol `BOBCAT_2.0` core.

@@ -1,11 +1,11 @@
-# `purrfec-bobcat-sys` — Raw C99 FFI Bindings for Bobcat 1.0.0
+# `purrfec-bobcat-sys` — Raw C99 FFI Bindings for Bobcat 2.0.0
 
-Use this crate to call the two C99 interfaces of [Bobcat 1.0.0](https://github.com/catid/bobcat) from Rust. It declares the native records, constants and functions.
+Use this crate to call the two C99 interfaces of [Bobcat 2.0.0](https://github.com/catid/bobcat) from Rust. It declares the native records, constants and functions.
 
 | Header | Availability | C99 symbols | Entry points |
 | --- | --- | ---: | --- |
-| `bobcat/bobcat.h` | Always enabled | 23 · `BOBCAT_1.0` | `bobcat_encode`, `bobcat_decode_soft`, `bobcat_decode_hard`, scratch sizing and framing |
-| `bobcat/soft_decision.h` | Default feature `soft-decision` | 67 · `BOBCAT_SOFT_DECISION_1.0` | Contexts, plans, standard codecs and `bobcat_verify` |
+| `bobcat/bobcat.h` | Always enabled | 23 · `BOBCAT_2.0` | `bobcat_encode`, `bobcat_decode_soft`, `bobcat_decode_hard`, scratch sizing and framing |
+| `bobcat/soft_decision.h` | Default feature `soft-decision` | 67 · `BOBCAT_2.0` | Contexts, plans, standard codecs and `bobcat_verify` |
 
 For safe borrowed slices, 64-byte-aligned `FecScratch` / `Workspace`, and `Result` wrappers, use [`purrfec-bobcat`](../bobcat/README.md).
 

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — M3-A LDPC_HF 7-ISA Bit-Exact Parity & Section 5.4 AWGN Sensitivity Suite
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF 7-ISA Bit-Exact Parity & Section 5.4 AWGN Sensitivity Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

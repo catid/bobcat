@@ -5,7 +5,7 @@ import BobcatBounds.Verify
 import BobcatBounds.OSD
 
 /-!
-  BobcatBounds/TPC.lean — `BOBCAT_1.0` Turbo Product Code (`eBCH` Chase-Pyndiah + Dual-Tail VTC)
+  BobcatBounds/TPC.lean — `BOBCAT_2.0` Turbo Product Code (`eBCH` Chase-Pyndiah + Dual-Tail VTC)
   and QR Model 2 Multi-Block De-Interleaving & Atomic Commit Proofs (`Theorems 67..71`):
     - 67 `ebch_t2_quadratic_locator_iff`
     - 68 `tpc_product_distance_36`

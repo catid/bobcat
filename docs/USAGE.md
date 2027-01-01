@@ -1,4 +1,4 @@
-# Bobcat 1.0.0 bit FEC guide
+# Bobcat 2.0.0 bit FEC guide
 
 Start with two numbers. **n** is the number of bits you can transmit, and **k** is the number you want back, including any check bits you supply. Both endpoints agree on these sizes before transmission.
 
@@ -20,7 +20,7 @@ For the JavaScript bindings, run `WASM_RELAXED_SIMD=ON bash scripts/build_wasm.s
 
 ## Build and link
 
-The [C99 API](../include/bobcat/bobcat.h) has [23 exports](../abi/exports.txt) under `BOBCAT_1.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
+The [C99 API](../include/bobcat/bobcat.h) has [23 exports](../abi/exports.txt) under `BOBCAT_2.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

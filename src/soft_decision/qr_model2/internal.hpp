@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — Internal entry points for ISO/IEC 18004 QR Model 2 Helper
+ * Bobcat (BOBCAT_2.0) — Internal entry points for ISO/IEC 18004 QR Model 2 Helper
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

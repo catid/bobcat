@@ -9,7 +9,7 @@
  *      Chase/list escalation, fail-closed non-mutation, and Layer-2 `boxplus` (65,536-pair
  *      FNV-1a = 0x836152349828b74b), `combineXor`, `glareFilter`, and `sip40Seal/Open`.
  *   2. Companion `bobcat_soft_decision_{simd128,scalar}.wasm`: 0 WASM imports, exact 67/67
- *      `BOBCAT_SOFT_DECISION_1.0` C99 ABI exports (`abi/soft_decision_exports.txt`), normative
+ *      `BOBCAT_2.0` C99 ABI exports (`abi/soft_decision_exports.txt`), normative
  *      KATs & 100% bit-exact parity across all 8 classical standards subsystems.
  *
  * Usage: node bindings/wasm/test_node.mjs <build_wasm_dir>
@@ -20,7 +20,6 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   BOBCAT_ABI_VERSION,
-  BOBCAT_SD_ABI_VERSION,
   BOBCAT_DEFAULT_VERIFY_CALLS,
   BOBCAT_EXPERIMENTAL_ADSB,
   BOBCAT_LOG_ZERO,
@@ -161,11 +160,19 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
     } };
     out.u8.fill(0xa5);
     const untouched = out.u8.slice();
-    for (const verifyFn of [async () => false, () => 1, () => ""]) {
+    let thenCalls = 0;
+    for (const verifyFn of [
+      async () => false,
+      async () => { throw new Error("invalid async verifier"); },
+      () => ({ then() { thenCalls++; } }),
+      () => 1,
+      () => "",
+    ]) {
       assert.throws(() => plan.decodeSoftQ8(llr, ws, out, { flags, verifyFn, maxVerifyCalls: 1 }),
                     /synchronous boolean/);
       assert.deepEqual(out.u8, untouched);
     }
+    assert.equal(thenCalls, 0);
     for (const value of [null, undefined]) {
       let caught = false;
       try {
@@ -472,7 +479,7 @@ const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname)
 }
 
 // ============================================================================
-// 1. Companion BOBCAT_SOFT_DECISION_1.0 (67-symbol Classical Standards) Suite
+// 1. Companion BOBCAT_2.0 (67-symbol Classical Standards) Suite
 // ============================================================================
 assert.equal(softDecision.loadBobcatSoftDecisionWasm, loadBobcatSoftDecisionWasm);
 const simdBytes = fs.readFileSync(simdPath);
@@ -481,7 +488,7 @@ const scalarBytes = fs.readFileSync(scalarPath);
 const simdMod = new WebAssembly.Module(simdBytes);
 const scalarMod = new WebAssembly.Module(scalarBytes);
 
-// Zero imports & exact 67/67 BOBCAT_SOFT_DECISION_1.0 C99 ABI + malloc + free exports.
+// Zero imports & exact 67/67 BOBCAT_2.0 C99 ABI + malloc + free exports.
 assert.deepEqual(WebAssembly.Module.imports(simdMod), [], "bobcat_soft_decision_simd128.wasm must have 0 imports");
 assert.deepEqual(WebAssembly.Module.imports(scalarMod), [], "bobcat_soft_decision_scalar.wasm must have 0 imports");
 
@@ -494,7 +501,7 @@ const manifestSyms = fs.readFileSync(path.join(repoRootDir, "abi/soft_decision_e
   .filter((l) => l.length > 0)
   .sort();
 const wasmBobcatSyms = simdExports.filter((n) => n.startsWith("bobcat_")).sort();
-assert.equal(manifestSyms.length, 67, "abi/soft_decision_exports.txt must contain exact 67 BOBCAT_SOFT_DECISION_1.0 symbols");
+assert.equal(manifestSyms.length, 67, "abi/soft_decision_exports.txt must contain exact 67 BOBCAT_2.0 symbols");
 assert.deepEqual(wasmBobcatSyms, manifestSyms, "WASM bobcat_* exports must match abi/soft_decision_exports.txt 1:1");
 const bobcatFnCount = wasmBobcatSyms.length;
 assert.ok(simdExports.includes("malloc") && simdExports.includes("free") && simdExports.includes("memory"));
@@ -502,10 +509,10 @@ assert.ok(simdExports.includes("malloc") && simdExports.includes("free") && simd
 const simd = await loadBobcatSoftDecisionWasm(simdMod);
 const scalar = await loadBobcatSoftDecisionWasm(scalarMod);
 
-assert.equal(simd.abiVersion, BOBCAT_SD_ABI_VERSION);
-assert.equal(scalar.abiVersion, BOBCAT_SD_ABI_VERSION);
-assert.equal(simd.version, "1.0.0");
-assert.equal(scalar.version, "1.0.0");
+assert.equal(simd.abiVersion, BOBCAT_ABI_VERSION);
+assert.equal(scalar.abiVersion, BOBCAT_ABI_VERSION);
+assert.equal(simd.version, "2.0.0");
+assert.equal(scalar.version, "2.0.0");
 assert.equal(simd.workspaceAlignment, BOBCAT_WORKSPACE_ALIGN);
 assert.equal(simd.detectedIsa, BobcatIsa.WASM_SIMD128, "SIMD128 build must detect BOBCAT_ISA_WASM_SIMD128 (8)");
 assert.equal(scalar.detectedIsa, BobcatIsa.SCALAR, "Scalar build must detect BOBCAT_ISA_SCALAR (1)");
@@ -514,7 +521,7 @@ assert.equal(scalar.isaName(scalar.detectedIsa), "Scalar");
 
 console.log(
   `[Bobcat SD WASM] Loaded zero-import reactor modules: bobcat_soft_decision_simd128.wasm (${simdBytes.length.toLocaleString()} B, ISA=${simd.detectedIsa} ${simd.isaName(simd.detectedIsa)}) ` +
-  `& bobcat_soft_decision_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/67 BOBCAT_SOFT_DECISION_1.0`
+  `& bobcat_soft_decision_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/67 BOBCAT_2.0`
 );
 
 function getBitMsb(u8, bitIdx) {
@@ -1598,7 +1605,7 @@ for (const r of benchRows) {
 
 
 // ============================================================================
-// 4. BOBCAT_SOFT_DECISION_1.0 Subsystems 9 & 10 (TPC + QR-Model2 SIMD128 == Scalar Parity)
+// 4. BOBCAT_2.0 Subsystems 9 & 10 (TPC + QR-Model2 SIMD128 == Scalar Parity)
 // ============================================================================
 {
   // 9. TPC 128x128+CRC32C hard & soft 3x3 stopping-set recovery (SIMD128 vs Scalar bit-exact)
@@ -1702,7 +1709,6 @@ async function runHostileWasmContractSuite() {
     assert.ok(dtsText.includes(fnName), `bobcat.d.ts missing declaration for ${fnName}`);
   }
   assert.match(commonHdrText, /#define\s+BOBCAT_ABI_VERSION\s+0x00020000u/);
-  assert.match(commonHdrText, /#define\s+BOBCAT_SD_ABI_VERSION\s+0x00010000u/);
   assert.match(fecHdrText, /BOBCAT_EFFORT_ULTRA_FAST\s*=\s*0/);
   assert.match(sdHdrText, /BOBCAT_CODEC_QR_MODEL2\s*=\s*12u/);
   assert.equal(BobcatEffort.ULTRA_FAST, 0);

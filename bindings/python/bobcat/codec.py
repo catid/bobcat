@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Safe Pythonic & zero-hot-allocation codec wrappers for BOBCAT_SOFT_DECISION_1.0."""
+"""Safe Pythonic & zero-hot-allocation codec wrappers for BOBCAT_2.0."""
 
 from __future__ import annotations
 
@@ -240,7 +240,7 @@ _CONTEXT_INIT_LOCK = threading.Lock()
 
 
 class Context:
-    """Immutable thread-safe BOBCAT_SOFT_DECISION_1.0 execution context."""
+    """Immutable thread-safe BOBCAT_2.0 execution context."""
 
     __slots__ = ("_native",)
 
@@ -423,7 +423,7 @@ class Context:
 
 
 class Plan:
-    """Thread-safe immutable precompiled BOBCAT_SOFT_DECISION_1.0 codec plan (exports 10..15)."""
+    """Thread-safe immutable precompiled BOBCAT_2.0 codec plan (exports 10..15)."""
 
     __slots__ = ("_native", "_default_policy")
 
