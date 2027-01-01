@@ -1,6 +1,6 @@
 # Which claims can I check in Lean?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 95 statements and proofs](../../proofs/bobcat_bounds/README.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [LDPC and HARQ](05-ldpc-and-harq.md) · [Next — TPC and QR](07-tpc-and-qr-model2.md) · [All 95 statements and proofs](../../proofs/bobcat_bounds/README.md)
 
 A hard M17 decoder can correct any three errors. In the [worked example](../../codec_details.md), it changes three bits and delivers the wrong message. Is that a contradiction?
 
@@ -25,6 +25,8 @@ Lean checks 95 statements across eleven proof modules. Each applies to the defin
 | When may the receiver write data or an ACK? | [Commit](../../proofs/bobcat_bounds/BobcatBounds/Commit.lean) 62–64 | [Output contract](../SOFT_DECISION.md) |
 | What does product distance imply? How do QR blocks interleave? | [TPC](../../proofs/bobcat_bounds/BobcatBounds/TPC.lean) 67–71 | [TPC and QR](07-tpc-and-qr-model2.md) |
 | How do dispatch, workspace limits, cyclic parity, fixed-point tables and whitening work? | [Unified](../../proofs/bobcat_bounds/BobcatBounds/Unified.lean) 72–95 | [Model and scope](../../proofs/bobcat_bounds/README.md#which-unified-codec-properties-are-checked) |
+
+Statement 72 relates the model’s seven regions to its priority function. Tag `5` groups nonboundary shapes at lengths 641–2,048 with `k ≤ 256`. The [compiled selector](../../src/fec/internal.hpp) also tests `3k ≤ n` before using the extended trellis. See [frame selection](08-general-bit-fec-and-list-search.md#frame-selection) for the implementation.
 
 ## 2. What does a decoding theorem establish?
 

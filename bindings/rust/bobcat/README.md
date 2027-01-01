@@ -1,4 +1,4 @@
-# `purrfec-bobcat` — Safe Zero-Allocation Rust Bindings for Bobcat 1.0.0
+# `purrfec-bobcat` — Safe Rust Bindings for Bobcat 1.0.0
 
 Add `purrfec-bobcat` to your `Cargo.toml` and import `purrfec_bobcat` in Rust code.
 
@@ -7,6 +7,8 @@ Add `purrfec-bobcat` to your `Cargo.toml` and import `purrfec_bobcat` in Rust co
 Choose 1 ≤ k_bits ≤ n_bits ≤ 65,536 and pack the message low bit first. Give the decoder one Q4 `i8` reading per wire bit. Positive favors zero, negative favors one and zero means erasure.
 
 The `BOBCAT_1.0` decoder reuses 64-byte-aligned `FecScratch` storage. Choose 32 KiB (`DecodeOpts::new().low_ram_32k()`), 8 KiB clean-link pre-pass (`DecodeOpts::new().greedy_only()`), or 512 KiB and keep one scratch area per active call.
+
+For a fixed shape, check `wire_fingerprint(n_bits, k_bits)` and create a reusable `FecPlan::new(n_bits, k_bits)?`. The plan and scratch allocate aligned storage when constructed. The plan’s `encode` and `decode_soft` methods reuse that storage and write into caller buffers.
 
 ### Authenticated soft decode with `Sip40` or custom verifier
 
@@ -57,7 +59,7 @@ fn main() -> purrfec_bobcat::Result<()> {
 }
 ```
 
-For application-defined CRC, MAC, or header checks, pass a Rust closure to `decode_soft_with` or `decode_hard_with`. On any rejection or error, `msg_out` is guaranteed untouched.
+For application-defined CRC, MAC, or header checks, pass a Rust closure to `decode_soft_with` or `decode_hard_with` and leave Sip40 unset. On any rejection or error, `msg_out` is guaranteed untouched.
 
 ### Layer-2 channel helpers
 
@@ -66,7 +68,7 @@ For application-defined CRC, MAC, or header checks, pass a Rust closure to `deco
 | `boxplus_q4_i8`, `boxplus_q4_array` | Combine two readings into evidence about their XOR |
 | `combine_xor_q4` | Combine direct readings with an XOR relay and a known partner word |
 | `glare_filter_q4` | Convert Q3 `i16` samples to Q4 `i8` readings and suppress saturated observations |
-| `glare_filter_quads224_q4` | Spatial `2×2`-quad Bayesian Q3 `i16` → Q4 `i8` glare filter over `4..=224` symbols |
+| `glare_filter_quads224_q4` | Spatial `2×2`-quad Bayesian Q3 `i16` → Q4 `i8` glare filter over `4..=224` symbols in complete groups of four |
 | `sip40_seal`, `sip40_open`, `sip40_verify` | Whiten a frame and generate or check its 40-bit SipHash-2-4 tag |
 
 ## Companion classical standards (`soft_decision`)

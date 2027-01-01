@@ -1,6 +1,6 @@
 # How do you search a short block?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Code and storage](../../code_math.md) · [Previous — Reed–Solomon](02-rs1b-and-qr-headers.md) · [Next — Trellises](04-viterbi-wava-and-mlse.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Code and storage](../../code_math.md) · [Reed–Solomon](02-rs1b-and-qr-headers.md) · [Next — Trellises](04-viterbi-wava-and-mlse.md)
 
 A QR format strip has 32 possible messages. An M17 Golay word has 4,096. A POCSAG word has 2,097,152.
 
@@ -181,7 +181,7 @@ The hard decoder has no orientation flag. For profiles without complement symmet
 <details>
 <summary>Does reporting each look require a second search?</summary>
 
-The receiver reads the batch once and re-evaluates the saved winning look. The ordinary path keeps two reductions, one for all looks so far and one excluding the current winner. When a new winner arrives, the previous full reduction becomes the new exclusion reduction.
+The receiver reads the batch once and re-evaluates the saved winning look. The ordinary path keeps two reductions, one for all looks so far and one excluding the current winner. When a new winner arrives, the full reduction up to that point excludes the new winner.
 
 The M17 Turyn path accumulates upward-bounded weights in 52 base-2³² limbs and subtracts the selected look's contribution at the end. Neither path stores all input LLRs.
 
@@ -216,7 +216,7 @@ After order one the unseen word must already pay 120 at the pivots. The 56-cost 
 
 Order $`q`$ visits at most $`\sum_{w=0}^{\min(q,k)}\binom{k}{w}`$ words. A **shell** consists of the choices changing exactly $`w`$ hard pivot bits.
 
-Within a fixed-weight reflected Gray ordering, adjacent choices drop one row and add another. Two row XORs therefore update the previous word.
+Within a fixed-weight reflected Gray ordering, adjacent choices drop one row and add another. Two row XORs therefore update the running word.
 
 | `BOBCAT_OSD_` preset | Bits (n, k) | Construction | Through order 2 | Through order 3 |
 | --- | --- | --- | ---: | ---: |

@@ -7,21 +7,21 @@ Bobcat builds [separate translation units](cmake/BobcatISA.cmake) for each vecto
 | [Bit FEC](include/bobcat/bobcat.h) | Scalar, SSSE3, AVX2, AVX-512BW, NEON and WebAssembly SIMD128 |
 | [Companion](include/bobcat/soft_decision.h) | The same six plus AVX2 with GFNI and AVX-512 with GFNI |
 
-The [automatic selector](include/bobcat/common.h) chooses an available implementation. On Linux AArch64, `-DBOBCAT_SVE2=ON` enables [additional kernels](src/bobcat_sve2.hpp) guarded by hardware capability checks within the native path.
+The [automatic selector](include/bobcat/common.h) chooses an available implementation. On Linux AArch64, `-DBOBCAT_SVE2=ON` enables [additional ARMv9 SVE2 kernels](src/bobcat_sve2.hpp) guarded by hardware capability checks within the NEON path. They accelerate selected trellis forward steps, half-rate parity tests and high-rate decisions. Both `BOBCAT_SVE2` and `BOBCAT_WASM_RELAXED_SIMD` default to `OFF`.
 
 ## Bit FEC kernels
 
 The [dispatcher](src/fec/api.cpp) checks the selected implementation before entering a kernel. The x86 variants use SSSE3, AVX2 and AVX-512F+BW+VL. SSSE3 supplies comparisons and shuffles for operations that have dedicated instructions in SSE4.1. Native ARM uses the ARMv8.0-A NEON baseline. The [freestanding build](scripts/build_freestanding.sh) links SIMD128 code, memory routines and the C exports into one module.
 
-The [folded trellis](src/fec/detail/fec_rate_decode.inl) handles 17–160 message bits in frames above 2,048 bits. AVX2, AVX-512BW, NEON and SIMD128 process groups of states in the backward pass. The decoder records the winning branch and the cost of taking the other branch.
+The [folded trellis](src/fec/detail/fec_rate_decode.inl) handles 17–160 message bits in frames above 2,048 bits. In full memory, `FoldedSearch::narrow` processes groups of states with AVX2, AVX-512BW, NEON or WebAssembly SIMD128. It requires a null known-bit mask and a sum of absolute folded readings no greater than 32,767. Otherwise the backward pass uses wider costs. The decoder records the winning branch and the cost of taking the other branch.
 
-For single parity, [`spc_planes`](src/fec/detail/fec_unified.inl) packs signs from eight planes and rotates each byte to undo the wire stride. It handles soft input at power-of-two lengths of at least 4,096 bits with no pinned bits and with greedy mode off. If the verifier rejects that proposal, the general search skips it.
+For single parity, [`spc_planes`](src/fec/detail/fec_unified.inl) packs signs from eight planes and rotates each byte to undo the wire stride. It handles SSSE3, AVX2, AVX-512BW, NEON and SIMD128 soft input at power-of-two lengths of at least 4,096 bits with a null known-bit mask and with greedy mode off. If the verifier rejects that proposal, the general search skips it.
 
-The [measurement record](CODE_MANIFEST.md) distinguishes the linked ISA auditor from the additional stack-access scan. The [transcript probe](tests/fec/frame_probe.cpp) records the bytes and order of every callback after an exact clean round trip.
+The [ISA auditor](scripts/audit_isa.py) checks the emitted instructions in objects and linked binaries. The [transcript probe](tests/fec/frame_probe.cpp) records the bytes and order of every callback after an exact clean round trip.
 
 ### WebAssembly builds
 
-[`scripts/build_wasm.sh`](scripts/build_wasm.sh) builds scalar and SIMD128 modules for both libraries. Set `WASM_RELAXED_SIMD=ON` to include `relaxed_simd128` via the `BOBCAT_WASM_RELAXED_SIMD` CMake switch. All three tiers run without host imports.
+[`scripts/build_wasm.sh`](scripts/build_wasm.sh) builds scalar and SIMD128 modules for both libraries. Set `WASM_RELAXED_SIMD=ON` to include `relaxed_simd128` via the `BOBCAT_WASM_RELAXED_SIMD` CMake switch. All three tiers run without host imports. The [Bit-FEC Relaxed SIMD path](src/fec/bobcat_fec_wasm_simd128.inl) uses relaxed swizzles for four-bit indices and relaxed lane selection for whole-byte masks.
 
 For an application that only needs the 224-bit AirGap profiles, the [freestanding builder](scripts/build_freestanding.sh) can limit the bit library to the convolutional regime through 256 bits. The [probe](tests/fec/freestanding_probe.js) checks round trips and reports the module size in bytes after Brotli compression at quality 11.
 
@@ -31,7 +31,12 @@ BOBCAT_MAX_BLOCK=256 BOBCAT_ENABLE_REGIME_SHORT=OFF BOBCAT_ENABLE_REGIME_LDPC=OF
 node tests/fec/freestanding_probe.js build-compact/bobcat.wasm simd128 0100
 ```
 
-The builder uses `-O3` by default. Set `BOBCAT_WASM_SIZE=1` on the build command to measure `-Oz` with the same probe.
+With Clang and LLD 20.1.8 and Node.js 24.8.0 the AirGap SIMD128 build produced these sizes. Both modules had zero imports and 23 function exports. Both passed 24 round trips across 224/104 and 224/168. Set `BOBCAT_WASM_SIZE=1` on the build command for `-Oz`.
+
+| Optimization | Module bytes | Brotli quality 11 bytes |
+| --- | ---: | ---: |
+| `-O3` (default) | 111,394 | 38,746 |
+| `-Oz` | 83,186 | 32,495 |
 
 ## Companion kernels
 
@@ -97,7 +102,7 @@ An **add–compare–select** (ACS) operation adds each branch cost to its prede
 
 With eight states, new states 0 and 1 both come from 0 or 4. States 2 and 3 come from 1 or 5.
 
-Consider four destinations of a K = 4 encoder with masks `0x0f` and `0x0d`. The previous metrics are 1, 4, 5 and 0 for states 0, 1, 4 and 5.
+Consider four destinations of a K = 4 encoder with masks `0x0f` and `0x0d`. The incoming metrics are 1, 4, 5 and 0 for states 0, 1, 4 and 5.
 
 | Destination | 0 | 1 | 2 | 3 |
 | --- | ---: | ---: | ---: | ---: |

@@ -1,6 +1,6 @@
 # CUDA and optional decoders
 
-All switches default to off. The core CPU targets and their wire formats
+The four module switches below default to `OFF`. They are independent of the optional [standards library](SOFT_DECISION.md), which builds by default. The core CPU targets and their wire formats
 stay unchanged. Each library below has a C99 header named
 `bobcat/<library>.h`. Use separate plans for concurrent calls.
 
@@ -45,7 +45,9 @@ or `bobcat::bobcat_kvrs_cuda`, respectively.
 
 ## Choosing a decoder
 
-- **CPU batches.** Pack each signed Q4 frame with `bobcat_batch_pack` using
+- **CPU batches.** Plan creation requires `648 ≤ n ≤ 65536`,
+  `256 < k < n − 1` and a design signal-to-noise ratio from −15 to +15 dB.
+  Unsupported graph profiles return `BOBCAT_ERR_UNSUPPORTED_PROFILE`. Pack each signed Q4 frame with `bobcat_batch_pack` using
   the same design signal-to-noise ratio as the decoder. Negative values use
   the reflected nibble. The CUDA packing is different. The workspace query
   counts the compact belief propagation arrays. Graph metadata, candidate
@@ -53,16 +55,20 @@ or `bobcat::bobcat_kvrs_cuda`, respectively.
   selects 16, 32 or 64 lanes according to the CPU and memory budget. For
   repeated coordinates the compact pass uses the last sample. A retry
   uses all observations. Every delivered message must pass the callback.
-- **Incremental redundancy.** Use byte-aligned block shapes with more than
-  256 information bits and a systematic mother of length `k + 3*n` up to
-  65,536 bits. RV0 is the normal Bobcat codeword. RV1 through RV3 take
+- **Incremental redundancy.** Use byte-aligned `n` and `k` with `648 ≤ n ≤ 21840`,
+  `256 < k < n − 1` and `k + 3n ≤ 65536`. Plan creation checks that each
+  information bit is transmitted in RV0 and the mother is systematic. RV0 is the normal Bobcat codeword. RV1 through RV3 take
   every third parity bit from the wider code. Supply consecutive frames
   beginning with RV0. After RV0, the decoder uses its systematic observations
   and the new parity. Missing columns get zero reliability. The callback
   checks the original message for every round.
 - **CUDA.** Keep the creation device current. Calls are synchronous.
+  Plans support `97 ≤ n ≤ 65536` and batches of up to 8,192 frames.
+  For `k > 40`, `bobcat_cuda_decode_batch` checks Sip40 and returns sealed
+  messages. For `1 ≤ k ≤ 40`, `bobcat_cuda_decode_short_batch` takes a
+  callback. Packed modes require `cpu_retry = 0`.
   Use PHI for byte Q4 or PHI4 for packed input. FAST4 requires mapped
-  pinned output. The header specifies the eight magnitude levels. Very long
+  pinned output. The [CUDA header](../companions/include/bobcat/bobcat_cuda.h) specifies the eight magnitude levels. Very long
   frames may require SM 90 or newer for thread block clusters. Creation
   fails if the device lacks the required shared memory or cluster support.
   A rejected frame leaves its message unchanged. Check each status byte.

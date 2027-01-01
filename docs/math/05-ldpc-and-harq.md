@@ -1,6 +1,6 @@
 # How can a receiver use parity checks and repeat transmissions?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — Trellises](04-viterbi-wava-and-mlse.md) · [Next — Proofs](06-formal-proofs-map.md) · [Scalar guide](../../codec_details.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Trellises](04-viterbi-wava-and-mlse.md) · [Next — Proofs](06-formal-proofs-map.md) · [Scalar guide](../../codec_details.md)
 
 Take the check `a ⊕ b ⊕ c = 0`. The incoming scores in decoder units are `+10, −8, +2`. The first two bits look different, so the check tells the third bit to be **one**, with strength limited by the weaker of 10 and 8.
 
@@ -21,9 +21,9 @@ T_v=\mathrm{clip}_{[-127,127]}
 
 RNE rounds to nearest, ties to even. Start a shortened one at −16,384. These positions participate in the checks but contribute no observation to the likelihood.
 
-### Why subtract the previous message?
+### Why subtract the stored message?
 
-A check needs to hear what the *other* checks and the receiver say. Before updating row $`c`$, remove its own previous contribution at each neighbor and clip a copy.
+A check needs to hear what the *other* checks and the receiver say. Before updating row $`c`$, remove its own stored contribution at each neighbor and clip a copy.
 
 ```math
 d_v=T_v-e_{cv},\qquad x_v=\mathrm{clip}_{[-127,127]}(d_v).

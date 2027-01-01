@@ -245,7 +245,7 @@ The decoder publishes the staged bytes and report only on success. RS batches va
 
 [HF combining](05-ldpc-and-harq.md) is an explicit state update, separate from decoding.
 
-A rejection can leave diagnostics in scratch. Read them before reusing the workspace. Early argument errors can leave an older diagnostic intact.
+A rejection can leave diagnostics in scratch. Read them before reusing the workspace. Early argument errors can leave a stale diagnostic intact.
 
 Hard decoders return `bobcat_hard_result_t` with correction information and no posterior claim.
 

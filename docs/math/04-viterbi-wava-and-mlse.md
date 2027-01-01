@@ -1,6 +1,6 @@
 # Which path through the encoder fits the readings?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — Short codes](03-short-block-and-osd.md) · [Next — LDPC and HARQ](05-ldpc-and-harq.md) · [Vector implementation](../../simd_details.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Short codes](03-short-block-and-osd.md) · [Next — LDPC and HARQ](05-ldpc-and-harq.md) · [Vector implementation](../../simd_details.md)
 
 Suppose the last two output readings are `+6, −2` in the same units. The hard pair is `01`. A branch emitting `00` costs 2, `01` costs 0, `10` costs 8 and `11` costs 6.
 

@@ -4,38 +4,32 @@
 
 | Dimensions in bits | Transmitted code |
 | --- | --- |
-| Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
-| Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
-| 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
-| 641 through 2,048 with `k ≤ 256` and `3k ≤ n` | Extended tail-biting convolutional code with four or eight outputs |
-| 641 through 2,048 with `k > 256` or `3k > n` | Quasi-cyclic checks or a short-parity algebraic code |
-| 2,049 through 65,536 with `2 ≤ k ≤ 160` | Folded linear code through 16 bits, then a terminated memory-10 trellis |
-| 2,049 through 65,536 with larger dimensions | Quasi-cyclic checks or short-parity codes |
+| `k = n`, `k = 1` or `k = n − 1` at any length | Identity, repetition or single parity. Single parity uses short search through 32 bits and Wagner search above 32. |
+| Other shapes through 96 | Algebraically generated extended BCH or a small simplex, balanced-check or systematic construction |
+| 97–640 | Tail-biting convolutional code with memory 7, 9, 10, 11 or 12 |
+| 641–2,048 with `k ≤ 256` and `3k ≤ n` | Memory-12 extended tail-biting code with four or eight outputs per step |
+| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | Folded linear code through 16 message bits, then a terminated memory-10 trellis |
+| Mid-block routes and fixed profiles | Lift-32 low rate, shortened half rate, high rate or fixed short parity. 2,048/1,024 uses lift 64. |
+| Remaining `ldpc::tight` shapes | Polynomial checks including BCH, or 16-layer high-rate QC-LDPC |
+| Other 641–65,536 | Lifted QC-LDPC including five-hub girth-eight graphs, native nine-hub half rate and multi-rate graphs, with partitioning as fallback |
+
+Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::tight`. The [block selection rules](CODE_MANIFEST.md#block-selection) give the exceptions and exact high-rate tests.
 
 The [encoder](src/fec/detail/fec_encoder.inl) selects the route once per word. For the two shortest dimensions that coincide, a one-bit identity and a one-bit repetition are equivalent. The [receiver](src/fec/api.cpp) uses the same dimensions and keeps verification state local to one call. See [the implementation index](CODE_MANIFEST.md) for source locations and test coverage.
 
-### Layer-2 soft-algebra primitives, `Sip40` framing, and companion `libbobcat_soft_decision`
+### Channel helpers and Sip40 framing
 
 - **Layer-2 Q4 Soft-Algebra & Optical Conditioning (`libbobcat`, [`api.cpp#L1312-L1590`](src/fec/api.cpp#L1312-L1590), [`fec_layer2_kernels.inl`](src/fec/detail/fec_layer2_kernels.inl#L1-L1932)):**
   - **Exact integer Jacobian box-plus (`bobcat_boxplus_q4_i8`, `bobcat_boxplus_q4_array`, [`fec_layer2_kernels.inl#L200-L325`](src/fec/detail/fec_layer2_kernels.inl#L200-L325)):** The [scalar rule](src/fec/internal.hpp#L112-L142) subtracts a correction from the smaller magnitude and applies the sign of the product. For example, `(8, 8)` gives `3` and `(-8, 8)` gives `-3`. The 128-bit shuffle implementation uses six 16-byte rows. The minimal AirGap build uses the same scalar rule without those rows.
   - **Partner-known XOR soft combining (`bobcat_combine_xor_q4`, [`fec_layer2_kernels.inl#L327-L362`](src/fec/detail/fec_layer2_kernels.inl#L327-L362)):** For each bit, add the XOR observation to the target observation when the known partner bit is zero and subtract it when the bit is one. If the largest absolute sum exceeds 60, rescale the entire array to a peak of 60, rounding each result to the nearest integer.
   - **Optical glare filters.** [`bobcat_glare_filter_q4`](src/fec/detail/fec_layer2_kernels.inl#L10-L198) converts Q3 samples and a saturation mask into Q4 readings. [`bobcat_glare_filter_quads224_q4`](src/fec/detail/fec_layer2_kernels.inl#L365-L1930) accepts 1 to 56 complete 2×2 quads. For shorter inputs it repeats the samples and saturation flags cyclically to fill 224 positions, then returns only the requested readings.
   - **`Sip40` Authenticated Whitening (`bobcat_sip40_seal`, `bobcat_sip40_open`, [`api.cpp#L491-L636`](src/fec/api.cpp#L491-L636), [`#L1397-L1590`](src/fec/api.cpp#L1397-L1590)):** The encoder appends a 40-bit `SipHash-2-4` tag using the `AG4M` prefix, then XORs all `k_bits` with the `AG4W` counter stream. Pass `payload_out == NULL` to verify a frame without copying the payload. Otherwise the output may overlap the frame in either direction. A rejected frame leaves the output unchanged.
-- **Companion `libbobcat_soft_decision` (`BOBCAT_SOFT_DECISION_1.0`, [`include/bobcat/soft_decision.h`](include/bobcat/soft_decision.h), [`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)):**
-  - **Unified Outward-Rounded Bayesian VTC / `H0` Gate ([`posterior.cpp#L286-L514`](src/soft_decision/verify/posterior.cpp#L286-L514)):** Every standard decoder scores candidate codewords in exact `Q8` log-likelihood units against the original input readings and requires [`evaluate_candidates`](src/soft_decision/verify/posterior.cpp#L286-L514) to certify both (1) posterior log-odds `≥ odds_bits` over all competing codewords (bounding unvisited words conservatively via `rival_hi`) and (2) conditional sign-symmetry Neyman–Pearson rejection of pure noise (`H0`), incorporating codebook size, independent sync observations ([`stream_score_reference_q8`](src/soft_decision/verify/posterior.cpp#L155-L225)), and multi-alignment `looks`.
-  - **Nine Vectorized Decoder Subsystems (`48` kernel slots across `9` tables, [`code_math.md`](code_math.md#3-where-is-each-operation-implemented)):**
-    1. **RS-1B ([`rs1b/engine.cpp`](src/soft_decision/rs1b/engine.cpp), [`rs1b/soft.cpp`](src/soft_decision/rs1b/soft.cpp)):** `GF(2⁸)` Reed–Solomon over `0x11d` / `0x187` / CCSDS dual basis via `GFNI` linear basis isomorphism (`0x11b`), 64-word cache-aligned matrix transpose, Cantor-basis additive FFT evaluation, 64-hypothesis GMD + Chase soft list decoding, and `1..192`-bit `GF(2)` bit-erasure Gaussian elimination for `RS(155, 125)`.
-    2. **Golay, Short BCH & QR Headers ([`golay/turyn.cpp`](src/soft_decision/golay/turyn.cpp), [`golay/syndrome.cpp`](src/soft_decision/golay/syndrome.cpp)):** 512-family Turyn `3×8` Walsh-Hadamard ML correlation (`(24, 12)` / `(23, 12)`), exact syndrome trellises (POCSAG, P25, D-STAR), and dual-copy QR format/version ML.
-    3. **Viterbi, Circular WAVA & FM0/Miller MLSE ([`viterbi/engine.cpp`](src/soft_decision/viterbi/engine.cpp), [`ccsds_rs.cpp`](src/soft_decision/viterbi/ccsds_rs.cpp)):** Narrow-metric (`u8`/`u16`/`s16`) SIMD ACS for `K = 7` and `K = 9`, 2-pass fixed-point early-exit wrap-around Viterbi (WAVA), merge-delta list-CRC / concatenated CCSDS RS rescue, and 2/4-state line-coding MLSE.
-    4. **Arbitrary-Generator OSD ([`osd/engine.cpp`](src/soft_decision/osd/engine.cpp)):** Most-reliable independent pivot RREF (`k ≤ 128`) + transposed 4-bit-grouped 64-proposal SIMD LUT scorer with provable unvisited-order cost lower bounds.
-    5. **22-Profile LDPC BP + OSD Rescue ([`ldpc/engine.cpp`](src/soft_decision/ldpc/engine.cpp)):** Tournament-minimum scaled min-sum belief propagation (`7/8` damping) + post-BP OSD rescue (including 77-pivot folded-CRC FT8 mode).
-    6. **BHF1 HF HARQ ([`vara_hf/engine.cpp`](src/soft_decision/vara_hf/engine.cpp)):** Pilot-median QRN burst blanking, cyclic-lifted multi-redundancy-version LLR combining, and independent-payload authenticated ACK verification.
-    7. **Turbo Product Codes ([`tpc/engine.cpp`](src/soft_decision/tpc/engine.cpp)):** `128×128` and `256×256` eBCH row/column damped Pyndiah Chase iteration with arena-rewound Q8 rival bounding inside `1 MiB` scratch.
-    8. **QR Model 2 Grids ([`qr_model2/engine.cpp`](src/soft_decision/qr_model2/engine.cpp)):** Version 1–40 module de-masking, format-aware block de-interleaving, and symbol-wide joint multi-block posterior gating.
-    9. **Wireless Framing Adapters ([`wireless/engine.cpp`](src/soft_decision/wireless/engine.cpp)):** End-to-end soft decoders for ADS-B Mode S, BLE Coded PHY, EPC Gen2 RFID, P25, M17, and CCSDS frames.
 
-> [!TIP]
-> Readers familiar with the architecture above can stop here or jump straight to [`math.md`](math.md), [`code_math.md`](code_math.md), or [`simd_details.md`](simd_details.md); the sections below walk through concrete numerical examples step by step.
+### Optional standards library
+
+When a sender already specifies a standard, [`libbobcat_soft_decision`](docs/SOFT_DECISION.md) supplies separate codecs and verification. Soft decisions use the original observations to compare a re-encoded candidate with listed rivals, omitted mass and the no-signal hypothesis. Hard bounded-distance correction has its own acceptance rules.
+
+The [kernel map](code_math.md#3-where-is-each-operation-implemented) lists the nine companion tables and 48 slots. For example, M17 uses a Turyn search over the 24-bit Golay code. POCSAG, Bluetooth and TC63 use syndrome trellises, while P25 uses a coset Walsh search. QR Model 2 delegates its data blocks to Reed–Solomon. The [equations](math.md) and [SIMD examples](simd_details.md) explain how the searches share work.
 
 ---
 
@@ -53,7 +47,7 @@ For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1706
 
 ### A punctured 512-bit frame
 
-For `(512, 256)`, four additional input bits constrain a 260-step circular path. Two output legs would produce 520 bits. The puncture accumulator removes eight outputs. A coprime stride places the remaining 512 bits on the wire.
+For `(512, 256)` the register has memory 12. Four additional input bits constrain a 260-step circular path. Two output legs would produce 520 bits. The puncture accumulator removes eight outputs. A coprime stride places the remaining 512 bits on the wire.
 
 ### A 2,049-bit frame
 
@@ -347,7 +341,7 @@ In FM0 the level changes at every bit boundary. A zero changes it again halfway 
 
 Starting at level zero, the bits `0, 1` produce the half-level pairs `10, 11`. Misreading the end of the first pair could affect the next decision.
 
-**Maximum-likelihood sequence estimation** (MLSE) scores complete level sequences. FM0 needs the previous level, giving two states. Miller also needs the previous bit, giving four.
+**Maximum-likelihood sequence estimation** (MLSE) scores complete level sequences. FM0 needs the last level, giving two states. Miller also needs the last bit, giving four.
 
 Feed Bobcat two readings per bit after timing recovery and, for Miller, subcarrier removal.
 
@@ -369,7 +363,7 @@ How strongly? If either of the first two bits is wrong, the advice reverses.
 | `b` | −8 | +1 | −7 |
 | `c` | +2 | −7 | **−5** |
 
-The next check sees the new sign of `c`. When the first check gets another turn, it subtracts its previous advice before computing new messages. Otherwise it would be counting itself as a witness.
+The next check sees the new sign of `c`. When the first check gets another turn, it subtracts its stored advice before computing new messages. Otherwise it would be counting itself as a witness.
 
 This is **belief propagation** (BP) on a low-density parity-check (LDPC) code. Each check touches few bits, so each update is cheap.
 

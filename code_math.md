@@ -2,9 +2,15 @@
 
 ## Bit FEC scratch layout
 
-The [public size query](src/fec/api.cpp) returns zero on invalid arguments. All valid reservations are multiples of 64 bytes. Identity, repetition, single parity and the greedy-only flag take precedence at 8 KiB. Short codes and low-memory calls use 32 KiB. The remaining calls use 512 KiB.
+The [public size query](src/fec/api.cpp) returns zero on invalid arguments. Align the scratch address to 64 bytes. Identity, repetition, single parity and greedy-only calls take precedence at 8 KiB. Short codes and low-memory calls then take 32 KiB. Other calls take 512 KiB except for these [native half-rate profiles](tests/fec/scratch_expectation.hpp). All entries are bytes, excluding plan storage, the call stack and caller buffers.
 
-The [low-memory LDPC decoder](src/fec/detail/fec_ldpc.inl) packs two signed four-bit check messages per byte when the full byte workspace exceeds 32 KiB. At 8,192/4,096, the 69 columns of 128 byte beliefs use 8,832 bytes. The 222 groups of 128 check messages use 14,208 bytes. Including the 512-byte candidate, this layout occupies 23,552 bytes. A rejected callback leaves the public output untouched. [The source map](CODE_MANIFEST.md) gives the other layouts.
+| Wire / message bits | ULTRA_FAST | FAST | BALANCED | DEEP |
+| --- | ---: | ---: | ---: | ---: |
+| 16,384 / 8,192 | 89,344 | 90,368 | 91,392 | 176,640 |
+| 32,768 / 16,384 | 178,688 | 180,736 | 182,784 | 353,280 |
+| 65,536 / 32,768 | 357,376 | 361,472 | 365,568 | 482,688 |
+
+At 8,192/4,096 in low memory without a known-bit mask or greedy mode, [`low8192`](src/fec/detail/fec_ldpc_compact.inl) tests the hard slice, then uses a compact check representation. The exact candidate history starts at byte offset 24,576. DEEP can retry twice with fresh scaling. The [general decoder](src/fec/detail/fec_ldpc.inl) also has a packed path with two four-bit messages per byte. See the [wire selection rules](CODE_MANIFEST.md#block-selection).
 
 ## Companion plans and kernels
 
@@ -53,7 +59,7 @@ In the opening example `k = 125` would give 8,000 input bytes and 9,920 correcte
 
 For QR grid input, `wire_bits` counts modules and `wire_bytes` also counts modules, one byte per encoded module. The receive span has that many **LLR elements**. A Q8 grid uses twice as many bytes as a Q3 grid.
 
-The [API guide](docs/USAGE.md) covers other length and packing rules.
+The [companion API guide](docs/SOFT_DECISION.md) covers other length and packing rules.
 
 </details>
 
@@ -86,7 +92,7 @@ To enable AVX2 the code checks through SSE4.2, CPU AVX support, OS support for s
 
 AVX-512 also requires mask `0xe6` and the F, BW and VL features. GFNI has a separate feature bit.
 
-**ARM64.** The core uses `-march=armv8-a+nosimd+nocrypto -mgeneral-regs-only`. Advanced SIMD enables the base NEON functions.
+**ARM64.** The core uses `-march=armv8-a+nosimd+nocrypto -mgeneral-regs-only`. Advanced SIMD enables the base NEON functions. Optional Linux AArch64 SVE2 kernels run inside the NEON path when `BOBCAT_SVE2=ON` and the [hardware checks](src/bobcat_sve2.hpp) pass.
 
 The next implementation requires both AES and PMULL support. The next also requires DotProd and the highest also requires SHA3.
 

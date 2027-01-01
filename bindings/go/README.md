@@ -21,7 +21,7 @@ go run ./cmd/demo
 
 ## Quick Start
 
-This receiver uses a 512-bit frame, a 40-bit tag and one erased reading. The test keys must be replaced in an application. Keep the scratch open until the decode finishes.
+This receiver uses a 512-bit frame, a 40-bit tag and one erased reading. Use application keys outside this test. Keep the scratch open until the decode finishes.
 
 ```go
 package main
@@ -84,7 +84,9 @@ func main() {
 }
 ```
 
-For application-defined CRC, MAC, or header checks, set `opts.Verify = func(candidate []byte, kBits uint32) bool { ... }`. Set `opts.Flags |= bobcat.FlagLowRAM32K` for a 32 KiB limit or `bobcat.FlagGreedyOnly` for an 8 KiB clean-link zero-disagreement pre-pass. Layer-2 channel helpers (`BoxplusQ4I8`, `BoxplusQ4Array`, `CombineXORQ4`, `GlareFilterQ4`, `GlareFilterQuads224Q4`, `Sip40Seal`, `Sip40Open`) are exported directly on `bobcat`. On any error or rejection, `msgOut` is guaranteed untouched.
+For repeated frames call `bobcat.WireFingerprint(nBits, kBits)` to check compatibility and `bobcat.NewPlan(nBits, kBits)` to prepare the wire. Reuse `plan.Encode` and `plan.DecodeSoft` with independent scratch for concurrent decodes.
+
+For application-defined CRC, MAC, or header checks, leave `opts.Sip40` nil and set `opts.Verify = func(candidate []byte, kBits uint32) bool { ... }`. Set `opts.Flags |= bobcat.FlagLowRAM32K` for a 32 KiB limit or `bobcat.FlagGreedyOnly` for an 8 KiB clean-link zero-disagreement pre-pass. Layer-2 channel helpers (`BoxplusQ4I8`, `BoxplusQ4Array`, `CombineXORQ4`, `GlareFilterQ4`, `GlareFilterQuads224Q4`, `Sip40Seal`, `Sip40Open`, `Sip40Verify`) are exported directly on `bobcat`. On any error or rejection, `msgOut` is guaranteed untouched.
 
 ## Running all checks
 

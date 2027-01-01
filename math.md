@@ -20,19 +20,22 @@ Before clipping, rounding changes a reading by at most half a unit, or **1/16 na
 
 | Dimensions in bits | Transmitted code |
 | --- | --- |
-| Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
-| Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
-| 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
-| 641 through 2,048 with `k ≤ 256` and `3k ≤ n` | Extended tail-biting convolutional code with four or eight outputs |
-| 641 through 2,048 with `k > 256` or `3k > n` | Quasi-cyclic checks or a short-parity algebraic code |
-| 2,049 through 65,536 with `2 ≤ k ≤ 160` | Folded linear code through 16 bits, then a terminated memory-10 trellis |
-| 2,049 through 65,536 with larger dimensions | Systematic quasi-cyclic parity checks or short-parity codes |
+| `k = n`, `k = 1` or `k = n − 1` at any length | Identity, repetition or single parity. Single parity uses short search through 32 bits and Wagner search above 32. |
+| Other shapes through 96 | Algebraically generated extended BCH or a small simplex, balanced-check or systematic construction |
+| 97–640 | Tail-biting convolutional code with memory 7, 9, 10, 11 or 12 |
+| 641–2,048 with `k ≤ 256` and `3k ≤ n` | Memory-12 extended tail-biting code with four or eight outputs per step |
+| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | Folded linear code through 16 message bits, then a terminated memory-10 trellis |
+| Mid-block routes and fixed profiles | Lift-32 low rate, shortened half rate, high rate or fixed short parity. 2,048/1,024 uses lift 64. |
+| Remaining `ldpc::tight` shapes | Polynomial checks including BCH, or 16-layer high-rate QC-LDPC |
+| Other 641–65,536 | Lifted QC-LDPC including five-hub girth-eight graphs, native nine-hub half rate and multi-rate graphs, with partitioning as fallback |
+
+Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::tight`. The [block selection rules](CODE_MANIFEST.md#block-selection) give the exceptions and exact high-rate tests.
 
 Consider a 512-bit frame carrying 256 message bits. The convolutional encoder closes the register by using the end of the input as its initial state. At 1,024 bits and 512 message bits the receiver passes reliability information between variables and sparse parity checks. At 1,792 bits and 534 message bits one lifted graph spans the frame, so each candidate contains all 534 bits. In all three cases, one successful callback releases the entire message.
 
 ## What changes for a radio or optical standard?
 
-`libbobcat_soft_decision` uses MSB-first chronological bit strings. Its signed Q3 and Q8 values represent **base-two** likelihood ratios with 8 and 256 units per bit of evidence. The appropriate search depends on the structure already present in the frame.
+The optional `libbobcat_soft_decision` library uses MSB-first chronological bit strings. Its signed Q3 and Q8 values represent **base-two** likelihood ratios with 8 and 256 units per bit of evidence. The appropriate search depends on the structure already present in the frame.
 
 | Structure | How it limits the choices |
 | --- | --- |

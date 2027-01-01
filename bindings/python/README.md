@@ -1,6 +1,6 @@
 # Bobcat 1.0.0 for Python
 
-For a standard library build, set `BOBCAT_LIB_PATH` to the installed shared library and add `bindings/python` to `PYTHONPATH`. Use `from bobcat_ctypes import FecPlan` for reusable Bit-FEC plans. `decode_unverified` returns a candidate that the application must verify.
+For a standalone Bit-FEC build, set `BOBCAT_LIB_PATH` to the installed shared library and add `bindings/python` to `PYTHONPATH`. Use `from bobcat_ctypes import FecPlan` for reusable Bit-FEC plans. The full Python package also exports `bobcat.FecPlan` and `bobcat.wire_fingerprint`. The plan’s `decode_unverified` allocates scratch per call and returns a candidate that the application must verify.
 
 Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_1.0`, 23 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_SOFT_DECISION_1.0`, 67 C99 exports).
 
@@ -12,7 +12,7 @@ python3 -m pip install purrfec-bobcat
 
 Choose 1 ≤ k_bits ≤ n_bits ≤ 65,536 and pack bytes low bit first. Supply one signed Q4 reading per wire bit. Positive values favor zero, negative values favor one and zero marks an erasure.
 
-The example verifies candidates with `sip40=(frame_id, mac_key, whiten_key)`. For an application check, pass a callable with signature `verify_cb(cand_bytes, k_bits) -> bool`.
+The example verifies candidates with `sip40=(frame_id, mac_key, whiten_key)`. For an application check, omit `sip40` and pass a callable with signature `verify_cb(cand_bytes, k_bits) -> bool`.
 
 ```python
 from array import array

@@ -6,17 +6,17 @@ Start with two numbers. **n** is the number of bits you can transmit, and **k** 
 
 ## Choose matching endpoints
 
-For lengths 641–2,048 the [extended trellis](../src/fec/internal.hpp) requires both `k ≤ 256` and `3k ≤ n`. With 256 message bits, a 767-bit frame uses the block decoder and a 768-bit frame uses the trellis.
+For ordinary coded frames through 96 bits, Bobcat builds short codes and uses exact or bounded list search. Lengths 97–640 use a tail-biting convolutional code with memory 7, 9, 10, 11 or 12 depending on the shape. For lengths 641–2,048 the [extended trellis](../src/fec/internal.hpp) requires both `k ≤ 256` and `3k ≤ n`. With 256 message bits, a 767-bit frame uses the block decoder and a 768-bit frame uses the trellis.
 
 In this length range, the low-rate lift-32 graph applies when `k > 256` and `n ≥ 3k`. For `k = 257` it starts at `n = 768`.
 
-Above 2,048 bits, payloads of 2 through 160 bits fold into a repeated short code or a terminated trellis. Larger messages use quasi-cyclic checks or a short-parity code. Repetition, single parity and identity take precedence at the boundaries.
+Above 2,048 bits, `2 ≤ k ≤ 160` and `10k < n` select a folded linear code through 16 message bits and a terminated memory-10 trellis above 16. Other shapes use [lifted graphs, polynomial checks or fixed short parity](../CODE_MANIFEST.md#block-selection). Repetition, single parity and identity take precedence at the boundaries.
 
-Compare `bobcat_wire_fingerprint(n, k)` at both ends and keep plans local to their build. The receiver handles the wire permutation. Pass samples in transmission order.
+Compare nonzero `bobcat_wire_fingerprint(n, k)` values at both ends. Zero means unavailable. This identifier checks wire compatibility and gives no authentication. The receiver handles the wire permutation. Pass samples in transmission order.
 
 The freestanding build accepts `BOBCAT_MAX_BLOCK=256` for a small-block profile. This excludes the extended trellis and sparse graphs. Set `BOBCAT_ENABLE_REGIME_SHORT=OFF` for a trellis-only receiver.
 
-For the JavaScript bindings, run `WASM_RELAXED_SIMD=ON bash scripts/build_wasm.sh` to add the optional `relaxed_simd128` modules. The [automatic loaders](../bindings/wasm/bobcat.mjs) try Relaxed SIMD, SIMD128 and scalar in order. Supply a function that returns the requested file’s bytes or `null` for an absent module.
+For the JavaScript bindings, run `WASM_RELAXED_SIMD=ON bash scripts/build_wasm.sh` to add the optional `relaxed_simd128` modules. The [automatic loaders](../bindings/wasm/bobcat.mjs) try Relaxed SIMD, SIMD128 and scalar in order. Supply a function that returns the requested file’s bytes or `null` for an absent module. Use `wireFingerprint(n, k)` and `createFecPlan(n, k)` for repeated frames.
 
 ## Build and link
 
@@ -137,7 +137,7 @@ For variable data see the [CRC-16 example](../README.md#quick-start). Both `deco
 
 ## Buffers and readings
 
-`bobcat_params_valid(n, k)` accepts any 1 ≤ k ≤ n ≤ 65,536 (`k` message bits encoded into `n` transmitted channel bits). `bobcat_packed_bytes(bits)` rounds up to whole bytes. The C interface trusts the caller's buffer lengths, while the C++ spans check them.
+In a full build `bobcat_params_valid(n, k)` accepts any 1 ≤ k ≤ n ≤ 65,536 (`k` message bits encoded into `n` transmitted channel bits). `bobcat_packed_bytes(bits)` rounds up to whole bytes. The C interface trusts the caller's buffer lengths, while the C++ spans check them.
 
 | Argument | Required length | Representation |
 | --- | --- | --- |
@@ -151,7 +151,7 @@ For 13 bits, positions 0 through 7 occupy the first byte and positions 8 through
 
 Pass one reading per wire bit to `bobcat_decode_soft(n, k, llr_q4, &opts, scratch, scratch_bytes, msg_out, &diag)`. The Q4 reading is the nearest integer to `8 × ln(P(0)/P(1))`, clipped to −127…127.
 
-Positive favors zero, negative favors one, and zero is an erasure. For example, +8 means odds of about 2.72 to 1 for zero, and clean links with mean `|llr_q4| ≥ 42` qualify for the zero-disagreement clean shortcut before trellis or list expansion. The decoder handles −128 as −127.
+Positive favors zero, negative favors one, and zero is an erasure. For example, +8 means odds of about 2.72 to 1 for zero. The clean shortcut depends on the code. For example, the short trellis checks for erasures and tests whether the hard decisions match a valid word. The decoder handles −128 as −127.
 
 Use `bobcat_decode_hard` for packed decisions. It assigns equal strength to the bits. The [companion](SOFT_DECISION.md) uses MSB-first bit strings and **base-two** likelihood units, so convert both order and scale when crossing APIs.
 
@@ -163,11 +163,14 @@ Call `bobcat_scratch_bytes(n, k, opts.effort, opts.flags)` with the options you 
 | --- | ---: | --- |
 | Greedy only or any repetition, single parity or identity | 8,192 | Aligned byte array |
 | Remaining short words through 96 bits or any remaining low-memory request | 32,768 | `bobcat::WorkspaceL1` |
+| Native half-rate frames of 16,384, 32,768 or 65,536 bits | [Varies by effort](../code_math.md#bit-fec-scratch-layout) | `bobcat::WorkspaceL2` |
 | All other frames | 524,288 | `bobcat::WorkspaceL2` |
 
 Use `bobcat::WorkspaceView` to borrow aligned storage. Keep large buffers off small thread stacks and give concurrent calls separate scratch. Encoding needs only the message and wire buffers.
 
-For folded payloads of 2 through 160 bits above 2,048 wire bits, `BOBCAT_FLAG_LOW_RAM_32K` preserves the exact search order of full memory by recomputing merge differences from stored decisions. For a single candidate on short frames through 96 bits, the decoder stops as soon as the channel metric proves a unique best codeword; keep a verifier enabled whenever corrupted frames must be withheld.
+For a fixed shape, reserve `bobcat_plan_bytes(n, k)` bytes at a 64-byte boundary. Call `bobcat_fec_plan_init(n, k, storage, bytes)` once. Share the immutable plan across `bobcat_encode_with_plan` and `bobcat_decode_soft_with_plan` calls in the same build. Each active decode still needs separate scratch and output.
+
+For folded trellis payloads of 17 through 160 bits above 2,048 wire bits, `BOBCAT_FLAG_LOW_RAM_32K` preserves the exact search order of full memory by recomputing merge differences from stored decisions. For a single candidate on short frames through 96 bits, the decoder stops as soon as the channel metric proves a unique best codeword; keep a verifier enabled whenever corrupted frames must be withheld.
 
 ## Max effort
 
@@ -195,7 +198,7 @@ Read `msg_out` only on `BOBCAT_OK`. Rejection, exhaustion and errors preserve it
 | Diagnostic field | Interpretation |
 | --- | --- |
 | `verify_calls` | Checks spent across the call, including progressive escalation |
-| `subblocks`, `subblocks_verified` | Partition count and coverage by the accepted frame |
+| `subblocks`, `subblocks_verified` | One logical frame. The verified count becomes one on callback acceptance. |
 | `effort_used`, `isa_used` | Reported stage and actual implementation |
 | `flags_out` | `BOBCAT_DIAG_FLAG_` followed by `VERIFIED`, `UNVERIFIED_BEST`, `LOW_RAM_32K` or `BUDGET_HIT` |
 
@@ -204,7 +207,6 @@ Read `msg_out` only on `BOBCAT_OK`. Rejection, exhaustion and errors preserve it
 | `INVALID_ARG`, `BUFFER_TOO_SMALL` | Dimensions, option flags, callback, paired masks and span lengths |
 | `OVERLAP`, `UNALIGNED_WORKSPACE`, `WORKSPACE_TOO_SMALL` | Addresses, alignment and the exact size query |
 | `UNSUPPORTED_ISA`, `UNSUPPORTED_PROFILE` | Select `BOBCAT_ISA_AUTO` or an implementation supported on the host |
-
 | `BUDGET_EXHAUSTED` | No acceptance within the check budget |
 | `REJECTED_UNVERIFIED`, `UNCORRECTABLE` | No acceptable message. Discard the frame or collect better observations. |
 
@@ -212,7 +214,7 @@ Use `bobcat_status_string` for diagnostics. `bobcat_abi_version`, `bobcat_versio
 
 ## Long frames
 
-Pass the full lengths to the encoder and either decoder. At `(2049, 1000)` the receiver checks a single 1,000-bit proposal. All memory profiles receive the same packed bits. The callback always sees a complete message, even when the decoder processes several groups of parity checks.
+Pass the full lengths to the encoder and either decoder. At `(2049, 1000)` each verifier call checks all 1,000 message bits. A rejection can lead to another proposal within the budget. All memory profiles receive the same packed bits. The callback always sees a complete message, even when the decoder processes several groups of parity checks.
 
 ## Framing and channel helpers
 
@@ -227,6 +229,10 @@ These seven optional functions have C++ equivalents without the `bobcat_` prefix
 | `bobcat_combine_xor_q4` | Use a known packed partner to sign-correct XOR observations. Add optional direct readings and rescale the whole array if its peak exceeds 60. |
 | `bobcat_glare_filter_q4` | Map signed 16-bit Q3 samples to Q4 readings. Attenuate magnitudes above 96 and erase magnitudes above 192 or positions marked in the packed saturation mask. |
 | `bobcat_glare_filter_quads224_q4` | Spatial `2×2`-quad Bayesian glare filter over up to 56 quads (`4 ≤ valid_symbols ≤ 224`, multiple of four, cyclic partial-tile padding) mapping signed 16-bit Q3 samples and an optional LSB-first packed saturation mask `sat_lsb` (`ceil(valid_symbols/8)` bytes) to symmetric-rounded Q4 readings (`bobcat::filter_quads` in C++). |
+
+## Optional modules
+
+For 64-frame batch decoding, incremental redundancy, an outer Reed–Solomon code or GPU acceleration, see [CUDA and companions](CUDA_AND_COMPANIONS.md). These four switches default to `OFF`. The separate [standards library](SOFT_DECISION.md) builds by default and is optional for every Bit-FEC example here.
 
 ## Other languages
 

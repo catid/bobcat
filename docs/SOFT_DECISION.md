@@ -1,6 +1,6 @@
 # Bobcat 1.0.0 soft-decision guide
 
-Use **`libbobcat_soft_decision`** when your sender already speaks a particular code. For example, a paging receiver can keep a confidence value for each POCSAG bit, and a QR reader can supply a sampled grid. If both endpoints can choose the frame format (`1 <= k <= n <= 65,536` bits, caller-verified delivery with duplicate callback suppression), start with [general bit FEC](USAGE.md).
+Use the optional **`libbobcat_soft_decision`** library when your sender already speaks a particular code. For example, a paging receiver can keep a confidence value for each POCSAG bit, and a QR reader can supply a sampled grid. If both endpoints can choose the frame format (`1 <= k <= n <= 65,536` bits, caller-verified delivery with duplicate callback suppression), start with [general bit FEC](USAGE.md).
 
 The [32 KiB option and single-call budget](USAGE.md#allocate-once) apply to general bit FEC. For a standard, query its workspace and use the acceptance rules below.
 
@@ -34,7 +34,7 @@ In C++ use `Context::create`, `Plan<>::init`, `plan.geometry()` and `Workspace<>
 | `bobcat_rx_t.data` | One signed sample per observation. Positive favors zero and a zero reading is an erasure. |
 | `bobcat_rx_t.reference` | Independent known readings, sign-aligned so a match is positive. Use an empty span when absent. |
 
-The ordinary data and reference limits are 65,536 samples apiece. Short batches concatenate several data windows. Counts on likelihood spans measure samples, even for 16-bit readings. A missing byte span is `{NULL, 0}`.
+The ordinary data and reference limits are 65,536 samples apiece. Short batches concatenate several data windows. For `bobcat_short_decode_batch` without per-look reports, pass a null report array and zero count. The 512 KiB base workspace suffices. For reports, provide one entry per look and reserve an additional `looks × sizeof(bobcat_short_look_t)` bytes rounded up to a multiple of 64. Counts on likelihood spans measure samples, even for 16-bit readings. A missing byte span is `{NULL, 0}`.
 
 `bobcat_quantize` converts Q12 matched-filter samples and a Q20 variance to Q3 or Q8. For repeated captures use `bobcat_llr_accumulate` with the erasure mask and confidence weight, then `bobcat_llr_finalize_i8`. Keep the [general bit API's](USAGE.md#buffers-and-readings) LSB-first bytes and natural-log readings separate.
 
@@ -46,7 +46,7 @@ The function prefixes below follow `bobcat_`. Start with the protocol's own pack
 | --- | --- | --- |
 | [Reed–Solomon](math/02-rs1b-and-qr-headers.md) | `rs1b_*` | Field polynomial, roots, n and k in bytes. Batch 1–4,096 words. Choose hard errors/erasures or soft GMD and Chase. |
 | [Short blocks](math/03-short-block-and-osd.md) | `golay_short_*`, `short_decode_batch` | M17 Golay, POCSAG, Bluetooth, TC63, P25, DMR or QR strips. Use the batch call for alignment search. |
-| [Viterbi and WAVA](math/04-viterbi-wava-and-mlse.md) | `viterbi_wava_*` | K = 7 or 9, termination, puncturing and list size. Tail biting requires a closed path. |
+| [Viterbi and WAVA](math/04-viterbi-wava-and-mlse.md) | `viterbi_wava_*` | K = 4, 5, 7 or 9. Tail biting requires a closed path and list size one. K = 9 requires tail biting. |
 | Line codes | `mlse_*` | Two timed half-symbols per bit for FM0 or Miller. Decode only. |
 | [Ordered statistics](math/03-short-block-and-osd.md) | `osd_*` | A preset or binary generator matrix. Reliability ordering selects independent positions. |
 | [HF LDPC](math/05-ldpc-and-harq.md) | `ldpc_hf_*` | FT8, MSK144, TC128, DATAC0 or HRA graph. Layered belief propagation can use OSD rescue. |
@@ -73,7 +73,7 @@ Count every opportunity to accept in one decision. The [likelihood chapter](math
 | HF control | 1 for WAVA or 2 for eBCH, with `fa_bits ≥ 24` and `odds_bits ≥ 20` |
 | HF data | Same thresholds and at least `(k == 128 ? 8 : 4) × (5 − rate)` looks |
 | Experimental ADS-B | At least 16 reference readings, `fa_bits ≥ 24` and `odds_bits ≥ 10` |
-| QR | Follow `geom.min_looks` for a fixed plan. Automatic grid decoding accounts for header and block decisions. |
+| QR | Follow `geom.min_looks` for a fixed plan. For [one unknown grid](math/07-tpc-and-qr-model2.md), 83 looks cover up to 81 RS blocks and two headers. |
 
 **Decoder status.** On `BOBCAT_OK`, read the decoded bytes and report. A hard report describes algebraic correction and erasures. A soft report also contains verification results, metrics, trials and iterations. On rejection or error, the decoder preserves the caller's outputs and reports. Read `bobcat_workspace_soft_diag` or `bobcat_workspace_hard_diag` before reusing scratch.
 

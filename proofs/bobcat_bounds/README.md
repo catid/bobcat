@@ -171,11 +171,11 @@ A witness exercises an instance of the premises.
 
 ### Which unified codec properties are checked?
 
-The [definitions](BobcatBounds/Defs.lean#L3224) model the full build’s wire selection and the workspace query. They leave internal LDPC subtypes and individual memory accesses to implementation tests. The cyclic argument requires a power-of-two lift. The fixed-point results use the scalar Z64 tables. The tag and stream are functions with fixed keys and headers. The last statement assumes a per-candidate probability bound.
+The [definitions](BobcatBounds/Defs.lean#L3224) model seven wire regions and the workspace query. Statement 72 compares two Lean definitions. For nonboundary shapes at `641 ≤ n ≤ 2048` with `k ≤ 256`, both definitions use region 5. The [C++ extended trellis](../../src/fec/internal.hpp) additionally requires `3k ≤ n`. For example, `(700, 250)` belongs to Lean region 5 but uses a block graph. Implementation tests cover the compiled selector and memory accesses. The cyclic argument requires a power-of-two lift. The fixed-point results use the scalar Z64 tables. The tag and stream are functions with fixed keys and headers. The last statement assumes a per-candidate probability bound.
 
 | ID | [Unified](BobcatBounds/Unified.lean) theorem | Result |
 | ---: | --- | --- |
-| [72](Challenge.lean#L2093) | [`BobcatBounds.dispatch_iff`](BobcatBounds/Unified.lean#L18) | The seven disjoint wire regions agree with priority dispatch on every valid shape. |
+| [72](Challenge.lean#L2093) | [`BobcatBounds.dispatch_iff`](BobcatBounds/Unified.lean#L18) | `wireRegion` and `wireFamily` agree on every valid shape in the Lean model. |
 | [73](Challenge.lean#L2097) | [`BobcatBounds.index_bounded`](BobcatBounds/Unified.lean#L26) | Every valid shape has a rank below 2,147,516,416. |
 | [74](Challenge.lean#L2100) | [`BobcatBounds.index_unique`](BobcatBounds/Unified.lean#L36) | Equal ranks identify the same block length and payload length. |
 | [75](Challenge.lean#L2104) | [`BobcatBounds.index_onto`](BobcatBounds/Unified.lean#L56) | Every rank in the range represents a valid shape. |

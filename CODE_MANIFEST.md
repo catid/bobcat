@@ -1,8 +1,8 @@
-# Bobcat 1.0 code manifest
+# Bobcat 1.0.0 code manifest
 
 ## C99 interfaces
 
-[Bit-FEC](include/bobcat/bobcat.h) has 23 entries under `BOBCAT_1.0`. The [standards library](include/bobcat/soft_decision.h) has 67 under `BOBCAT_SOFT_DECISION_1.0`. The [Bit-FEC inventory](abi/exports.txt) and [standards inventory](abi/soft_decision_exports.txt) list every linker name. Both libraries use the [common types](include/bobcat/common.h). Applications can link both archives into a single C99 or C++20 executable.
+[Bit-FEC](include/bobcat/bobcat.h) has 23 entries under `BOBCAT_1.0`. The optional [standards library](include/bobcat/soft_decision.h) has 67 under `BOBCAT_SOFT_DECISION_1.0`. The [Bit-FEC inventory](abi/exports.txt) and [standards inventory](abi/soft_decision_exports.txt) list every linker name. Both libraries use the [common types](include/bobcat/common.h). Applications can link both archives into a single C99 or C++20 executable.
 
 The default build accepts every integer pair with `1 <= k <= n <= 65536`. Pack messages and codewords least significant bit first. A positive Q4 observation favors zero, a negative observation favors one and zero denotes an erasure. The decoder treats −128 and −127 identically. Identity, repetition and single parity have specialized paths.
 
@@ -28,46 +28,45 @@ The [plan implementation](src/fec/detail/fec_encoder.inl) caches generator or sc
 
 ## Coding regimes
 
-Each CMake switch defaults to `ON`. Link the Bit-FEC static target `bobcat::bobcat_fec`. The optional standards library has its own switch, `BOBCAT_BUILD_SOFT_DECISION`.
+Link `bobcat::bobcat` for Bit FEC. Each regime switch below defaults to `ON`. [`bobcat_params_valid`](src/fec/api.cpp) checks the length cap and the regime switch even for boundary shapes. At valid lengths, `k = n` copies the message, `k = 1` repeats its bit and `k = n − 1` adds a single parity check. For single parity the [public decoder](src/fec/api.cpp) uses the short search through 32 bits and Wagner search above 32. The Wagner decoder can use the [bit-plane shortcut](simd_details.md#bit-fec-kernels) for its first proposal on unmasked, non-greedy soft input at power-of-two lengths of 4,096 or more.
 
-| Length in bits | CMake switch | Construction and decoder |
+| Wire length and message size in bits | CMake switch | Code and search |
 | --- | --- | --- |
-| 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Short generator construction](src/fec/fec_short_wire.hpp), [short maximum-likelihood decoding](src/fec/detail/fec_short32_ml.inl) and [algebraic decoding](src/fec/detail/fec_ebch_bma.inl) |
-| 97–640 | `BOBCAT_ENABLE_REGIME_TBCC` | [Tail-biting convolutional wire](src/fec/detail/fec_tbcc_wire.hpp) and [bidirectional wrap-around Viterbi search](src/fec/detail/fec_tbcc.inl) |
-| 641–2,048 with `k ≤ 256` and `3k ≤ n` | `BOBCAT_ENABLE_REGIME_TBCC` | [Extended wire](src/fec/detail/fec_tbcc_long_wire.hpp) and [tail-biting search](src/fec/detail/fec_tbcc_long.inl) |
-| 641–2,048 with `k > 256` or `3k > n` | `BOBCAT_ENABLE_REGIME_LDPC` | [Rate selection](src/fec/detail/fec_block_wire.hpp), [low-rate lift-32 graphs](src/fec/detail/low/graph.hpp), [short-parity and sparse decoding](src/fec/detail/fec_block.inl) and [lift 64](src/fec/detail/fec_half_z64.inl) |
-| 2,049–65,536 | `BOBCAT_ENABLE_REGIME_LDPC` | [Folded short and terminated-trellis codes](src/fec/detail/fec_rate_wire.hpp) (`2 ≤ k ≤ 160`), [quasi-cyclic graphs](src/fec/detail/fec_graphs.inl), [rate matching](src/fec/detail/fec_ldpc_wire.hpp) and [paired-perturbation belief propagation](src/fec/detail/fec_ldpc.inl) |
+| 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Algebraic eBCH synthesis](src/fec/fec_short_wire.hpp) without a table of per-shape generators, plus small special constructions. [Exact ML](src/fec/detail/fec_short32_ml.inl), [ordered statistics and order-four Box-and-Match](src/fec/detail/fec_ebch_bma.inl) depend on the number of free bits. |
+| 97–640 | `BOBCAT_ENABLE_REGIME_TBCC` | [Tail-biting convolutional code](src/fec/detail/fec_tbcc_wire.hpp) with memory 7, 9, 10, 11 or 12 and [bidirectional wrap-around Viterbi list search or reliability-ordered OSD on high-rate parity-list shapes](src/fec/detail/fec_tbcc.inl) |
+| 641–2,048 with `k ≤ 256` and `3k ≤ n` | `BOBCAT_ENABLE_REGIME_TBCC` | [Memory-12 extended trellis](src/fec/detail/fec_tbcc_long_wire.hpp) with four or eight outputs per step and [circular search](src/fec/detail/fec_tbcc_long.inl) |
+| Other 641–2,048 | `BOBCAT_ENABLE_REGIME_LDPC` | [Mid-block graphs and short parity](src/fec/detail/fec_block_wire.hpp), including [lift 64 at 2,048/1,024](src/fec/detail/fec_half_z64.inl), or the general routes below |
+| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | `BOBCAT_ENABLE_REGIME_LDPC` | [Folded linear code](src/fec/detail/fec_rate_wire.hpp) through 16 message bits, then a terminated memory-10 trellis with [folded observations](src/fec/detail/fec_rate_decode.inl) |
+| Other 2,049–65,536 | `BOBCAT_ENABLE_REGIME_LDPC` | Short parity, high-rate algebraic or sparse checks, fixed or multi-rate lifted QC-LDPC, or systematic partitions |
 
-The short encoder builds its generator from polynomial parameters. The convolutional decoder checks the hard slice before preparing branch labels. In low memory, it tries a reliability-ordered linear solve before the trellis search. Standard traceback uses eight-tick checkpoints. When observations saturate the byte metric, the decoder rescales them and normalizes at four-tick intervals.
+### Block selection
 
-For shortened half-rate graphs, the [erasure solver](src/fec/detail/half/erasures.hpp) includes punctured and auxiliary positions. It stores one triangular system in scratch. At 1,024/552 the receiver can pass a unique solution to the verifier before applying iterative updates. At 4,096/3,840, 4,096/3,968 and 4,096/4,032 the [short-parity decoder](src/fec/detail/thin/decoder.hpp) shares workspace between grouped check updates, parallel hypotheses and the final projection table.
+Let `p = n − k`. Follow the [decoder](src/fec/detail/fec_unified.inl) and [encoder](src/fec/detail/fec_encoder.inl) after the boundary and trellis cases. The folded shapes above are disjoint from the fixed graphs and high-rate tests.
 
-The LDPC graph bank includes five-hub girth-eight designs. Hub counts and circulant widths vary by rate. The accelerated profiles cover half-rate lengths through 8,192 bits plus quarter- and three-quarter-rate configurations at 3,072 and 4,096 bits. Additional lengths use systematic partitions with at most 2,048 information and 2,048 parity bits per partition. Rates with very few check bits use sparse systematic columns. From 2,049 through 4,096 bits, half-rate FAST and BALANCED resume a shared 16-bit primary search after the byte stage. At the two smallest profiles, BALANCED tries four paired perturbations. DEEP continues these branches and queues the additional candidates until all BALANCED proposals have been offered. The 32 KiB path uses the 16-bit primary through 2,112 bits, byte beliefs for larger lifts that fit and packed extrinsics when the byte workspace exceeds the limit. Verification sees only the assembled frame.
+1. **Mid-block and fixed short parity.** The 2,048/1,024 wire has its own graph. The [nine short-parity profiles](src/fec/detail/thin/design.inc) use `p = 16, 32, 64` at 1,024 bits, `32, 64, 128` at 2,048 and `64, 128, 256` at 4,096. These profiles take precedence over the rate tests.
+2. **Other lengths through 2,048.** The [lift-32 graph](src/fec/detail/low/graph.hpp) requires `k > 256` and either `3k ≤ n` or `k = 257 and n ≥ 768`. Next comes the high-rate graph for `floor(2n/3) ≤ k ≤ min(1792, ceil(9n/10))` and `p > 64`. Then the shortened half-rate family accepts `max(k, p) ≤ 1024` and `3k < 2n`. The 1,024/552 case has lift 35. Its [erasure solver](src/fec/detail/half/erasures.hpp) includes punctures and auxiliary positions.
+3. **Native half rate.** The [nine-hub design](src/fec/detail/fec_ldpc_native_graphs.inl) (`p9_s16`) uses 64 information and 64 parity columns at lifts 128, 256 and 512 for exactly 16,384/8,192, 32,768/16,384 and 65,536/32,768.
+4. **Very high rates.** [`ldpc::tight`](src/fec/detail/fec_ldpc_wire.hpp) tests `p < max(65, floor(n/8))` through 2,048 bits and `16p ≤ n + 7` above that. Within this route, [`high::algebraic`](src/fec/detail/fec_high_rate_wire.hpp) selects polynomial checks for `p ≤ 64` if `n ≤ 2048 and 16p > n + 7`. Otherwise it requires `p < 128` and either `p < 80` or `n > 64p + 32`. The remaining tight shapes use 16-layer high-rate QC-LDPC. For example, at 1,536/1,466 the 70 check bits satisfy `16p ≤ n + 7` and `p < 80`, so the algebraic route applies. For `n > 16384` and `65 ≤ p ≤ 127`, full-memory soft decoding without a known-bit mask can use [Forney GMD, Chase II and an ML certificate](docs/math/08-general-bit-fec-and-list-search.md#long-bch-words-with-short-parity). Verification still controls delivery.
+5. **Other lifted graphs.** [`half_length`](src/fec/detail/fec_ldpc_wire.hpp) uses `n` for `k = floor(n/2)` through 8,192 bits. Nearby rates require `8k > 3n`, `16k ≤ 9n` and `2 max(k, p) ≤ 8192`. The [graph bank](src/fec/detail/fec_graphs.inl) includes five-hub, girth-eight graphs at 4,096/2,048 and 8,192/4,096. The [multi-rate selector](src/fec/detail/fec_rate_wire.hpp) uses base rates 1/8, 1/6, 1/4, 1/2, 5/8, 3/4, 5/6, 7/8 and 10/11, with lifts through 1,536. Residue classes can split the work for 32 KiB scratch. The [decoder](src/fec/detail/fec_rate_sweeps.inl) updates the lifted checks. If no graph fits, [partition decoding](src/fec/detail/fec_ldpc.inl) uses `bank[4]` with at most 2,048 bits per side of a stripe and assembles a complete message for verification.
+
+For memory choices see the [scratch layouts](code_math.md#bit-fec-scratch-layout). The optional standards library builds by default. Set `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit it. The following [CMake switches](CMakeLists.txt) default to `OFF`.
+
+| Switch | Enables |
+| --- | --- |
+| `BOBCAT_SVE2` | Selected ARMv9 SVE2 operations on Linux AArch64 |
+| `BOBCAT_WASM_RELAXED_SIMD` | WebAssembly Relaxed SIMD kernels |
+| `BOBCAT_ENABLE_BATCH` | Batch operations |
+| `BOBCAT_ENABLE_IR_HARQ` | Incremental redundancy |
+| `BOBCAT_ENABLE_KVRS` | Outer Reed–Solomon coding |
+| `BOBCAT_ENABLE_CUDA` | CUDA support |
+| `BOBCAT_ENABLE_COMPANION_MODULES` | The three CPU companions together |
+
+See the [module guide](docs/CUDA_AND_COMPANIONS.md) for dependencies. The [AirGap SIMD128 WebAssembly profile](simd_details.md#webassembly-builds) limits the trellis to 256 bits and omits the short and LDPC regimes. With Clang/LLD 20.1.8, Brotli quality 11 gives **38,746 bytes** at `-O3` or **32,495 bytes** at `-Oz`. Both modules have zero imports.
 
 ## Verification
 
-The release build uses isolated scalar, SSSE3, AVX2, AVX-512, ARMv8-A NEON and WebAssembly SIMD128 kernels. A scalar WebAssembly build exercises independent baseline dispatch. [ISA and export checks](scripts/audit_isa.py) inspect generated objects and final binaries. [Source checks](scripts/verify_perf_gates.py) validate the ABI inventories and production dispatch paths.
+The release build uses isolated scalar, SSSE3, AVX2, AVX-512F+BW+VL, ARMv8.0-A NEON and WebAssembly SIMD128 kernels. A scalar WebAssembly build exercises independent baseline dispatch. [ISA and export checks](scripts/audit_isa.py) inspect generated objects and final binaries. [Source checks](scripts/verify_perf_gates.py) validate the ABI inventories and production dispatch paths.
 
-The matched cross-platform test compares 4,831 ordered transcripts, including all 4,656 short dimensions. The table gives the signal level in dB at one percent frame loss. Each column uses a separate 25,000-frame panel with log-linear interpolation between two signal levels. For the 17 listed configurations, every message passed verification at 0 dB, with zero wrong deliveries in the signal tests and zero false opens in 850,000 noise trials.
+The [platform results](results/verified_platforms.csv) record median and p99 public decode times for 18 shapes using DEEP with 64 verifier calls on Zen 5, Grace and WebAssembly SIMD128. The [benchmark guide](BENCHMARKS.md#bit-fec-across-platforms) explains the channel settings. The [folded search results](results/folded_search.csv) compare 32 KiB and full memory on eight sets of 50,000 frames each. The two modes have identical loss counts and loss digests in each set. This comparison covers the folded trellis only.
 
-| Bits | Effort | Panel A | Panel B |
-| --- | --- | ---: | ---: |
-| 2052/1026 | FAST | −1.86959 | −1.86808 |
-| 2052/1026 | BALANCED | −1.90191 | −1.90407 |
-| 2052/1026 | 32 KiB | −1.88465 | −1.89256 |
-| 2560/1280 | FAST | −1.95544 | −1.96768 |
-| 2560/1280 | BALANCED | −1.98048 | −1.99125 |
-| 2560/1280 | 32 KiB | −1.84828 | −1.86120 |
-| 3072/1536 | FAST | −2.01349 | −2.00994 |
-| 3072/1536 | BALANCED | −2.03593 | −2.02692 |
-| 3072/1536 | 32 KiB | −1.93940 | −1.93991 |
-| 3584/1792 | FAST | −2.04482 | −2.03796 |
-| 3584/1792 | BALANCED | −2.07137 | −2.06250 |
-| 3584/1792 | 32 KiB | −1.96124 | −1.96333 |
-| 4096/2048 | FAST | −2.07624 | −2.07632 |
-| 4096/2048 | BALANCED | −2.11177 | −2.10861 |
-| 4096/2048 | 32 KiB | −2.05597 | −2.05120 |
-| 8192/4096 | FAST | −2.17364 | −2.17559 |
-| 8192/4096 | BALANCED | −2.20685 | −2.21116 |
-
-The 8,192/4,096 profile with 32 KiB uses the packed decoder. In a separate 25,000-frame test at 0 dB, it rejected 9,989 messages. Applications that need the sensitivity listed for this length should use the standard workspace. These measurements apply to the listed dimensions and effort settings.
+[Optional SVE2 and WebAssembly Relaxed SIMD](simd_details.md#bit-fec-kernels) extend selected kernels. The [proof ledger](proofs/bobcat_bounds/README.md) describes the scope of the 95 public Lean theorems.

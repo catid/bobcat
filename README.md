@@ -1,72 +1,72 @@
 # <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle"> Bobcat 1.0.0
 
-*Part of the [PurrFEC](https://purrfec.com) collection of open-source forward error correction releases.*
+*Part of the [PurrFEC](https://purrfec.com/) collection of open-source forward error correction releases.*
 
-Most soft-decision error correction libraries lock your protocol to a short table of fixed telecom, Wi-Fi, or satellite block sizes. **Bobcat** accepts **any bit-exact message length `k` and coded length `n` (`1 ≤ k ≤ n ≤ 65,536` — over 2.1 billion valid frame shapes, zero fixed tables)**, decodes soft bit confidences within a fraction of a decibel of the finite-blocklength theoretical limit, and verifies the winner with your CRC or MAC callback before delivering a single byte.
+**Choose any message and frame lengths from 1 to 65,536 bits.** Most soft-decision FEC libraries lock your protocol to a short table of fixed telecom, Wi-Fi, or satellite block sizes. **Bobcat** deterministically constructs and decodes any `(n, k)` shape (`1 ≤ k ≤ n ≤ 65,536` — over 2.1 billion frame shapes, zero fixed tables), reaching a **0.35 dB median gap** to the finite-blocklength reference across 2,914 verified grid cells at 1% block loss and checking every winner with your CRC or MAC callback before delivering a byte.
 
-[Interactive Demos](https://purrfec.com/demo/) · [Acoustic Modem Demo](https://purrfec.com/modem/) · [Quick Start](#quick-start) · [Bit-FEC Guide](docs/USAGE.md) · [Benchmarks](BENCHMARKS.md) · [Math](math.md)
+[Acoustic Modem Demo](https://purrfec.com/modem/) · [Browser Demos](https://purrfec.com/demo/) · [Quick Start](#quick-start) · [Integration Guide](docs/USAGE.md) · [Benchmarks](BENCHMARKS.md) · [Math & Proofs](math.md)
 
-![Bobcat Bit-FEC animation: corrupt noise bursts are rejected by verify_cb, while noisy n-bit Q4 channel readings (k data + n−k parity) are recovered via soft list search and verified before delivering the k message bits](docs/charts/bobcat_fec_demo.gif)
+![Bobcat recovers a message from noisy readings and rejects a candidate that fails verification](docs/charts/bobcat_fec_demo.gif)
 
 ## Why Bobcat?
 
-- **Closer to capacity and faster than fixed-table codecs:** Wins or ties every 1% block-loss threshold across `n = 48..64,800` against open-source `Liquid-DSP`, `srsRAN`, `AFF3CT`, `turbofec`, `ft8_lib`, Wi-Fi `802.11n/ac` LDPC, and `DVB-S2` LDPC — while decoding single frames **5×–43× faster than `AFF3CT` 5G `CA-SCL-32`**, **7×–12× faster than LTE Turbo**, **45×–124× faster than Wi-Fi LDPC**, and **7.6×–12.7× faster than `DVB-S2` `AVX2`**.
-- **Free to use and patent-clean:** Permissive [BSD-3-Clause](LICENSE) license with an explicit [patent grant](PATENTS.md), built strictly from pre-2006 prior art and original defensive disclosures — zero royalties, zero GPL taint, and zero 3GPP SEP traps.
-- **Zero dependencies and zero steady-state allocations:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) operating entirely inside caller-owned 64-byte-aligned scratch (`8 KiB` greedy, `32 KiB` L1 low-RAM, or `≤ 512 KiB` default) with immutable reusable plans (`0.20–0.52 µs` clean short-frame fastpath).
-- **Bit-exact SIMD across CPUs, browsers, and GPUs:** Automatic runtime dispatch across Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON (plus opt-in Arm SVE2), and zero-import WebAssembly SIMD128 with bit-exact cross-ISA parity, bindings for C99, C++20, Python, Rust, Go, and WebAssembly, and opt-in CUDA / 64-frame Int4 batch modules.
-- **Formally verified:** Backed by **95 machine-checked Lean 4 theorems** (`0` `sorry`) covering finite-blocklength bounds, candidate deduplication, and verifier admission rules.
+- **Closer to capacity and faster than fixed-table codecs:** Matches or beats the 1% block-loss threshold across all 26 tested shapes (`n = 48` to `64,800` bits) against open-source `Liquid-DSP`, `srsRAN`, `AFF3CT`, `turbofec`, `ft8_lib`, Wi-Fi `802.11n/ac` LDPC, and `DVB-S2` LDPC — while decoding single frames **2.1×–43.1× faster than `AFF3CT` 5G `CA-SCL-32`** (`n ≥ 128`), **3.6×–11.9× faster than LTE / `AFF3CT` Turbo** (`n ≥ 1,024`), **45.5×–124.4× faster than Wi-Fi LDPC**, and **7.6×–12.7× faster than `DVB-S2` `AVX2`**.
+- **Free to use and patent-clean:** Permissive [BSD-3-Clause](LICENSE) license with an explicit [royalty-free patent grant and non-assertion pledge](PATENTS.md), built strictly from pre-2006 prior art and public defensive disclosures — zero royalties, zero GPL copyleft, and zero 3GPP SEP traps.
+- **Zero dependencies and zero steady-state allocations:** Freestanding C99/C++20 (`-fno-exceptions -fno-rtti`) operating inside caller-owned 64-byte-aligned scratch (`8 KiB` greedy, `32 KiB` low-RAM, or `≤ 512 KiB` default) with immutable reusable plans (`0.20–0.52 µs` clean short-frame fastpath).
+- **Bit-exact SIMD across CPUs, browsers, and GPUs:** Automatic runtime dispatch across Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON (plus opt-in ARMv9 SVE2), and zero-import WebAssembly SIMD128 (plus opt-in Relaxed SIMD; **38,746 bytes** at `-O3` or **32,495 bytes** at `-Oz` with Brotli quality 11 in the compact `AirGap` profile), with C99, C++20, [Python](bindings/python/README.md), [Rust](bindings/rust/README.md), [Go](bindings/go/README.md), and WebAssembly bindings plus opt-in [CUDA & batch modules](docs/CUDA_AND_COMPANIONS.md).
+- **Uniquely flexible and formally verified:** Any `(n, k)` down to the single bit from two integers alone, backed by [95 machine-checked Lean 4 theorems](proofs/bobcat_bounds/README.md) (`0` `sorry`) covering mathematical bounds, candidate deduplication, and verifier admission rules.
 
 ## Performance vs. Open-Source Alternatives
 
-Across 25 head-to-head `(n, k)` shapes spanning `n = 48` to `64,800` bits (code rates `1/8` to `8/9`) on identical BPSK Gaussian-noise frames and an isolated AMD Zen 5 core, Bobcat `DEEP` tracks within **0.12–0.72 dB** of the Polyanskiy–Poor–Verdú (PPV) finite-blocklength bound at 1% block error rate (`BLER`):
+![Signal required for 1% block loss and single-core decode times for 25 frame shapes](docs/charts/bobcat_competitor_comparison.png)
 
-![Bobcat vs. open-source FEC competitors across n = 48 to 64,800 bits: 1% BLER gap to PPV finite-blocklength bound and single-core AMD Zen 5 decode latency](docs/charts/bobcat_competitor_comparison.png)
+Each row below gives **Bobcat `DEEP` / comparison decoder** on single frames (`B = 1`) at each decoder's 1% block-loss threshold on an isolated AMD Threadripper 9980X (Zen 5) core. Lower `Es/N₀` and lower latency are better; check bits count toward `k`, so different checks leave different payload sizes (`0` = no added verifier).
 
-| Frame `n/k` `[Rate]` | Bobcat 1% BLER `Es/N₀` (PPV Gap) | Open-Source Competitor · 1% BLER `Es/N₀` (PPV Gap) | Single-Core Zen 5 `p50` (Bobcat vs. Competitor) | Shape Flexibility |
-| :--- | :--- | :--- | :--- | :--- |
-| **`48/24` `[1/2]`** | **`−2.02 dB`** (`+0.57 dB`) · unverified `−0.23 dB` | `Liquid-DSP` `Golay(24,12)×2`: `+2.44 dB` (`+3.55 dB`) | `0.22 µs` clean / `2.4 µs` noisy vs. `0.06 µs` | **Any `(n, k)`** vs. fixed `(24, 12)` |
-| **`72/64` `[8/9]`** | **`+2.70 dB`** (`+0.43 dB`) · unverified `+4.35 dB` | `Liquid-DSP` `SECDED(72,64)`: `+6.18 dB` (`+2.68 dB`) | `0.28 µs` clean / `2.2 µs` noisy vs. `0.05 µs` | **Any `(n, k)`** vs. fixed `(72, 64)` |
-| **`128/64` `[1/2]`** | **`−1.79 dB`** (`+0.24 dB`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.48 dB` (`+0.45 dB`)<br>1-line ranked-syndrome (`10⁵`): `+3.49 dB` (`+4.91 dB`) | **`5.2 µs` noisy** (`0.28 µs` clean) vs. `35.2 µs` (**6.8× faster**) | **Any `(n, k)`** vs. `2ᵐ` / short algebraic |
-| **`174/91` `[0.52]`** | **`−1.50 dB`** (`+0.22 dB`) | `ft8_lib` `(174, 91)` BP-25 LDPC: `+0.49 dB` (`+2.19 dB`) | **`8.8 µs` noisy** (`0.40 µs` clean) vs. `11.2 µs` (`5.3×` tighter `BAL` vs. `p99`) | **Any `(n, k)`** vs. single `(174, 91)` table |
-| **`1,024/512` `[1/2]`** | **`−1.67 dB`** (`+0.58 dB`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.62 dB` (`+0.62 dB`)<br>3GPP LTE Turbo (`turbofec`): `−0.95 dB` (`+1.30 dB`) | **`7.4 µs` noisy** (`6.3 µs` clean) vs. `211 µs` (**28.5×**) / `52.3 µs` (**7.1×**) | **Any `(n, k)`** vs. 3GPP tables |
-| **`1,944/972` `[1/2]`** | **`−1.91 dB`** (`+0.46 dB`) | IEEE `802.11n/ac` Wi-Fi LDPC: `−0.92 dB` (`+1.45 dB`) | **`22.5 µs` noisy** (`20.8 µs` `BAL`) vs. `2,171 µs` (**96.5× faster**) | **Any `(n, k)`** vs. 3 Wi-Fi block lengths |
-| **`8,192/4,096` `[1/2]`** | **`−2.28 dB`** (`+0.30 dB`) | `AFF3CT` CCSDS `AR4JA` LDPC (`B=1`): `−1.52 dB` (`+1.06 dB`) | **`39.6 µs` noisy** (`11.4 µs` clean = `360 Mb/s`) vs. `1,780 µs` (**44.9× faster**) | **Any `(n, k)`** vs. fixed CCSDS lifts |
-| **`64,800/54,000` `[5/6]`** | **`+1.77 dB`** (`+0.12 dB`) | ETSI `DVB-S2` LDPC (`xdsopl` `AVX2 B=1`): `+2.13 dB` (`+0.48 dB`) | **`0.80 ms` noisy** (`0.30 ms` clean) vs. `8.17 ms` `AVX2` (**10.2×**) / `27.1 ms` scalar (**33.9×**) | **Any `(n, k)`** vs. `16,200` / `64,800` only |
+| Shape `n/k` | Check bits | 1% loss `Es/N₀`, dB | Zen 5 `p50` decode, µs | Comparison decoder & shape flexibility |
+| ---: | ---: | ---: | ---: | :--- |
+| `48/24` | `11 / 0` | `−2.024 / +2.443` | `2.37 / 0.06` (`0.22` clean) | `Liquid-DSP` `Golay(24,12)×2` — **Any `(n, k)`** vs. fixed `(24, 12)` (`−0.230 dB` Bobcat at `0` check) |
+| `72/64` | `16 / 0` | `+2.703 / +6.180` | `2.20 / 0.05` (`0.28` clean) | `Liquid-DSP` `SECDED(72,64)` — **Any `(n, k)`** vs. fixed `(72, 64)` (`+4.351 dB` Bobcat at `0` check) |
+| `128/64` | `16 / 16` | `−1.786 / −1.483` | `5.17 / 35.24` (**6.8× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`+3.488 dB`, `3.52 µs` for 1-line ranked-syndrome `100k`) — **Any `(n, k)`** vs. `2ᵐ` / short tables |
+| `174/91` | `14 / 14` | `−1.496 / +0.491` | `8.75 / 11.19` (`0.40` clean) | `ft8_lib` `(174, 91)` BP-25 (`+0.22 dB` vs. `+1.80 dB` list-matched PPV gap) — **Any `(n, k)`** vs. single `(174, 91)` graph |
+| `1,024/512` | `16 / 16` | `−1.670 / −1.615` | `7.42 / 211.18` (**28.5× faster**) | `AFF3CT` 5G NR `CA-SCL-32` (`−1.028 dB`, `54.87 µs` for `AFF3CT` Turbo) — **Any `(n, k)`** vs. 3GPP tables |
+| `1,944/972` | `16 / 0` | `−1.914 / −0.919` | `22.45 / 2,170.81` (**96.7× faster**) | IEEE `802.11n/ac` Wi-Fi LDPC — **Any `(n, k)`** vs. 3 Wi-Fi block lengths |
+| `8,192/4,096` | `16 / 0` | `−2.275 / −1.521` | `39.62 / 1,779.64` (**44.9× faster**) | `AFF3CT` CCSDS `AR4JA` LDPC — **Any `(n, k)`** vs. fixed CCSDS lifts |
+| `64,800/54,000` | `16 / 0` | `+1.774 / +2.130` | `801.09 / 8,171.52` (**10.2× faster**) | ETSI `DVB-S2` LDPC (`AVX2`) — **Any `(n, k)`** vs. `16,200` / `64,800` only |
 
-Across the complete 2D `(n, k)` plane (`3,295` tested shapes from `n = 2` to `65,536` bits), verified List-64 `DEEP` achieves a **0.35 dB median gap** (`0.89 dB` 90th percentile, `0` cliffs across `2,914` cells) to the PPV List-64 bound and a **22.1 µs median `p50`** decode time:
+The [benchmark report](BENCHMARKS.md#open-source-comparisons) covers all 52 head-to-head measurements across the 25 plotted shapes plus `174/91`, explains how list size affects the Polyanskiy–Poor–Verdú (PPV) reference, and notes `64/32` (`28.34 µs` DEEP vs. `20.56 µs` `CA-SCL-32` / `1.46 µs` `srsRAN` `SSC`). Across the wider **3,295-shape** 2D `(n, k)` grid below (`n = 2` to `65,536` bits), verified list-64 `DEEP` achieves a **0.35 dB median gap** (`0.89 dB` 90th percentile, `0` points `≥ 3.2 dB` across 2,914 cells with `k ≥ 12`) and a **22.1 µs median `p50`** decode latency:
 
-![Bobcat 1.0 2D (n, k) code performance heatmap: Es/N0 gap to Finite-Length PPV Bound at 1% BLER across n = 2 to 65,536 bits](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
+![Single-candidate and verified decoding across message sizes and code rates](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
 
-![Bobcat 1.0 2D (n, k) single-core AMD Zen 5 decode latency heatmap (p50 and p99 microseconds at 1% BLER waterfall across n = 2 to 65,536 bits)](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
+![Median and 99th percentile decode latency on one Zen 5 core](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
 
-Full multi-library tables, cross-platform ARM64 NEON & WebAssembly SIMD128 latencies, and reproduction commands live in [BENCHMARKS.md](BENCHMARKS.md).
+## Which Code Does Bobcat Use?
 
-## Automatic Code-Family Dispatch Across All `(n, k)`
+Read the rows in order with `p = n − k`. Both peers select the identical wire code from `(n, k)` alone; the [math guide](math.md#one-api-several-codes) links to the exact graph and high-rate tests.
 
-Pass `(n, k)` (or an initialized plan) and Bobcat deterministically selects the wire code from the two integer lengths alone. Compare `bobcat_wire_fingerprint(n, k)` at both endpoints to confirm wire compatibility; pass soft signed Q4 confidences (`int8_t`, positive favors `0`, negative favors `1`, `0` = erasure) or packed hard bits.
+| Dimensions in bits | Wire code and search |
+| --- | --- |
+| `k = n`, `k = 1` or `p = 1` | Identity, repetition or single parity. Parity uses short search through 32 bits and Wagner search above that (with SIMD bit-plane transpose for power-of-two `n ≥ 4,096`). |
+| `n ≤ 96` | Algebraic extended BCH or a small linear construction (zero per-shape generator tables). Exact ML through 32 bits, then ordered statistics and order-four Box-and-Match. |
+| `97 ≤ n ≤ 640` | Tail-biting convolutional code (TBCC) with memory 7, 9, 10, 11 or 12. Bidirectional wrap-around Viterbi (WAVA) or high-rate ordered statistics. |
+| `641 ≤ n ≤ 2,048`, `k ≤ 256` and `3k ≤ n` | Extended memory-12 TBCC with four or eight outputs per step. |
+| `n > 2,048`, `2 ≤ k ≤ 160` and `10k < n` | Folded linear code and Walsh search through 16 message bits, then a terminated memory-10 trellis. |
+| Selected shapes through 2,048 and fixed short-parity profiles through 4,096 | Mid-block QC-LDPC including lift 64 at `2,048/1,024`, lift-32 low rate, or fixed short parity. |
+| Remaining `p < max(65, floor(n/8))` through 2,048 bits or `16p ≤ n + 7` above | Polynomial checks including BCH, or 16-layer QC-LDPC. Long unmasked soft BCH frames (`n > 16,384`, `65 ≤ p ≤ 127`) add Forney GMD, Chase II and an ML certificate. |
+| Remaining frames | Lifted QC-LDPC including five-hub girth-eight designs, native nine-hub half rate at `16,384`, `32,768` and `65,536` bits, multi-rate graphs (`1/8` to `10/11`), and a systematic partition fallback. |
 
-| Coded length `n` | Message length `k` / parity `p = n − k` | Selected code family & soft decoder |
-| :--- | :--- | :--- |
-| `1 ≤ n ≤ 65,536` | `k = n`, `k = 1`, or `k = n − 1` (`n > 32`) | **Trivial edge fastpaths:** uncoded identity (`k = n`), soft-summed repetition (`k = 1`), and single-parity Wagner list-64 (`k = n − 1`, with SIMD bit-plane transpose for power-of-two `n ≥ 4,096`) |
-| `2 ≤ n ≤ 96` | `2 ≤ k ≤ n − 2` (plus `k = n − 1` for `n ≤ 32`) | **Zero-table short algebraic codes:** exact maximum-likelihood search (`n ≤ 32`) and extended BCH / curated short linear codes with `t ≤ 4` algebraic fastpath + SIMD OSD / box-and-match list search (`33 ≤ n ≤ 96`) |
-| `97 ≤ n ≤ 640` | `2 ≤ k ≤ n − 2` | **Compact tail-biting convolutional code (TBCC):** adaptive memory `v ∈ {7, 9, 10, 11, 12}` ring with bidirectional wrap-around Viterbi (WAVA) list search and reliability-ordered linear solve |
-| `641 ≤ n ≤ 2,048` | `k ≤ 256` and `3k ≤ n` | **Extended low-rate TBCC:** memory-12 (`4,096`-state) rate-matched tail-biting trellis |
-| `641 ≤ n ≤ 2,048` | Remaining shapes (`k > 256` or `3k > n`) | **Mid-block structured QC-LDPC & short-parity:** dedicated `Z = 64` half-rate QC-LDPC at `(2048, 1024)`, lift-32 sparse low-rate graphs, lifted half/high-rate QC-LDPC, dense short-parity (`n ∈ {1024, 2048}`), and algebraic BCH (`p ≤ 64`) |
-| `2,049 ≤ n ≤ 65,536` | `2 ≤ k ≤ 160` and `10k < n` (outside `4,096` matched half-rate) | **Folded low-rate codes:** first-order linear / Walsh–Hadamard code (`2 ≤ k ≤ 16`) and memory-10 (`1,024`-state) rate-`1/8` terminated trellis folded across `n` (`17 ≤ k ≤ 160`) |
-| `2,049 ≤ n ≤ 65,536` | `16p ≤ n + 7` (plus `4,096`-bit `p ∈ {64, 128, 256}` short-parity) | **Long ultra-high-rate codes:** dense `4,096`-bit short-parity, long algebraic BCH with Forney GMD + Chase-II list search (`p < 80`, or `p < 128` with `n > 64p + 32`), and 16-layer high-rate QC-LDPC (`p ≥ 80`) |
-| `2,049 ≤ n ≤ 65,536` | All remaining `(n, k)` shapes | **Multi-rate structured QC-LDPC:** 5-hub girth-8 lifts (`2,049..8,192`), native 9-hub `p9_s16` lifts at `16,384/8,192`, `32,768/16,384` & `65,536/32,768` (`≤ 472 KiB` scratch), variable-rate lifted protographs (`1/8..10/11`), and systematic `≤ 4,096`-bit partitions |
+Compare nonzero `bobcat_wire_fingerprint(n, k)` values at both ends. Pass packed hard bits or signed Q4 readings (`int8_t`, where positive favors zero, negative favors one and zero marks an erasure).
 
 ## Quick Start
 
-Try Bobcat directly in your browser via the [PurrFEC Interactive Benchmarks](https://purrfec.com/demo/) or [OFDM Acoustic Modem](https://purrfec.com/modem/), or build locally with CMake 3.22+ and a C++20 compiler (`-DBOBCAT_BUILD_SOFT_DECISION=OFF` builds only the core Bit-FEC archive):
+Build the core Bit-FEC library with CMake 3.22 or newer and C and C++20 compilers:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_SOFT_DECISION=OFF
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Save this as `quick.cpp`. Four payload bytes travel with a 16-bit CRC inside a `(96, 48)` soft-decision frame:
+Save this as `quick.cpp`. Four payload bytes travel with a 16-bit CRC inside a `(96, 48)` soft-decision frame. The example flips one weak reading:
 
 ```cpp
 #include <bobcat/bobcat.hpp>
@@ -108,25 +108,24 @@ int main() {
 }
 ```
 
-Compile and run (`cat!`):
+Compile and run the example (`cat!`):
 
 ```sh
 c++ -std=c++20 -Wall -Wextra -Werror -Iinclude quick.cpp build/libbobcat_static.a -o build/quick
 ./build/quick
 ```
 
-For adversarial or high-list links, pair `verify_cb` with a cryptographic MAC or the built-in 40-bit [Sip40 helpers](docs/USAGE.md#framing-and-channel-helpers); rejected decodes leave `out` untouched.
+A CRC detects accidental corruption; for untrusted or adversarial links, pair `verify_cb` with a cryptographic MAC or the built-in 40-bit [Sip40 helpers](docs/USAGE.md#framing-and-channel-helpers). A rejected decode leaves `out` untouched.
 
-## Receiver Budget, Bindings & Optional Extras
+## Integration & Optional Modules
 
-- **Effort & memory ceilings:** Start with `DEEP` (default) or bound tail latency with `BALANCED`, `FAST`, or `ULTRA_FAST`. `bobcat_scratch_bytes` selects `8 KiB` (greedy), `32 KiB` (`BOBCAT_FLAG_LOW_RAM_32K`), or `≤ 512 KiB` (default) of caller-owned workspace.
+| Need | Documentation |
+| --- | --- |
+| **C99 & C++20 Bit-FEC (`libbobcat`, 23 C99 exports)** | [Integration guide & reusable plans](docs/USAGE.md) · [Decoder walkthrough](codec_details.md) · [SIMD kernels & WASM builds](simd_details.md) |
+| **Language bindings** | [Python](bindings/python/README.md) · [Rust](bindings/rust/README.md) · [Go](bindings/go/README.md) · [WebAssembly](docs/USAGE.md#other-languages) |
+| **Bounded scratch & SIMD tiers** | `8 KiB` greedy, `32 KiB` (`BOBCAT_FLAG_LOW_RAM_32K`), or `≤ 512 KiB` default (`bobcat_scratch_bytes`). Runtime Scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON, WASM SIMD128; opt-in `BOBCAT_SVE2` and `BOBCAT_WASM_RELAXED_SIMD`. |
+| **Optional GPU, batch & HARQ modules (`OFF` by default)** | [CUDA, 64-frame Int4 batch LDPC, IR-HARQ & outer KV-RS](docs/CUDA_AND_COMPANIONS.md) |
+| **Optional standards library (`libbobcat_soft_decision`, extra)** | Separate 67-export library when an external protocol mandates Golay, RS, POCSAG, FT8, QR or BLE (omit `-DBOBCAT_BUILD_SOFT_DECISION=OFF` to build): [Standards guide](docs/SOFT_DECISION.md) |
+| **Benchmarks, math & formal proofs** | [Benchmarks](BENCHMARKS.md) · [Math overview](math.md) · [95 Lean 4 theorems](proofs/bobcat_bounds/README.md) |
 
-| Interface / Guide | Documentation |
-| :--- | :--- |
-| **C99 & C++20 Core Bit-FEC (`libbobcat`, 23 C99 exports)** | [Bit-FEC API & reusable plans](docs/USAGE.md) · [Decoder architecture](codec_details.md) · [SIMD kernels](simd_details.md) |
-| **Python, Rust, Go & WebAssembly** | [Python](bindings/python/README.md) · [Rust](bindings/rust/README.md) · [Go](bindings/go/README.md) · [WebAssembly](docs/USAGE.md) |
-| **Optional GPU, Batch & HARQ Modules (`OFF` by default)** | [CUDA, 64-frame Int4 batch LDPC, IR-HARQ & KV-RS](docs/CUDA_AND_COMPANIONS.md) |
-| **Optional Standards Companion (`libbobcat_soft_decision`, extra)** | [Wire-compatible radio & optical codecs (RS, Golay, POCSAG, FT8, QR, BLE)](docs/SOFT_DECISION.md) · [Companion benchmarks](BENCHMARKS.md#companion-latency) |
-| **Theory, Proofs & Publications** | [Math overview](math.md) · [95 Lean 4 theorems](proofs/bobcat_bounds/README.md) · [Bit-FEC paper PDF](docs/papers/05_cleanroom_general_bit_fec.pdf) ([TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) · [Zenodo](https://doi.org/10.5281/zenodo.25764168)) · [Companion wireless paper PDF](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([TDCommons #14144](https://www.tdcommons.org/dpubs_series/14144)) · [Portfolio addendum](https://www.tdcommons.org/dpubs_series/14576) |
-
-Christopher A. Taylor · [PurrFEC](https://purrfec.com) · [BSD-3-Clause](LICENSE) · [Patent grant](PATENTS.md)
+Christopher A. Taylor · [PurrFEC](https://purrfec.com/) · [BSD-3-Clause](LICENSE) · [Patent grant](PATENTS.md)

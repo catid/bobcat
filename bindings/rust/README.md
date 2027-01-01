@@ -1,6 +1,6 @@
 # Bobcat 1.0.0 for Rust
 
-Use [`purrfec-bobcat`](bobcat/README.md) for safe, zero-allocation Rust code. It exposes the primary `BOBCAT_1.0` arbitrary-`(n, k)` Bit-FEC and Layer-2 helpers (`23` C99 symbols) at the crate root, plus the companion `BOBCAT_SOFT_DECISION_1.0` classical standards suite (`67` C99 symbols) via the default `soft-decision` Cargo feature. The [`purrfec-bobcat-sys` crate](bobcat-sys/README.md) provides the raw `repr(C)` FFI bindings.
+Use [`purrfec-bobcat`](bobcat/README.md) for safe Rust calls with reusable storage. Allocate `FecScratch` and any `FecPlan` once, then decode into caller buffers without heap allocation in the decoder. It exposes the primary `BOBCAT_1.0` arbitrary-`(n, k)` Bit-FEC and Layer-2 helpers (`23` C99 symbols) at the crate root, plus the companion `BOBCAT_SOFT_DECISION_1.0` classical standards suite (`67` C99 symbols) via the default `soft-decision` Cargo feature. The [`purrfec-bobcat-sys` crate](bobcat-sys/README.md) provides the raw `repr(C)` FFI bindings.
 
 | I want to… | Start here |
 | --- | --- |

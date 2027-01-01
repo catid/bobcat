@@ -1,6 +1,6 @@
 # How do product codes and QR symbols use two dimensions?
 
-[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Previous — Proofs](06-formal-proofs-map.md) · [Implementation](../../code_math.md) · [Next — general bit FEC](08-general-bit-fec-and-list-search.md)
+[Bobcat 1.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Proofs](06-formal-proofs-map.md) · [Implementation](../../code_math.md) · [Next — general bit FEC](08-general-bit-fec-and-list-search.md)
 
 In a turbo product code (TPC), a bit belongs to **two codes**, its row and its column. In a QR Model 2 symbol, a data module belongs to **one RS block**. The geometry tells you where to send its reading.
 
@@ -95,7 +95,7 @@ Keep `flags = 0`. One half-iteration processes every line in one direction, star
 
 The soft decoder first tries the original hard slice. A valid square with all required checks can go straight to verification. Otherwise [Chase–Pyndiah](../../src/soft_decision/tpc/kernels_common.hpp) works in **Q5** while the original Q8 readings remain available for scoring complete squares.
 
-For Q8 input $`\ell`$, let $`C`$ be the Q5 channel value and $`W`$ the previous direction's advice, initially zero.
+For Q8 input $`\ell`$, let $`C`$ be the Q5 channel value and $`W`$ the other direction's advice, initially zero.
 
 ```math
 C=\mathrm{sgn}(\ell)\min\left(511,

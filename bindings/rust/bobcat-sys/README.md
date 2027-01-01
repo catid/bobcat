@@ -14,7 +14,7 @@ For safe borrowed slices, 64-byte-aligned `FecScratch` / `Workspace`, and `Resul
 | Configuration | Behavior |
 | --- | --- |
 | Source checkout / bundled `_csrc` | Parses `CMakeLists.txt`, `cmake/BobcatISA.cmake`, `src/fec/simd.cmake`, and `src/soft_decision/*/simd.cmake` to compile each SIMD translation unit with strict ISA isolation (`-fno-exceptions -fno-rtti -fno-lto`). |
-| `BOBCAT_LIB_DIR` set | Links against prebuilt `libbobcat` (and `libbobcat_soft_decision` when `soft-decision` is enabled) in `BOBCAT_LIB_DIR`. Set `BOBCAT_STATIC=1` to prefer static archives (`libbobcat_static.a` / `libbobcat_soft_decision_static.a`). |
+| `BOBCAT_LIB_DIR` set | Links against prebuilt `libbobcat` (and `libbobcat_soft_decision` when `soft-decision` is enabled) in `BOBCAT_LIB_DIR`. Set `BOBCAT_STATIC=1` to require static archives (`libbobcat_static.a` / `libbobcat_soft_decision_static.a`). |
 
 ## Calling the C ABI
 
