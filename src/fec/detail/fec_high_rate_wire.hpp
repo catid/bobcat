@@ -457,7 +457,7 @@ struct Matrix {
         memset(s, 0, words(p) * sizeof(Word));
         auto add = [&](int src, int dst, int len) {
             while (len > 0) {
-                int count = std::min({len, 56, 64 - dst % 64});
+                int count = smaller(len, smaller(56, 64 - dst % 64));
                 Word v = 0;
                 memcpy(&v, msg + src / 8, bytes(src % 8 + count));
                 s[dst / 64] ^= ((v >> (src % 8)) & (bit(count) - 1)) << (dst % 64);

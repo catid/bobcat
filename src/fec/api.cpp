@@ -1047,12 +1047,11 @@ bobcat_status_t bobcat_fec_plan_init(uint32_t n, uint32_t k, void *storage, size
         return BOBCAT_ERR_UNALIGNED_WORKSPACE;
     if (capacity < size)
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-    const uint64_t id = bobcat::fec_detail::fingerprint(n, k);
+    const uint64_t id = bobcat::fec_detail::fingerprint(n, k, static_cast<uint8_t *>(storage), size);
     if (!id)
         return BOBCAT_ERR_INTERNAL;
     bobcat::fec_detail::PlanHeader h{bobcat::fec_detail::plan_tag(n, k, id), n, k, size, id};
-    memset(storage, 0, size);
-    bobcat::fec_detail::build_plan(n, k, static_cast<uint8_t *>(storage) + bobcat::fec_detail::header_size);
+    memset(storage, 0, bobcat::fec_detail::header_size);
     memcpy(storage, &h, sizeof h);
     return BOBCAT_OK;
 }

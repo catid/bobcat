@@ -98,6 +98,9 @@ ALLOWED_FIXED_PP_MACROS: Set[str] = {
     "__clang__",
     "_MSC_VER",
     "__cplusplus",
+    "__SIZEOF_INT128__",
+    "WIN32_LEAN_AND_MEAN",
+    "NOMINMAX",
     "__BYTE_ORDER__",
     "__ORDER_LITTLE_ENDIAN__",
     "__GFNI__",
@@ -458,6 +461,8 @@ def _classify_pp_conditional(directive: str, expr: str, is_cpp_tu: bool) -> str:
     for fv in free_vars:
         if fv == "__GNUC__":
             domains.append((None, 13, 14))
+        elif fv == "__SIZEOF_INT128__":
+            domains.append((None, 16))
         elif fv in ("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__"):
             domains.append((None, 1234))
         elif fv == "__cplusplus":
@@ -5994,6 +5999,15 @@ def run_selftest(repo_root: Path) -> int:
     else:
         expect(False, "unknown quality split accepted")
 
+    for macro in ("WIN32_LEAN_AND_MEAN", "NOMINMAX"):
+        expect(_classify_pp_conditional("ifndef", macro, True) == "MAYBE_LIVE",
+               f"Windows header guard must be visible for {macro}")
+    expect(_classify_pp_conditional("ifndef", "NOT_A_BOB_CAT_PLATFORM", True) == "UNSUPPORTED",
+           "unrecognized platform guard accepted")
+    for expr in ("defined(__SIZEOF_INT128__)", "__SIZEOF_INT128__ == 16"):
+        expect(_classify_pp_conditional("if", expr, True) == "MAYBE_LIVE",
+               f"both target widths must remain reachable for {expr}")
+
     base_files = load_repo_files_for_source_check(repo_root)
     exports = base_files["abi/exports.txt"].split()
     macho = "".join(f"0000000000001000 T _{name}\n" for name in exports)
@@ -6248,6 +6262,13 @@ def run_selftest(repo_root: Path) -> int:
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#if defined(__APPLE__)\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
+                1)),
+            ("KernelTable slot invocation inside preprocessor conditional block is forbidden",)),
+        ("platform-conditional '#if defined(__SIZEOF_INT128__)' around slot call rejected", lambda m: m.__setitem__(
+            "src/soft_decision/verify/api.cpp",
+            m["src/soft_decision/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#if defined(__SIZEOF_INT128__)\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
                 1)),
             ("KernelTable slot invocation inside preprocessor conditional block is forbidden",)),
         ("R3 Part A alignas(64) qualifier on KernelTable slot", lambda m: m.__setitem__(

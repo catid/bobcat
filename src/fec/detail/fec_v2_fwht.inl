@@ -136,7 +136,7 @@ static __attribute__((noinline)) void ranker(Scratch *s, const Channel &q, int n
                 ? 65535u
                 : _mm512_cmpgt_epi32_mask(x, _mm512_set1_epi32(-l.score[l.limit - 1]));
             for (; hits; hits &= hits - 1u) {
-                int j = i + __builtin_ctz(hits);
+                int j = i + ctz32(hits);
                 l.put(-s->v[j], j + hi);
             }
         }

@@ -738,7 +738,7 @@ def check_x86_single_insn(
     has_vex = is_x86_64 and bool(hb) and hb[0] in ("c4", "c5")
 
     if tier in ("AVX512_GFNI", "AVX512", "AVX2_GFNI", "AVX2", "SSSE3"):
-        if re.match(r"^(?:v?aes[a-z0-9]*|v?pclmul[a-z0-9]*|popcnt[wlq]?|tzcnt[wlq]?|lzcnt[wlq]?|crc32[bwlq]?|movbe[wlq]?|adcx[lq]?|adox[lq]?|mulx[lq]?|rorx[lq]?|sarx[lq]?|shlx[lq]?|shrx[lq]?|bextr[lq]?|blsi[lq]?|blsmsk[lq]?|blsr[lq]?|bzhi[lq]?|andn[lq]?|pdep[lq]?|pext[lq]?|kmovb|kadd[bw]|ktest[bw]|kortest[bw]|korb|kxorb|kandn?b|knotb|kxnorb|vpmullq|vpmovq2m|vpmovm2q)$", ml):
+        if re.match(r"^(?:v?aes[a-z0-9]*|v?pclmul[a-z0-9]*|popcnt[wlq]?|tzcnt[wlq]?|lzcnt[wlq]?|crc32[bwlq]?|movbe[wlq]?|adcx[lq]?|adox[lq]?|mulx[lq]?|rorx[lq]?|sarx[lq]?|shlx[lq]?|shrx[lq]?|bextr[lq]?|blsi[lq]?|blsmsk[lq]?|blsr[lq]?|bzhi[lq]?|andn[lq]?|pdep[lq]?|pext[lq]?|kmovb|kadd[bw]|ktest[bw]|kortestb|korb|kxorb|kandn?b|knotb|kxnorb|vpmullq|vpmovq2m|vpmovm2q)$", ml):
             return f"forbidden crypto/BMI/POPCNT/AVX512DQ instruction '{ml}' in {tier} TU"
 
     if tier == "AVX512_GFNI":
@@ -2591,6 +2591,17 @@ def run_selftest() -> None:
            "AVX512 falsely rejected AVX512F vpmaxsq")
     expect(check_x86_single_insn("AVX512", "vgf2p8affineqb", "vgf2p8affineqb $0x0, %zmm1, %zmm0, %zmm2", "62 f3 fd 48 ce d1 00") is not None,
            "AVX512 missed GFNI leak")
+    # The word-sized OR test is AVX-512F. Byte OR tests and both
+    # byte and word KTEST instructions require AVX-512DQ.
+    for tier in ("AVX512", "AVX512_GFNI"):
+        expect(check_x86_single_insn(tier, "kortestw", "kortestw %k1, %k0", "c5 f8 98 c1") is None,
+               f"{tier} rejected AVX512F kortestw")
+        for mnemonic, code in (("kortestb", "c5 f9 98 c1"), ("ktestw", "c5 f8 99 c1")):
+            expect(check_x86_single_insn(tier, mnemonic, mnemonic + " %k1, %k0", code) is not None,
+                   f"{tier} missed AVX512DQ {mnemonic}")
+    for tier in ("SCALAR", "SSSE3", "AVX2", "AVX2_GFNI"):
+        expect(check_x86_single_insn(tier, "kortestw", "kortestw %k1, %k0", "c5 f8 98 c1") is not None,
+               f"{tier} missed AVX512F kortestw")
     expect(check_x86_single_insn("AVX512", "kmovb", "kmovb %k1, %eax", "c5 f9 93 c1") is not None,
            "AVX512 missed AVX512DQ kmovb leak")
     expect(check_x86_single_insn("AVX512_GFNI", "vgf2p8mulb", "vgf2p8mulb %zmm1, %zmm0, %zmm2", "62 f2 7d 48 cf d1") is None,

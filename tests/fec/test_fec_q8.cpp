@@ -88,6 +88,50 @@ void guards(size_t size, size_t used) {
         CHECK(out[bobcat::packed_bytes(k)] == 0xa9);
 }
 
+// Cross the 64-bit check boundary with fixed wire vectors. An unreliable
+// inverted channel bit exercises the algebraic solver on narrow targets.
+void check_wide_columns() {
+    static constexpr struct {
+        uint32_t bits;
+        uint64_t fingerprint;
+        uint8_t word[12];
+    } cases[] = {
+        {17, 0xa79918e41ba85b0cULL, {0xbb,0xc5,0x3a,0x96,0xba,0xbf,0x3b,0xf0,0x93,0x3c,0x2f,0xb1}},
+        {31, 0x19ee824b25bd2bceULL, {0xc3,0xca,0x21,0x54,0x18,0xb5,0xff,0xe1,0x4b,0xa5,0x1b,0xff}},
+        {32, 0x6edb20572fb1763bULL, {0xc3,0xca,0x21,0x54,0x18,0xb5,0xff,0xe1,0x4b,0xa5,0x1b,0xff}},
+        {33, 0xf15e42a9ea9c6772ULL, {0xd3,0x49,0x29,0x57,0x1e,0x55,0x3e,0x21,0xcb,0xad,0x47,0xf7}},
+    };
+    n = 96;
+    auto opts = bobcat_decode_opts_default();
+    opts.verify_cb = exact;
+    opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+    for (const auto &c : cases) {
+        k = c.bits;
+        const uint8_t input[] = {0x39, 0xb7, 0x5d, 0x67, 0x01};
+        const size_t len = bobcat_packed_bytes(k);
+        std::memcpy(msg, input, len);
+        if (k % 8) msg[len - 1] &= (1u << (k % 8)) - 1u;
+        CHECK(bobcat_wire_fingerprint(n, k) == c.fingerprint);
+        CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+        CHECK(!std::memcmp(cw, c.word, sizeof(c.word)));
+        // Equal reliabilities put the error in a late pivot for 96/17.
+        for (bool weak : {true, false}) {
+            if (!weak && k != 17) continue;
+            for (unsigned i = 0; i < n; ++i) {
+                const int sign = ((cw[i / 8] >> (i % 8)) & 1) ? -1 : 1;
+                bytes[i] = int8_t(sign * (weak ? (i == 79 ? -1 : 64) : (i == 70 ? -64 : 64)));
+                samples[i] = int16_t(16 * bytes[i]);
+            }
+            const auto size = bobcat_scratch_bytes(n, k, opts.effort, opts.flags);
+            CHECK(bobcat_decode_soft(n, k, bytes, &opts, arena, size, out, nullptr) == BOBCAT_OK);
+            CHECK(!std::memcmp(out, msg, len));
+            std::memset(out, 0, len);
+            CHECK(bobcat_decode_soft_q8(n, k, samples, &opts, arena, size, out, nullptr) == BOBCAT_OK);
+            CHECK(!std::memcmp(out, msg, len));
+        }
+    }
+}
+
 void run(uint32_t nn, uint32_t kk) {
     n = nn;
     k = kk;
@@ -392,6 +436,7 @@ int main() {
         {65536, 32769}, {65536, 63488}, {65536, 65535}, {65536, 65536}
     };
     n = k = 1;
+    check_wide_columns();
     check_scales();
 #if BOBCAT_MAX_BLOCK > 2048
     packed_columns();

@@ -111,7 +111,7 @@ static void encode_uG_impl(
             word &= ((uint64_t{1} << (num_rows - base_r)) - 1ULL);
         }
         BOBCAT_OSD_NO_UNROLL
-        for (uint32_t b = 0u; b < 64u && word != 0ULL; ++b) {
+        for (uint32_t b = 0u; word != 0ULL; ++b) {
             if ((word & 1ULL) != 0ULL) {
                 if (out_limbs == 8u) {
                     Backend::xor_row64(out_vec, mat[base_r + b]);

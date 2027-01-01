@@ -795,7 +795,6 @@ struct Nibbles {
 
         // Returns true if ALL rows had zero posterior syndrome during this sweep!
         auto sweep_group = [&](int group, int ch_scale_num, bool rev_rows) __attribute__((noinline)) -> bool {
-            const int damp_sh = (g.b->K <= g.b->P) ? 2 : 1;
             u32 any_unsat = 0;
             for (int ri = 0; ri < g.rows; ++ri) {
                 int r = rev_rows ? (g.rows - 1 - ri) : ri;
@@ -811,6 +810,7 @@ struct Nibbles {
                         std::memcpy(vals[j] + rem, ch_buf, size_t(sh) * sizeof(i16));
                     }
                 }
+                const int damp_sh = (g.b->K <= g.b->P) ? 2 : 1;
                 for (int l = 0; l < span; l += VL16) {
                     V16 a = v16_set1(1024), u = a, v = a, w = a;
                     u32 sign_all = 0;
@@ -1035,9 +1035,20 @@ struct CheckPackets {
     }
 
     static inline __attribute__((always_inline)) V16 quant_p2_4b(V16 x) {
-        static constexpr i16 kMid[15] = {2, 5, 8, 11, 14, 18, 23, 28, 35, 42, 51, 62, 75, 90, 107};
+        // The last element pads the 16-word lookup. The search only
+        // indexes 0..14 and builds the count of thresholds <= x.
+        static constexpr i16 kMid[16] = {2, 5, 8, 11, 14, 18, 23, 28, 35, 42, 51, 62, 75, 90, 107, 0};
+#if defined(__AVX512BW__)
+        V16 q = v16_zero();
+        for (int step = 8; step; step >>= 1) {
+            V16 increment = v16_set1(i16(step));
+            V16 idx = v16_add(q, v16_set1(i16(step - 1)));
+            q = v16_add_mask(q, v16_ge(x, v16_lut16_i16(idx, kMid)), increment);
+        }
+#else
         V16 q = v16_zero(), one = v16_set1(1);
         for (int i = 0; i < 15; ++i) q = v16_add_mask(q, v16_ge(x, v16_set1(kMid[i])), one);
+#endif
         return q;
     }
 

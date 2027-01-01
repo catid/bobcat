@@ -279,17 +279,26 @@ void shape(int n, int k, bool enabled) {
         return;
     }
     CHECK(size <= sizeof plan && size % alignment == 0);
+    static uint8_t copy[sizeof plan];
+    std::memset(plan, 0x5a, sizeof plan);
+    std::memcpy(copy, plan, sizeof plan);
     CHECK(bobcat_fec_plan_init(n, k, nullptr, size) == BOBCAT_ERR_INVALID_ARG);
     CHECK(bobcat_fec_plan_init(n, k, plan + 1, size) == BOBCAT_ERR_UNALIGNED_WORKSPACE);
     CHECK(bobcat_fec_plan_init(n, k, plan, size - 1) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
+    CHECK(!std::memcmp(plan, copy, sizeof plan));
     CHECK(bobcat_fec_plan_init(n, k, plan, size) == BOBCAT_OK);
+    CHECK(!std::memcmp(plan + size, copy + size, sizeof plan - size));
+    std::memcpy(copy, plan, size);
+    std::memset(plan, 0xa5, sizeof plan);
+    CHECK(bobcat_fec_plan_init(n, k, plan, sizeof plan) == BOBCAT_OK);
+    CHECK(!std::memcmp(plan, copy, size));
+    for (size_t i = size; i < sizeof plan; ++i) CHECK(plan[i] == 0xa5);
     CHECK(bobcat_encode_with_plan(plan, nullptr, x) == BOBCAT_ERR_INVALID_ARG);
     CHECK(bobcat_encode_with_plan(plan, x, nullptr) == BOBCAT_ERR_INVALID_ARG);
     CHECK(bobcat_encode_with_plan(plan, x, plan) == BOBCAT_ERR_OVERLAP);
     CHECK(bobcat_decode_soft_with_plan(plan, q, nullptr, plan, size, y, nullptr) == BOBCAT_ERR_OVERLAP);
     CHECK(bobcat_decode_soft_with_plan(plan, nullptr, nullptr, scratch, sizeof scratch, y, nullptr) ==
           BOBCAT_ERR_INVALID_ARG);
-    static uint8_t copy[sizeof plan];
     std::memcpy(copy, plan, size);
     std::thread reader(exercise, n, k, 1);
     exercise(n, k, 2);

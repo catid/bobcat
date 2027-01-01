@@ -320,21 +320,17 @@ jobs:
           cat > consumer/main.c << 'EOF'
           #include <bobcat/bobcat.h>
           int main(void) {
-              bobcat_context_t ctx;
+              uint8_t message[13] = {42}, wire[28];
               if (bobcat_abi_version() != BOBCAT_ABI_VERSION) return 1;
-              return bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK ? 0 : 2;
+              return bobcat_encode(224, 104, message, wire) == BOBCAT_OK ? 0 : 2;
           }
           EOF
           cat > consumer/main.cpp << 'EOF'
           #include <bobcat/bobcat.hpp>
           int main() {
-              bobcat::Context ctx;
-              if (bobcat::Context::create(&ctx) != BOBCAT_OK) return 1;
-              bobcat_golay_short_params_t gp{};
-              gp.profile = BOBCAT_SHORT_M17;
-              gp.algorithm = BOBCAT_SHORT_ML;
-              bobcat::Plan<> plan;
-              return plan.init(ctx, bobcat_plan_for_golay_short(&gp)) == BOBCAT_OK ? 0 : 2;
+              uint8_t message[13] = {42}, wire[28]{};
+              if (!bobcat::wire_fingerprint_u64(224, 104)) return 1;
+              return bobcat::encode(224, 104, message, wire) == BOBCAT_OK ? 0 : 2;
           }
           EOF
           cmake -S consumer -B consumer/build -DCMAKE_PREFIX_PATH="${PWD}/relocated-prefix"
@@ -382,11 +378,11 @@ jobs:
             -DBOBCAT_TEST_HOOKS=OFF `
             -DBOBCAT_WARNINGS_AS_ERRORS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import json, shlex; cc=json.load(open('build-win/compile_commands.json')); norm=lambda s: s.replace('\\','/'); pairs=[(norm(e['file']), norm(e.get('output',''))) for e in cc if '_fuzz' not in norm(e.get('output',''))]; assert len(pairs)==len(set(pairs)), 'duplicate (source, output) compile_commands entries'; core_ban=('/clang:-mssse3','/clang:-mavx','/clang:-mavx2','/clang:-mavx512f','/clang:-mgfni'); tiers={'ssse3': (('/clang:-mssse3','/clang:-mno-avx','/clang:-mno-gfni'), ('/clang:-mavx','/clang:-mavx2','/clang:-mavx512f','/clang:-mgfni')), 'avx2': (('/clang:-mavx2','/clang:-mno-avx512f','/clang:-mno-gfni'), ('/clang:-mavx512f','/clang:-mgfni')), 'avx2_gfni': (('/clang:-mavx2','/clang:-mgfni','/clang:-mno-avx512f'), ('/clang:-mavx512f',)), 'avx512': (('/clang:-mavx512f','/clang:-mavx512bw','/clang:-mavx512vl','/clang:-mno-avx512dq','/clang:-mno-gfni'), ('/clang:-mgfni','/clang:-mavx512dq')), 'avx512_gfni': (('/clang:-mavx512f','/clang:-mavx512bw','/clang:-mavx512vl','/clang:-mno-avx512dq','/clang:-mgfni'), ('/clang:-mavx512dq',))}; core=[e for e in cc if 'bobcat_core_obj.dir' in norm(e.get('output',''))]; assert len(core)==47 and len({norm(e['file']) for e in core})==47 and all((toks:=shlex.split(e['command'], posix=False)) and all(f in toks for f in ('/clang:-mno-sse','/clang:-mno-sse2')) and not any(b in toks for b in core_ban) for e in core), f'core={len(core)}'; [None for t,(req,ban) in tiers.items() for es in [[e for e in cc if norm(e['file']).endswith(f'_{t}.cpp') and '_fuzz' not in norm(e.get('output',''))]] if (len(es)!=8 or len({norm(e['file']) for e in es})!=8 or not all((toks:=shlex.split(e['command'], posix=False)) and all(f in toks for f in req) and not any(b in toks for b in ban) for e in es)) and (_ for _ in ()).throw(AssertionError(f'tier={t} count={len(es)}'))]; print('Verified clang-cl unique source-target pairs, exact required flags, and zero conflicting ISA flags across core (47) + all 5 x86 SIMD tiers (8 each)')"
+          python -B scripts/check_clang_cl.py build-win/compile_commands.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-win --target bobcat bobcat_shared test_c99_abi test_layout test_dispatch test_adversarial -j
+          cmake --build build-win --target bobcat bobcat_shared test_windows_dll test_fec_c99_abi test_coexistence_c99 test_c99_abi test_layout test_dispatch test_adversarial -j
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build-win --no-tests=error -R "^(test_c99_abi|test_layout|test_dispatch|test_adversarial)$" --output-on-failure
+          ctest --test-dir build-win --no-tests=error -R "^(test_windows_dll|test_fec_c99_abi|test_coexistence_c99|test_c99_abi|test_layout|test_dispatch|test_adversarial)$" --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   bindings:

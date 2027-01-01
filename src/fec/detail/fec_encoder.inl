@@ -57,19 +57,15 @@ static const uint8_t *payload(const void *storage, const PlanHeader &h) {
     return h.size == header_size ? nullptr : static_cast<const uint8_t *>(storage) + header_size;
 }
 
-static void build_plan(int n, int k, uint8_t *p) {
-    const Engine e = v2::classify(n, k);
-    if (v2::use_short(e, n))
-        v2short::cache(n, k, p);
-#if BOBCAT_MAX_BLOCK > 640
-    else if (e == Engine::Rates)
-        ldpc::rates::cache(ldpc::rates::select(n, k), p);
-#endif
-}
-
 // FNV-1a on little-endian integer fields. Exclude pointers, padding,
 // lift schedules used only by the decoder, ISA selection and effort.
-static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
+static __attribute__((noinline)) uint64_t fingerprint(int n, int k, uint8_t *storage = nullptr, size_t size = 0) {
+    // Only populate validated plans. A fingerprint query has no storage.
+    auto init_payload = [&]() -> uint8_t * {
+        if (!storage || size == header_size) return nullptr;
+        __builtin_memset(storage + header_size, 0, size - header_size);
+        return storage + header_size;
+    };
     const Engine e = v2::classify(n, k);
     uint64_t hash = 14695981039346656037ull;
     auto add = [&](uint64_t value)
@@ -85,7 +81,7 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
     add(k);
     add(unsigned(e));
     if (v2::use_short(e, n))
-        v2short::fingerprint(n, k, add);
+        v2short::fingerprint(n, k, add, init_payload());
 #if BOBCAT_MAX_BLOCK > 640
     else if (e == Engine::High || e == Engine::Algebraic)
         ldpc::high::fingerprint(n, k, add);
@@ -94,6 +90,8 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
         if (!match.base)
             return 0;
         ldpc::rates::fingerprint(match, n, k, add);
+        if (auto *data = init_payload())
+            ldpc::rates::cache(match, data);
     }
 #endif
     return hash ? hash : 1;

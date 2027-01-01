@@ -658,6 +658,10 @@
             if constexpr (small) {
                 int i = 0;
 #ifdef WIDE
+#ifdef __clang__
+                // Keep the broadcast below the column copy.
+                asm volatile("" : "+r"(scale));
+#endif
                 auto fix = [&](__m512i a) {
                     auto v = _mm512_mullo_epi16(a, _mm512_set1_epi16(scale));
                     auto round = _mm512_add_epi16(_mm512_srai_epi16(a, 15), _mm512_set1_epi16(8));

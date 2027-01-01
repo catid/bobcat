@@ -104,6 +104,26 @@ int main() {
 
     alignas(64) static uint8_t ws[131072];
 
+    // Select the last row of one input word and the first of the next.
+    {
+        bobcat_context_t scalar{};
+        CHECK(bobcat_context_init(&scalar, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        bobcat_osd_params_t p{};
+        p.profile = BOBCAT_OSD_QR1H;
+        p.order = 2;
+        p.n = 208;
+        p.k = 72;
+        const uint8_t msg[9] = {0, 0, 0, 0, 0, 0, 0, 1, 0x80};
+        const uint8_t expected[26] = {
+            0, 0, 0, 0, 0, 0, 0, 1, 0x80, 0xf6, 0xab, 0xbc, 0xd7,
+            0xa2, 0x06, 0x42, 0x3d, 0x68, 0x18, 0x84, 0x4b, 0xf9, 0x31, 0xcf, 0xcb, 0x1f
+        };
+        uint8_t cw[sizeof(expected)]{};
+        CHECK(bobcat_osd_encode(&scalar, &p, {msg, sizeof(msg)}, {ws, sizeof(ws)},
+                                {cw, sizeof(cw)}) == BOBCAT_OK);
+        CHECK(!memcmp(cw, expected, sizeof(cw)));
+    }
+
     // 1. Normative eBCH(128, 64) weight-22 witness + 11-bit soft error recovery under BOTH TAIL_ANALYTIC & TAIL_CELL
     {
         bobcat_osd_params_t p{};

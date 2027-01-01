@@ -265,7 +265,8 @@ struct Batch {
             int q = b.x[i], y = f.y[i];
             if ((q < 0) != (y < 0))
                 return 0;
-            return std::min({std::abs(q), std::abs(int(prior[i])), std::abs(y) + 28, 100});
+            return smaller(smaller(std::abs(q), std::abs(int(prior[i]))),
+                           smaller(std::abs(y) + 28, 100));
         };
         for (int i = 0; i < f.n; ++i) {
             int u = confidence(i);

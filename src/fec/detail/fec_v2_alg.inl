@@ -173,7 +173,7 @@ struct DualOsd {
                     if (a.b >= 0) hard[freepos[a.b]] ^= 1;
                     if (a.c >= 0) hard[freepos[a.c]] ^= 1;
                     if (a.e >= 0) hard[freepos[a.e]] ^= 1;
-                    for (Checks b = a.mask; b; b &= b - 1) hard[pivot[first(b)]] ^= 1;
+                    for (Checks b = a.mask; b; clear_first(b)) hard[pivot[first(b)]] ^= 1;
                 };
                 toggle();
                 __builtin_memset(msg, 0, size_t(kbytes));

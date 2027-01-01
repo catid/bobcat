@@ -122,10 +122,15 @@ bobcat_status_t bobcat_ir_encode(bobcat_ir_plan *p, unsigned rv,
     if (!rv) return bobcat_encode(p->n,p->k,message,wire);
     auto rc = bobcat_encode(p->k+3*p->n,p->k,message,p->word.data());
     if (rc != BOBCAT_OK) return rc;
-    std::fill_n(wire,p->n/8,0);
-    for (unsigned j = 0; j < p->n; ++j) {
-        unsigned i = p->k + 3*j + rv-1;
-        wire[j/8] |= ((p->word[i/8] >> (i%8)) & 1) << (j%8);
+    // Both lengths are byte aligned. Each 24 parity bits contain eight
+    // bits of each RV, interleaved LSB first. Compact pairs, then nibbles.
+    const uint8_t *src = p->word.data() + p->k / 8;
+    for (unsigned j = 0; j < p->n / 8; ++j, src += 3) {
+        uint32_t bits = uint32_t(src[0]) | (uint32_t(src[1]) << 8) | (uint32_t(src[2]) << 16);
+        bits = (bits >> (rv - 1)) & 0x249249u;
+        bits = (bits | (bits >> 2)) & 0x0c30c3u;
+        bits = (bits | (bits >> 4)) & 0x00f00fu;
+        wire[j] = uint8_t(bits | (bits >> 8));
     }
     return BOBCAT_OK;
 }

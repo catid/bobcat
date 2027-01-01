@@ -172,7 +172,8 @@ if(BOBCAT_BUILD_SHARED)
     set(BOBCAT_FEC_SHARED_EXTRA_SRCS "")
     if(WIN32)
         file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/abi/exports.txt" _bobcat_win_exports)
-        set(_bobcat_def_content "LIBRARY bobcat\nEXPORTS\n")
+        # Let the linker derive the import name from the actual DLL filename.
+        set(_bobcat_def_content "EXPORTS\n")
         foreach(_sym IN LISTS _bobcat_win_exports)
             string(STRIP "${_sym}" _sym_clean)
             if(NOT "${_sym_clean}" STREQUAL "")
@@ -323,7 +324,7 @@ if(BOBCAT_BUILD_SOFT_DECISION)
         set(BOBCAT_SD_SHARED_EXTRA_SRCS "")
         if(WIN32)
             file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/abi/soft_decision_exports.txt" _bobcat_sd_win_exports)
-            set(_bobcat_sd_def_content "LIBRARY bobcat_soft_decision\nEXPORTS\n")
+            set(_bobcat_sd_def_content "EXPORTS\n")
             foreach(_sym IN LISTS _bobcat_sd_win_exports)
                 string(STRIP "${_sym}" _sym_clean)
                 if(NOT "${_sym_clean}" STREQUAL "")
@@ -538,7 +539,22 @@ endif()
 if(BOBCAT_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING AND
    NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}" AND
    NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
-    add_test(NAME test_package_metadata COMMAND "${CMAKE_COMMAND}"
+    set(_consumer_generator -G "${CMAKE_GENERATOR}")
+    if(CMAKE_GENERATOR_PLATFORM)
+        list(APPEND _consumer_generator -A "${CMAKE_GENERATOR_PLATFORM}")
+    endif()
+    if(CMAKE_GENERATOR_TOOLSET)
+        list(APPEND _consumer_generator -T "${CMAKE_GENERATOR_TOOLSET}")
+    endif()
+    set(_consumer_configs ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
+    foreach(_config IN LISTS _consumer_configs)
+        string(TOUPPER "${_config}" _upper)
+        foreach(_flag CMAKE_CXX_FLAGS CMAKE_EXE_LINKER_FLAGS)
+            list(APPEND _consumer_generator "-D${_flag}_${_upper}=${${_flag}_${_upper}}")
+        endforeach()
+    endforeach()
+    add_test(NAME test_package_metadata COMMAND "${CMAKE_COMMAND}" ${_consumer_generator}
+        "-DCMAKE_BUILD_TYPE=$<CONFIG>" "-DCMAKE_TRY_COMPILE_CONFIGURATION=$<CONFIG>"
         -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging"
         -B "${CMAKE_CURRENT_BINARY_DIR}/test_package_metadata"
         "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"

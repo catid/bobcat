@@ -505,19 +505,6 @@ size_t cache_bytes(int n, int k) noexcept {
         default: return 0;
     }
 }
-void cache(int n, int k, u8 *out) noexcept {
-    auto store = [&]<class Plan>() {
-        Plan w;
-        build(n,k,w,nullptr);
-        __builtin_memcpy(out,&w,sizeof(w));
-    };
-    switch (v2::classify(n,k)) {
-        case v2::Engine::Fwht: store.template operator()<FwhtPlan>(); break;
-        case v2::Engine::Algebraic: store.template operator()<AlgPlan>(); break;
-        case v2::Engine::Trellis: store.template operator()<TrellisPlan>(); break;
-        default: break;
-    }
-}
 void encode(int n, int k, const u8 *msg, u8 *cw, const u8 *payload) noexcept {
     const auto e = v2::classify(n,k);
     if (e == v2::Engine::Trellis) {

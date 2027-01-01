@@ -772,6 +772,10 @@ template <class T, bool rotating = false> struct Decoder {
         }
     }
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX512BW__)
+    // Limit the lifetime of vector constants to the active row loop.
+    __attribute__((optimize("no-move-loop-invariants")))
+#endif
     __attribute__((noinline)) bool mid_byte_pass(const Params &t, int steps) const {
         // The full arena has room for a private row plan after byte
         // scratch. Leave the original links intact for the syndrome test.
@@ -924,6 +928,10 @@ template <class T, bool rotating = false> struct Decoder {
     bool advance(const Params &t, int sweeps, Order order = Order::forward) const {
         return advance(t, sweeps, order, t.damp);
     }
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX512BW__)
+    // Limit the lifetime of vector constants to the active row loop.
+    __attribute__((optimize("no-move-loop-invariants")))
+#endif
     __attribute__((noinline)) bool advance(const Params &t, int sweeps, Order order, int damping) const {
 #ifdef WIDE
         if constexpr (small)

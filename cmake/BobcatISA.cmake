@@ -218,7 +218,8 @@ macro(bobcat_add_lib_simd_tu _obj_list_var _defs_var _specs_var _priv_inc_dir _n
     set(_bobcat_tu_flags "")
     if(BOBCAT_IS_CLANG_CL)
         foreach(_f IN ITEMS ${ARGN})
-            list(APPEND _bobcat_tu_flags "/clang:${_f}")
+            # A disabled compiler-specific option must omit its prefix too.
+            list(APPEND _bobcat_tu_flags "$<$<BOOL:${_f}>:/clang:${_f}>")
         endforeach()
     else()
         set(_bobcat_tu_flags ${ARGN})

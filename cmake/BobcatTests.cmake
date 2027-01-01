@@ -233,6 +233,14 @@ endif()
 
 # 1. Dual-Library Coexistence Tests (`libbobcat` + `libbobcat_soft_decision`)
 # ----------------------------------------------------------------------------
+if(WIN32 AND TARGET bobcat_shared AND TARGET bobcat_soft_decision_shared)
+    add_executable(test_windows_dll tests/test_windows_dll.c)
+    target_compile_features(test_windows_dll PRIVATE c_std_99)
+    target_link_libraries(test_windows_dll PRIVATE bobcat_shared bobcat_soft_decision_shared)
+    add_test(NAME test_windows_dll COMMAND test_windows_dll
+        $<TARGET_FILE_NAME:bobcat_shared> $<TARGET_FILE_NAME:bobcat_soft_decision_shared>)
+endif()
+
 if(BOBCAT_BUILD_SOFT_DECISION AND BOBCAT_MAX_BLOCK EQUAL 65536)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_coexistence_c99.c")
         if(TARGET bobcat_shared AND TARGET bobcat_soft_decision_shared)

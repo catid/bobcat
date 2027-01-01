@@ -378,6 +378,10 @@ struct BiSplitEngine {
 
     static int bin_gap(int d) { return smaller(15, (d + 3) / 6); }
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX512BW__)
+    // Keep state extraction independent of the cut workspace.
+    __attribute__((noinline))
+#endif
     static int extract_states(const u8 *a, const u8 *b, int bound, Mark *dst, int cap) {
         int cnt = 0;
 #if defined(__AVX512BW__)

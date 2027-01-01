@@ -741,7 +741,9 @@ struct Beliefs {
                                      6,  6,  5,  5,  5,  4,  3,  2,  2,  1,  1,  1,  1,  1,  0,  0};
     static int lookup(int v) { return phi[std::min(std::abs(v), 63)]; }
     static constexpr int invert(int t) {
-        return inv[std::min({t, 16 + (t >> 3), 32 + (t >> 5), 48 + (t >> 7), 63})];
+        const int lo = smaller(t, 16 + (t >> 3));
+        const int hi = smaller(32 + (t >> 5), 48 + (t >> 7));
+        return inv[smaller(smaller(lo, hi), 63)];
     }
 #ifdef WIDE
     static __m512i lookup32(__m512i q) {

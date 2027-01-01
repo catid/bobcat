@@ -76,7 +76,7 @@ Wire::Wire(int n, int k) : n(n), k(k), next(n,-1), info(k) {
         std::copy_n(plan.sys_perm, k, info.begin());
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n - k; ++j)
-                if ((plan.column(i) >> j) & 1)
+                if (plan.column(i) & v2short::unit(j))
                     rows[j].push_back({i, 0});
     } else if (engine == Engine::Trellis) {
         v2short::TrellisPlan plan{};
