@@ -120,7 +120,53 @@ struct BCH {
         for (int i = 0; i < k; ++i, a = advance(a))
             f(i, column(i, a));
     }
+    // Process four consecutive columns in reverse order. The new
+    // nibble and the four high register bits both multiply x^degree.
+    // The check above the remainder makes the cyclic word even.
+    __attribute__((noinline)) Bits long_parity(int k, const Byte *msg) const {
+        Bits lut[16]{};
+        Bits v = g;
+        for (int j = 1; j < 16; j *= 2) {
+            for (int i = 0; i < j; ++i) {
+                lut[j + i] = lut[i];
+                lut[j + i] ^= v;
+            }
+            v = advance(v);
+        }
+        const Word lo = degree >= 64 ? ~Word(0) : bit(degree) - 1;
+        const Word hi = degree >= 64 ? bit(degree) - 1 : 0;
+        Bits a{};
+        auto step = [&](unsigned u) {
+            Word top = degree <= 64 ? a.lo >> (degree - 4)
+                       : degree >= 68 ? a.hi >> (degree - 68)
+                                      : (a.lo >> (degree - 4)) | (a.hi << (68 - degree));
+            a.hi = ((a.hi << 4) | (a.lo >> 60)) & hi;
+            a.lo = (a.lo << 4) & lo;
+            a ^= lut[top ^ u];
+        };
+        unsigned par = 0, checks = 0;
+        int extra = p - degree - 1;
+        for (int j = bytes(k) - 1; j >= 0; --j) {
+            unsigned b = msg[j];
+            if (8 * j + 8 > k)
+                b &= (1u << (k % 8)) - 1;
+            step(b >> 4);
+            step(b & 15);
+            par ^= b;
+            if (extra)
+                for (unsigned x = b; x; x &= x - 1)
+                    checks ^= mix(8 * j + first_set32(x) + 1);
+        }
+        if (__builtin_parityll(a.lo ^ a.hi ^ par))
+            a ^= Bits::unit(degree);
+        for (int j = 0; j < extra; ++j)
+            if ((checks >> j) & 1)
+                a ^= Bits::unit(degree + 1 + j);
+        return a;
+    }
     Bits parity(int k, const Byte *msg) const {
+        if (p > 64 && k + p >= 12288)
+            return long_parity(k, msg);
         Bits a{};
         data(k, [&](int i, Bits b) {
             Word m = -Word(get(msg, i));

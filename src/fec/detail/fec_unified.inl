@@ -181,18 +181,151 @@ struct Gate {
 #include "fec_ldpc_native.inl"
 #endif
 
+#if BOBCAT_MAX_BLOCK > 256 && (defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
+// For power-of-two lengths write i = a + plane*t. The wire plane
+// is the carry from step*a plus step*t modulo 8. Pack in step order,
+// then undo the carry with a byte rotation (step is its own inverse
+// modulo 8). One indexed load then delivers eight logical signs.
+static __attribute__((noinline)) bool spc_planes(unsigned n, unsigned step, const int8_t *q,
+                                                uint8_t *m, Gate &gate) {
+    const unsigned plane = n / 8;
+    const int shift = first_set32(plane);
+#if defined(__AVX512BW__)
+    constexpr int width = 64;
+#elif defined(__AVX2__)
+    constexpr int width = 32;
+#else
+    constexpr int width = 16;
+#endif
+    using V = int8_t __attribute__((vector_size(width)));
+    using U = uint8_t __attribute__((vector_size(width)));
+#if defined(__ARM_NEON)
+    alignas(64) uint8_t signs[8192];
+    int8_t lane[width];
+#else
+    alignas(64) uint8_t signs[8192 + width];
+    auto *lane = reinterpret_cast<int8_t *>(signs + plane);
+#endif
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < plane; i += width) {
+        U packed{};
+        for (int t = 0; t < 8; ++t) {
+            V v;
+            memcpy(&v, q + i + ((step * t) & 7) * plane, width);
+            packed |= U(v < 0) & uint8_t(1 << t);
+        }
+        __builtin_memcpy(signs + i, &packed, width);
+    }
+    for (unsigned a = 0; a < plane; a += width) {
+#if defined(__ARM_NEON)
+        for (unsigned l = 0; l < width; ++l)
+            lane[l] = int8_t(signs[(step * (a + l)) & (plane - 1)]);
+        // Rotate all sixteen lanes, then transpose two 8x8 bit matrices.
+        const uint16x8_t index = {0, 1, 2, 3, 4, 5, 6, 7};
+        auto carry = [&](unsigned base) {
+            auto pos = vmulq_n_u16(vaddq_u16(index, vdupq_n_u16(uint16_t(base))), uint16_t(step));
+            return vmovn_u16(vshlq_u16(pos, vdupq_n_s16(int16_t(-shift))));
+        };
+        auto count = vmulq_u8(vcombine_u8(carry(a), carry(a + 8)), vdupq_n_u8(uint8_t(-step)));
+        auto left = vreinterpretq_s8_u8(vandq_u8(count, vdupq_n_u8(7)));
+        auto bytes = vreinterpretq_u8_s8(vld1q_s8(lane));
+        auto x = vreinterpretq_u64_u8(vorrq_u8(vshlq_u8(bytes, left),
+                                               vshlq_u8(bytes, vsubq_s8(left, vdupq_n_s8(8)))));
+        auto swap = [&]<int shift>(uint64_t mask) {
+            auto t = vandq_u64(veorq_u64(x, vshrq_n_u64(x, shift)), vdupq_n_u64(mask));
+            x = veorq_u64(x, veorq_u64(t, vshlq_n_u64(t, shift)));
+        };
+        swap.template operator()<7>(0x00aa00aa00aa00aaULL);
+        swap.template operator()<14>(0x0000cccc0000ccccULL);
+        swap.template operator()<28>(0x00000000f0f0f0f0ULL);
+        auto rows = vreinterpretq_u8_u64(x);
+        auto pairs = vzip1q_u8(rows, vextq_u8(rows, rows, 8));
+        sum ^= vgetq_lane_u64(x, 0) ^ vgetq_lane_u64(x, 1);
+        for (int t = 0; t < 8; ++t)
+            memcpy(m + (a + t * plane) / 8, reinterpret_cast<const uint8_t *>(&pairs) + 2 * t, 2);
+#else
+        for (unsigned l = 0; l < width; ++l) {
+            unsigned j = step * (a + l), turn = (step * (j >> shift)) & 7;
+            unsigned v = signs[j & (plane - 1)];
+            lane[l] = int8_t((v >> turn) | (v << (8 - turn)));
+        }
+        U u;
+        memcpy(&u, lane, width);
+        for (int t = 7; t >= 0; --t) {
+            auto *dst = m + (a + t * plane) / 8;
+#if defined(__AVX512BW__)
+            uint64_t mask = _mm512_movepi8_mask((__m512i)u);
+#elif defined(__AVX2__)
+            uint32_t mask = _mm256_movemask_epi8((__m256i)u);
+#elif defined(__wasm_simd128__)
+            uint16_t mask = wasm_i8x16_bitmask((v128_t)u);
+#else
+            uint16_t mask = _mm_movemask_epi8((__m128i)u);
+#endif
+            memcpy(dst, &mask, sizeof(mask));
+            sum ^= mask;
+            u += u;
+        }
+#endif
+    }
+    if (__builtin_parityll(sum)) {
+        // The minimum key breaks ties by logical position, including
+        // ties between clipped -128 and magnitude 127.
+        // Each step doubles the number of correct low bits, starting
+        // with three. Only the low log2(n) bits are needed.
+        unsigned inverse = step;
+        for (int i = 0; i < 3; ++i)
+            inverse *= 2 - step * inverse;
+        unsigned best = 127u << 16;
+        for (unsigned j = 0; j < n; j += width) {
+#if defined(__AVX512BW__)
+            auto mag = _mm512_abs_epi8(_mm512_loadu_si512(q + j));
+            uint64_t bits = _mm512_cmple_epu8_mask(mag, _mm512_set1_epi8(int8_t(best >> 16)));
+            for (; bits; bits &= bits - 1) {
+                unsigned i = j + first_set64(bits);
+#else
+#if defined(__ARM_NEON)
+            if (vminvq_u8(vreinterpretq_u8_s8(vabsq_s8(vld1q_s8(q + j)))) > (best >> 16))
+                continue;
+#endif
+            for (unsigned i = j; i < j + width; ++i) {
+#endif
+                unsigned cost = unsigned(std::abs(int(q[i])));
+                unsigned key = (cost << 16) | ((inverse * i) & (n - 1));
+                if (key < best)
+                    best = key;
+            }
+        }
+        int pos = best & 65535;
+        m[pos / 8] ^= 1 << (pos & 7);
+    }
+    m[plane - 1] &= 127;
+    return gate.offer(m);
+}
+#endif
+
 // Wagner decoding. Order valid subsets of the seven least reliable
 // unconstrained symbols by disagreement cost, then by subset index.
 static __attribute__((noinline)) bool spc(int n, Channel y, uint8_t *m, Gate &gate, bool greedy) {
 
-    int k = n - 1, stride = wire::formula::stride(n);
+    int begin = 0, stride = wire::formula::stride(n);
+#if BOBCAT_MAX_BLOCK > 256 && (defined(__SSSE3__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
+    if (n >= 4096 && !(n & (n - 1)) && y.soft && !greedy && !gate.opts.known_mask) {
+        if (spc_planes(n, stride, y.soft, m, gate))
+            return true;
+        begin = 1; // The first proposal was already rejected.
+    }
+#endif
+    int k = n - 1;
 
     int pos[7], cost[7], used = 0, sum = 0;
     assert(n > 32 && n <= 65536);
     memset(m, 0, (k + 7) / 8);
-    for (int i = 0; i < n; ++i) {
-        int j = int(uint64_t(i) * stride % n);
+    for (int i = 0, j = 0; i < n; ++i) {
         int q = y[j], v = q < 0;
+        j += stride;
+        if (j >= n)
+            j -= n;
         if (!q && greedy)
             return false;
         if (i < k && gate.opts.known_mask && wire::formula::bit_bytes(gate.opts.known_mask, i)) {
@@ -236,7 +369,7 @@ static __attribute__((noinline)) bool spc(int n, Channel y, uint8_t *m, Gate &ga
         }
         scores[a] = score;
     }
-    for (int i = 0; i < count; i++) {
+    for (int i = begin; i < count; i++) {
         auto change = [&]() {
             for (int j = 0; j < used; ++j)
                 if ((scores[i] >> j & 1) && pos[j] < k)

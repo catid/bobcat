@@ -109,7 +109,7 @@ struct Arc {
 };
 struct Root {
     Arc path;
-    int d, state;
+    int d, ordinal;
 };
 struct Event {
     u16 a, b, tick;
@@ -1197,7 +1197,7 @@ struct Engine {
                 return false;
             if (c <= g.high) {
                 int v = g.get(g.l, t, s);
-                g.roots[g.nr++] = {{u16(v & 4095), u8(v >> 12)}, c, t};
+                g.roots[g.nr++] = {{u16(v & 4095), u8(v >> 12)}, c, h};
             }
         }
         return g.nr > 0;
@@ -1259,14 +1259,11 @@ struct Engine {
         // Seams sharing a terminal bucket give admissible bounds. Only a leaf
         // with the exact requested start/end identity may pass.
 
-        for (int h = 0; h < K; h++) {
-
-            int r = 0;
-            while (r < g.nr && g.roots[r].state != rank[h])
-                r++;
-            if (r == g.nr)
-                continue;
+        // Build appends surviving roots in rank order. Their original
+        // ordinals still identify the terminal buckets after pruning.
+        for (int r = 0; r < g.nr; ++r) {
             auto root = g.roots[r];
+            int h = root.ordinal;
             int id0 = root.path.id;
             int end = high;
             if (count == cap)
@@ -1650,10 +1647,30 @@ struct Osd {
         assert(r == d && f == k);
         for (int h = 0; h < 4; h++) {
             value[h][0] = 0;
+#ifdef __AVX512BW__
+            // Appending one pivot doubles the table. Each new subset
+            // adds its weight to the matching subset without that pivot.
+            auto *row = value[h];
+            for (int b = 0; b < 8; ++b) {
+                int l = 8 * h + b, span = 1 << b;
+                int cost = l < d ? std::abs(q[pivot[l]]) : 0;
+                if (b < 4) {
+                    for (int j = 0; j < span; ++j)
+                        row[j + span] = row[j] + cost;
+                } else {
+                    auto z = _mm256_set1_epi16(cost);
+                    for (int j = 0; j < span; j += 16) {
+                        auto x = _mm256_loadu_si256((const __m256i *)(row + j));
+                        _mm256_storeu_si256((__m256i *)(row + j + span), _mm256_add_epi16(x, z));
+                    }
+                }
+            }
+#else
             for (int i = 1; i < 256; i++) {
                 int l = 8 * h + first_set32(i);
                 value[h][i] = value[h][i & (i - 1)] + (l < d ? std::abs(q[pivot[l]]) : 0);
             }
+#endif
         }
 #ifdef __AVX512BW__
         make_tables();
@@ -3613,13 +3630,37 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
     auto &table = *reinterpret_cast<Table *>(mem);
     auto list = table.list;
     const int words = 1 << w.k;
-    __builtin_memset(table.column, 0, w.n * sizeof(u16));
-    for (int b = 0; b < w.k; b++) {
-        u8 msg[2]{}, cw[max_bits / 8];
-        flip(msg, b);
-        w.encode(msg, cw);
-        for (int j = 0; j < w.n; j++)
-            table.column[j] |= bit(cw, j) << b;
+#if !defined(__wasm__)
+    // For a complete ring with no extra checks, each column is a
+    // rotation of its leg's tap mask. Taps that meet after wrapping
+    // around a short ring cancel in pairs.
+    if (w.t == w.k && w.period == w.m * w.k) {
+        int leg[4]{};
+        for (int b = 0; b < w.m; ++b)
+            for (int taps = w.g[b]; taps; taps &= taps - 1) {
+                int lag = first_set32(taps);
+                leg[b] ^= 1 << ((w.k - lag % w.k) % w.k);
+            }
+        int p = 0, b = 0;
+        for (int j = 0; j < w.n; ++j) {
+            int x = leg[b];
+            table.column[p] = u16(x);
+            leg[b] = ((x << 1) & (words - 1)) | (x >> (w.k - 1));
+            p = w.next(p);
+            if (++b == w.m)
+                b = 0;
+        }
+    } else
+#endif
+    {
+        __builtin_memset(table.column, 0, w.n * sizeof(u16));
+        for (int b = 0; b < w.k; b++) {
+            u8 msg[2]{}, cw[max_bits / 8];
+            flip(msg, b);
+            w.encode(msg, cw);
+            for (int j = 0; j < w.n; j++)
+                table.column[j] |= bit(cw, j) << b;
+        }
     }
     // Hold the upper message bits fixed and transform the lower
     // twelve. Their signs multiply each column before accumulation.

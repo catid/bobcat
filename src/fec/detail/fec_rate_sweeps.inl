@@ -1194,7 +1194,7 @@
 #ifdef WIDE
     // Process 64 check lanes per register for degree-3..6 low and half-rate rows,
     // matching the exact byte-clipped extrinsic arithmetic across all SIMD tiers.
-    template <int D, bool precise> __attribute__((noinline)) void twice(int first) const {
+    template <int D, bool precise, bool single = false> __attribute__((noinline)) void twice(int first) const {
         using W = __m512i;
         const auto *link = map.link + first;
         auto zero = _mm512_setzero_si512();
@@ -1218,6 +1218,9 @@
         };
         for (int l = 0; l < z; l += 64) {
             auto *m = msg + first * z + l;
+            // When the lift fits one batch, keep the extrinsic values
+            // until their outgoing messages are ready.
+            W lower[D], upper[D];
             W sign = zero;
             auto grab = [&](int j) __attribute__((always_inline)) {
                 auto *src = rotating ? x + link[j].src + l : x + location(first + j, l);
@@ -1230,8 +1233,13 @@
                 auto s = _mm512_sub_epi16(_mm512_loadu_si512(src), a);
                 auto v = _mm512_sub_epi16(_mm512_loadu_si512(next), b);
                 auto q = _mm512_packs_epi16(s, v);
-                _mm512_storeu_si512(dst, s);
-                _mm512_storeu_si512(end, v);
+                if constexpr (single) {
+                    lower[j] = s;
+                    upper[j] = v;
+                } else {
+                    _mm512_storeu_si512(dst, s);
+                    _mm512_storeu_si512(end, v);
+                }
                 sign = _mm512_xor_si512(sign, q);
                 return q;
             };
@@ -1251,8 +1259,18 @@
                 _mm512_storeu_si512(m + j * z, r);
                 auto a = _mm512_srai_epi16(_mm512_unpacklo_epi8(zero, r), 8);
                 auto b = _mm512_srai_epi16(_mm512_unpackhi_epi8(zero, r), 8);
-                _mm512_storeu_si512(dst, _mm512_add_epi16(_mm512_loadu_si512(dst), a));
-                _mm512_storeu_si512(end, _mm512_add_epi16(_mm512_loadu_si512(end), b));
+                if constexpr (single) {
+                    static_assert(rotating && (D == 3 || D == 4));
+                    a = _mm512_add_epi16(lower[j], a);
+                    b = _mm512_add_epi16(upper[j], b);
+                    _mm512_storeu_si512(dst, a);
+                    _mm512_storeu_si512(end, b);
+                    _mm512_storeu_si512(dst + 64, a);
+                    _mm512_storeu_si512(end + 64, b);
+                } else {
+                    _mm512_storeu_si512(dst, _mm512_add_epi16(_mm512_loadu_si512(dst), a));
+                    _mm512_storeu_si512(end, _mm512_add_epi16(_mm512_loadu_si512(end), b));
+                }
             };
             auto q = grab(0), r = grab(1), s = grab(2);
             auto a = mag(q), b = mag(r), c = mag(s);
@@ -1301,6 +1319,8 @@
                 put(5, v, box(e, h));
             }
         }
+        if constexpr (single)
+            return;
         if constexpr (!rotating) {
             mirror(first, D);
             return;
@@ -1342,6 +1362,15 @@
             int i = b.start[r], d = b.start[r + 1] - i;
 #ifdef WIDE
             if (b.E) {
+                if constexpr (rotating) {
+                    if (z == 64) {
+                        if (d == 3)
+                            twice<3, true, true>(i);
+                        else
+                            twice<4, true, true>(i);
+                        continue;
+                    }
+                }
                 if (d == 3)
                     twice<3, true>(i);
                 else

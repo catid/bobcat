@@ -160,6 +160,98 @@ bool verify(const Byte *m, uint32_t k, void *) {
     return !audit.reject && !std::memcmp(m, message, bytes(k));
 }
 
+__attribute__((noinline)) void compare_parity(int n, int k) {
+    high::BCH code(n, k);
+    high::Bits reference{};
+    code.data(k, [&](int i, high::Bits col) {
+        if (get(message, i))
+            reference ^= col;
+    });
+    auto parity = code.parity(k, message);
+    CHECK(reference.lo == parity.lo && reference.hi == parity.hi);
+}
+
+// Compare accelerated division with the wire columns. Bytes after the
+// last payload bit are deliberately nonzero, as on a hard receive word.
+void long_bch() {
+    for (int i = 0; i < int(sizeof message); ++i)
+        message[i] = Byte(high::mix(i + 57));
+    for (int n : {12288, 16384, 16385, 32767, 32768, 32769, 65535, 65536})
+        for (int p = 65; p < 128; ++p)
+            compare_parity(n, n - p);
+
+    // t=5. Six weak errors and two stronger errors, then a mixture of
+    // wrong and correct erasures. Include a cyclic parity coordinate.
+    memset(mask, 0, sizeof mask);
+    for (int n : {32767, 65536}) {
+        int k = n - 84;
+        int degree = high::BCH(n, k).degree;
+        if (k % 8)
+            message[k / 8] &= Byte((1u << (k % 8)) - 1u);
+        CHECK(bobcat_encode(n, k, message, wire) == BOBCAT_OK);
+        for (int strong : {1, 2}) {
+            for (int i = 0; i < n; ++i)
+                q[i] = get(wire, i) ? -127 : 127;
+            for (int j = 0; j < 6; ++j) {
+                int i = j ? 701 * j : k + degree - 1;
+                q[i] = get(wire, i) ? 2 : -2;
+            }
+            if (strong == 1)
+                for (int i : {10, 19})
+                    q[i] = get(wire, i) ? -1 : 1;
+            for (int i = 0; i < strong; ++i)
+                q[k - 1 - i] = get(wire, k - 1 - i) ? 36 : -36;
+            // Neither the extension nor the last check enters the cyclic syndrome.
+            for (int i : {k + degree, n - 1})
+                q[i] = get(wire, i) ? 5 : -5;
+            for (int cap : {1, 2, 4, 8, 63, 64})
+                for (bool reject : {false, true}) {
+                    auto opts = bobcat_decode_opts_default();
+                    opts.max_verify_calls = cap;
+                    opts.verify_cb = verify;
+                    audit.calls = 0;
+                    audit.reject = reject;
+                    memset(output, 0x5a, sizeof output);
+                    bobcat_diag_t diag{};
+                    auto rc = bobcat_decode_soft(n, k, q, &opts, full, sizeof full, output, &diag);
+                    CHECK(audit.calls <= cap && diag.verify_calls == unsigned(audit.calls));
+                    if (reject) {
+                        CHECK(rc != BOBCAT_OK);
+                        for (Byte b : output)
+                            CHECK(b == 0x5a);
+                    } else {
+                        CHECK(rc == BOBCAT_OK && audit.calls == (cap == 1 ? 1 : 2));
+                        CHECK(!memcmp(output, message, bytes(k)));
+                    }
+                }
+        }
+    }
+    // A short algebraic correction can be more expensive than leaving
+    // the systematic signs alone. Preserve the sole verification call.
+    constexpr int n = 65536, k = 65423;
+    for (int cap : {1, 2}) {
+        memset(message, 0, sizeof message);
+        message[0] = cap == 1 ? 1 : 3;
+        CHECK(bobcat_encode(n, k, message, copy) == BOBCAT_OK);
+        message[0] = cap == 1 ? 2 : 4;
+        CHECK(bobcat_encode(n, k, message, wire) == BOBCAT_OK);
+        for (int i = 0; i < n; ++i) {
+            bool error = i != 0 && i != k && get(copy, i);
+            int mag = error ? 1 : 127;
+            q[i] = (get(wire, i) ^ error) ? -mag : mag;
+        }
+        auto opts = bobcat_decode_opts_default();
+        opts.max_verify_calls = cap;
+        opts.verify_cb = verify;
+        audit.calls = 0;
+        audit.reject = false;
+        bobcat_diag_t diag{};
+        CHECK(bobcat_decode_soft(n, k, q, &opts, full, sizeof full, output, &diag) == BOBCAT_OK);
+        CHECK(audit.calls == cap && !memcmp(output, message, bytes(k)));
+    }
+    memset(message, 0, sizeof message);
+}
+
 // Exactly two payloads satisfy the pins. Equal costs must not let the
 // rejected first word suppress the only other choice.
 void tied_words(int k, int p = 16) {
@@ -805,6 +897,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !std::strcmp(argv[1], "--all"))
         geometry();
     roots();
+    long_bch();
     supports(6144, 96);
     supports(65536, 128);
     supports(8192, 256);
@@ -852,6 +945,36 @@ int main(int argc, char **argv) {
     sequence(65536, 16, true, false, true);
     sequence(6144, 96, true, true);
     sequence(65536, 127, true, true);
+    // Exercise the eight-plane sign permutation, the clipped tie at
+    // logical bit zero and every rejection through the verifier cap.
+    for (int n : {4096, 8192, 16384, 32768, 65536}) {
+        sequence(n, 1, false, false);
+        memset(q, 127, n);
+        q[0] = -128;
+        auto opts = bobcat_decode_opts_default();
+        opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+        opts.max_verify_calls = 1;
+        CHECK(bobcat_decode_soft(n, n - 1, q, &opts, greedy, sizeof greedy, output, nullptr) == BOBCAT_OK);
+        for (int j = 0; j < n / 8; ++j)
+            CHECK(!output[j]);
+        // A clipped negative at logical one still ties with logical zero.
+        const int stride = int((618034ULL * n) / 1000000ULL) | 1;
+        q[0] = 127;
+        q[stride] = -128;
+        CHECK(bobcat_decode_soft(n, n - 1, q, &opts, greedy, sizeof greedy, output, nullptr) == BOBCAT_OK);
+        CHECK(output[0] == 3);
+        for (int j = 1; j < n / 8; ++j)
+            CHECK(!output[j]);
+    }
+    for (int p : {2, 3, 4, 65, 80, 96, 97, 127})
+        sequence(12289, p, false, false);
+    sequence(16383, 65, false, false, true);
+    sequence(16384, 80, false, false);
+    // Uncached two-word feedback below, at and above the word boundary.
+    sequence(16385, 65, false, false);
+    sequence(32769, 65, true, false);
+    sequence(32769, 81, false, false);
+    sequence(32767, 192, false, false);
     sequence(65535, 64, false, false);
     sequence(8192, 128, true, false);
     sequence(8192, 224, true, false);

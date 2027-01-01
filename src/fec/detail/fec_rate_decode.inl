@@ -158,6 +158,10 @@ struct FoldedSearch : Folded {
     };
     struct Full : Lookup {
         Work w;
+#if defined(__AVX512BW__)
+        int16_t samples[8 * (ticks + memory)], left[states], right[states];
+        bool narrow_cost;
+#endif
         uint16_t branch[(ticks - memory + 1) * states];
         Byte high[(ticks - memory + 1) * states];
         static int index(int i, int j) {
@@ -167,10 +171,95 @@ struct FoldedSearch : Folded {
         int decision(int i, int s) const { return branch[index(i, s)] & 1; }
         int excess(int i, int s, int) const {
             int at = index(i, s);
+#if defined(__AVX512BW__)
+            if (narrow_cost)
+                return branch[at] >> 1;
+#endif
             return (branch[at] >> 1) + (int(high[at]) << 15);
         }
     };
     static_assert(sizeof(Compact) <= 32768 && sizeof(Full) <= 524288);
+#if defined(__AVX512BW__)
+    // Any complete path pays at most the sum of the absolute folded
+    // observations. On this path both the costs and their differences
+    // fit signed words. Twice the gap plus the decision fits unsigned.
+    __attribute__((noinline)) bool narrow(int n, const Channel &y, Full &f) const {
+        int bound = 0;
+        for (int j = 0; j < length; ++j) {
+            int v = observation(y, n, j);
+            bound += std::abs(v);
+            if (bound > 32767)
+                return false;
+            f.samples[j] = int16_t(v);
+        }
+        auto *prev = f.left, *curr = f.right;
+        memset(prev, 0, sizeof f.left);
+        const auto even = _mm512_set_epi16(62, 60, 58, 56, 54, 52, 50, 48, 46, 44, 42, 40, 38, 36, 34, 32,
+                                           30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0);
+        const auto one = _mm512_set1_epi16(1);
+        const auto odd = _mm512_add_epi16(even, one);
+        for (int i = length / 8 - 1; i >= 0; --i) {
+            auto *q = f.samples + 8 * i;
+            int mag = 0;
+            for (int b = 0; b < 8; ++b)
+                mag += std::abs(q[b]);
+            if (i < memory) {
+                for (int j = 0; j < (1 << i); ++j) {
+                    int x = 0;
+                    for (int b = 0; b < 8; ++b)
+                        x += bounded_max(0, (f.sym[j] >> b & 1) ? int(q[b]) : -q[b]);
+                    int a = prev[2 * j] + x, b = prev[2 * j + 1] + mag - x;
+                    curr[j] = smaller(a, b);
+                    f.branch[Full::index(i, j)] = 2 * std::abs(a - b) + (b < a);
+                }
+            } else {
+                // Each nibble selects a signed sum. Duplicate both tables
+                // in the upper lanes so index bit four is immaterial.
+                auto table = [](const int16_t *v) {
+                    auto t = _mm512_setzero_si512();
+                    for (int b = 0; b < 4; ++b) {
+                        constexpr unsigned mask[] = {0xaaaaaaaa, 0xcccccccc, 0xf0f0f0f0, 0xff00ff00};
+                        auto x = _mm512_set1_epi16(v[b]);
+                        t = _mm512_add_epi16(t, _mm512_mask_sub_epi16(x, ~mask[b],
+                                                                      _mm512_setzero_si512(), x));
+                    }
+                    return t;
+                };
+                auto lo = table(q), hi = table(q + 4);
+                auto total = _mm512_set1_epi16(mag);
+                for (int j = 0; j < states / 2; j += 32) {
+                    auto l = _mm512_loadu_si512(prev + 2 * j);
+                    auto r = _mm512_loadu_si512(prev + 2 * j + 32);
+                    auto p = _mm512_permutex2var_epi16(l, even, r);
+                    auto idx = _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i *)(f.sym + j)));
+                    auto delta = _mm512_add_epi16(_mm512_permutexvar_epi16(idx, lo),
+                                                  _mm512_permutexvar_epi16(_mm512_srli_epi16(idx, 4), hi));
+                    // The top bit complements every output and drops out
+                    // of the successor state. Twice the cost is in [0, 65534].
+                    auto x = _mm512_srli_epi16(_mm512_add_epi16(total, delta), 1);
+                    auto z = _mm512_sub_epi16(total, x);
+                    if (i >= k + checks) {
+                        _mm512_storeu_si512(curr + j, _mm512_add_epi16(p, x));
+                        _mm512_storeu_si512(curr + j + states / 2, _mm512_add_epi16(p, z));
+                        continue;
+                    }
+                    auto v = _mm512_permutex2var_epi16(l, odd, r);
+                    auto write = [&](int s, __m512i a, __m512i b) {
+                        auto gap = _mm512_abs_epi16(_mm512_sub_epi16(a, b));
+                        auto twice = _mm512_add_epi16(gap, gap);
+                        auto data = _mm512_mask_add_epi16(twice, _mm512_cmpgt_epi16_mask(a, b), twice, one);
+                        _mm512_storeu_si512(curr + s, _mm512_min_epi16(a, b));
+                        _mm512_storeu_si512(f.branch + Full::index(i, s), data);
+                    };
+                    write(j, _mm512_add_epi16(p, x), _mm512_add_epi16(v, z));
+                    write(j + states / 2, _mm512_add_epi16(p, z), _mm512_add_epi16(v, x));
+                }
+            }
+            std::swap(prev, curr);
+        }
+        return true;
+    }
+#endif
     template <bool low, class Store>
 #if defined(__GNUC__) && !defined(__clang__)
     __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
@@ -183,6 +272,13 @@ struct FoldedSearch : Folded {
             store.sym[j] = Byte(symbol(2 * j));
         for (int j = 0; j < k; ++j)
             store.check[j] = Byte(column(j));
+#if defined(__AVX512BW__)
+        if constexpr (!low) {
+            store.narrow_cost = !gate.opts.known_mask && narrow(n, y, store);
+            if (store.narrow_cost)
+                return;
+        }
+#endif
         int *prev = w.a, *curr = w.b;
         memset(prev, 0, sizeof w.a);
         for (int i = length / 8 - 1; i >= 0; --i) {
@@ -312,9 +408,9 @@ struct FoldedSearch : Folded {
                     continue;
                 }
                 int u = f.decision(i, p.state) ^ other;
-                if (get(msg, i) != u)
-                    flip(msg, i);
-                path[i + 1] = {next(p.state, u), cost, p.check ^ (u ? f.check[i] : 0), 0};
+                int shift = i & 7;
+                msg[i / 8] = Byte((msg[i / 8] & ~(1 << shift)) | (u << shift));
+                path[i + 1] = {next(p.state, u), cost, p.check ^ (f.check[i] & -u), 0};
                 ++i;
             }
             gate.stage = static_cast<bobcat_effort_t>(stage);
@@ -421,7 +517,10 @@ struct Input {
         return true;
     }
     __attribute__((noinline)) bool consistent(Byte *code, bool greedy) const {
-        if (!greedy && accelerated() && !possible(code))
+        // The same visible checks also apply to shortened high-rate
+        // graphs. The inverse below only tests transmitted positions.
+        if (!greedy && (accelerated() || (n >= 12288 && 10 * k >= 7 * n && n == length && !m.base->E)) &&
+            !possible(code))
             return false;
         // Encoding reads the entire systematic part before writing.
         if (greedy)
@@ -479,6 +578,11 @@ template <class T, bool rotating = false> struct Decoder {
             gain = scale <= 2 ? 16 * scale : 32;
         if ((small || gain == 16 || gain == 32) && !in.opts.known_mask && in.y.soft && !in.y.repeat && full())
             return contiguous(small ? scale : gain / 16);
+        if constexpr (!doubled) {
+            if (in.n >= 12288 && 10 * in.k >= 7 * in.n && in.n == in.length && in.y.soft &&
+                !in.opts.known_mask && !in.y.repeat && (gain == 16 || gain == 32))
+                return shortened(gain / 16);
+        }
         memset(x, 0, count);
         auto value = [&](int i) {
             if constexpr (!small)
@@ -502,6 +606,43 @@ template <class T, bool rotating = false> struct Decoder {
             x[position(in.m.parity(i, parity))] = value(in.k + i);
         for (int c = 0; c < b.cols(); c++)
             memcpy(x + c * pitch + z, x + c * pitch, (doubled ? z : lanes) * sizeof(T));
+    }
+
+    // Full systematic vectors need neither modular indexing nor pin
+    // checks. A punctured parity stream is a set of equally spaced
+    // subsequences. Advance each quotient with its exact remainder.
+    __attribute__((noinline)) void shortened(int scale) const {
+        memset(x, 0, count);
+        const Llr *q = in.y.soft;
+        for (int c = 0; c < b.K; ++c) {
+            T *dst = x + c * pitch;
+            int start = (c - in.first) * z;
+            int len = start < 0 ? 0 : smaller(z, bounded_max(0, in.k - start));
+            int l = 0;
+            for (; l + lanes <= len; l += lanes) {
+                V a = Kernel::hi(extend(q + start + l), Kernel::val(-127));
+                Kernel::put(dst + l, scale == 1 ? a : a + a);
+            }
+            for (; l < len; ++l)
+                dst[l] = T(in.y[start + l] * scale);
+            std::fill_n(dst + len, z - len, T(12000));
+        }
+        int parity = in.n - in.k, parts = in.m.parts, span = b.P * z / parts;
+        for (int r = 0; r < parts && r < parity; ++r) {
+            int kept = (parity + parts - 1 - r) / parts;
+            int step = span / kept, rem = span % kept;
+            int j = 0, acc = 0;
+            for (int i = r; i < parity; i += parts) {
+                int at = b.K * z + j * parts + r;
+                x[position(at)] = T(in.y[in.k + i] * scale);
+                acc += rem;
+                j += step + (acc >= kept);
+                if (acc >= kept)
+                    acc -= kept;
+            }
+        }
+        for (int c = 0; c < b.cols(); ++c)
+            Kernel::put(x + c * pitch + z, Kernel::load(x + c * pitch));
     }
 
     static bool negative(V v) {
@@ -602,6 +743,11 @@ template <class T, bool rotating = false> struct Decoder {
 #endif
     __attribute__((noinline)) void
     wide_row(int first, int degree, int damp) const {
+        // The packed four-minimum kernel uses the same byte messages,
+        // quantizer and damping with precomputed column offsets.
+        if constexpr (!doubled)
+            if (in.n >= 12288 && 10 * in.k >= 7 * in.n)
+                return four_min<0, false, true>(first, degree, damp);
         using K = Kernel;
         // The two narrower x86 kernels have sixteen vector registers.
         // Finish selecting magnitudes before processing signs and damping.
@@ -669,6 +815,10 @@ template <class T, bool rotating = false> struct Decoder {
     __attribute__((noinline)) bool advance(const Params &t, int sweeps, Order order, int damping) const {
         assert(z % lanes == 0);
         const bool short_rows = in.n <= 5120 && 100 * in.k <= 19 * in.n;
+#ifdef WIDE
+        const bool expanded = !small && !rotating && &b == &eighth && z == 64 &&
+                              count == space(b, z) + b.size() * z;
+#endif
         for (int step = 0; step < sweeps; step++) {
             bool reverse =
                 !small && (order == Order::reverse || (order == Order::alternating && !(step & 1)));
@@ -678,6 +828,14 @@ template <class T, bool rotating = false> struct Decoder {
                 assert(d <= max_degree);
                 if constexpr (small)
                     Kernel::template row<0, 0>(x, msg + first * z, buf, map.link + first, d, z, t);
+#ifdef WIDE
+                else if (expanded) {
+                    if (d == 3)
+                        four_min<3, true>(first, d, damping);
+                    else
+                        four_min<4, true>(first, d, damping);
+                }
+#endif
                 else if (short_rows && d == 3)
                     four_min<3, false, true>(first, d, damping);
                 else if (short_rows && d == 4)
@@ -916,7 +1074,16 @@ template <class T, bool rotating = false> struct Decoder {
         // more messages arrive. Remember that state at the tier boundary.
         bool repair = !small && t.mode == 3 && gate.opts.verify_cb;
         bool near = repair && begin && residual(65) <= 64;
-        bool closed = advance(t, t.cap - begin);
+        // In the extension graph the first part of the unverified sweep
+        // is also the checkpoint for every later sign probe.
+        const bool reuse = !small && &b == &eighth && z == 64 && 10 * in.k < in.n &&
+                           !begin && !gate.opts.verify_cb && !gate.opts.known_mask && t.branches &&
+                           t.cap > 56 && t.scale > 2 && 2 * count + work <= available;
+        bool closed = advance(t, reuse ? 56 : t.cap - begin);
+        if (reuse && !closed) {
+            memcpy(reinterpret_cast<Byte *>(buf) + work, x, count);
+            closed = advance(t, t.cap - 56);
+        }
         pack(out);
         if ((closed || gate.opts.verify_cb) && gate.offer(out))
             return true;
@@ -986,7 +1153,9 @@ template <class T, bool rotating = false> struct Decoder {
                 int sweeps = b.E ? 56 : b.K < b.P ? 80 : reverse ? 144 : 112;
                 return advance(t, sweeps, reverse ? Order::reverse : Order::forward);
             };
-            if (checkpoint() && reverse) {
+            if (reuse)
+                memcpy(x, extra, size);
+            else if (checkpoint() && reverse) {
                 pack(out);
                 if (gate.offer(out))
                     return true;
@@ -994,7 +1163,7 @@ template <class T, bool rotating = false> struct Decoder {
             int pick[80]{};
             rank(pick, bits * (t.branches / signs));
             T *saved = size * 2 + work <= available ? reinterpret_cast<T *>(extra) : nullptr;
-            if (saved)
+            if (saved && !reuse)
                 memcpy(saved, x, size);
             for (int trial = 0; trial < t.branches; trial++) {
                 if (saved)
@@ -1021,6 +1190,14 @@ template <class T, bool rotating = false> struct Decoder {
             }
         }
         if constexpr (!small) {
+            // After the last probe, impose the core checks on the least
+            // reliable decisions. Keep all earlier proposals in order.
+            if (t.branches && gate.opts.verify_cb && !gate.opts.known_mask && &b == &eighth &&
+                z == 64 && 10 * in.k < in.n && !(gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)) {
+                pack(out);
+                if (complete(available, out, gate, false))
+                    return true;
+            }
             // Before uncertain signs reinforce each other, a reverse
             // pass can bring a different group into the weak set.
             if (repair && b.K > b.P) {
@@ -1356,6 +1533,15 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         wide = word;
         if (word) {
             Decoder<int16_t> decoder(input, mem + offset, a);
+#ifdef WIDE
+            // One short lift fits decoded edge values and a complete
+            // checkpoint. Retain that layout across all effort boundaries.
+            if (&b == &eighth && m.z == 64 && 10 * input.k < input.n &&
+                2 * (decoder.count + edges) + decoder.work <= available) {
+                decoder.count += edges;
+                decoder.buf += edges / sizeof(int16_t);
+            }
+#endif
             if (decoder.run(t, available, mem, gate, begin))
                 return true;
         } else {

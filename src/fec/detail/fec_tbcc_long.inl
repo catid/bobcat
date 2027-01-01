@@ -495,6 +495,31 @@ struct Search {
                 links[j] = (links[j] & ~2047u) | map[node(links[j])];
         count = n;
     }
+#if defined(__AVX512BW__)
+    // Propagate the winning links in parallel. Only forks that can enter
+    // the event list need the scalar walk, in their original state order.
+    inline u64 winners(int base, int i, u32 col, u64 active, const u32 *next, u32 *head) const {
+        u64 decisions;
+        copy(&decisions, row.plane + base / 8, sizeof decisions);
+        const auto even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+        const auto stamp = _mm512_set1_epi32(i << 22);
+        const auto tick = _mm512_set1_epi32(i + 1);
+        const auto *src = next + ((2 * base) & (s - 1));
+        for (int j = 0; j < 64; j += 16) {
+            auto choice = __mmask16(decisions >> j);
+            auto index = _mm512_mask_add_epi32(even, choice, even, _mm512_set1_epi32(1));
+            auto win = _mm512_permutex2var_epi32(_mm512_loadu_si512(src + 2 * j), index,
+                                                 _mm512_loadu_si512(src + 2 * j + 16));
+            auto valid = _mm512_cmpeq_epi32_mask(_mm512_srli_epi32(win, 22), tick);
+            win = _mm512_mask_xor_epi32(win, choice, win, _mm512_set1_epi32(col));
+            win = _mm512_or_si512(stamp, _mm512_and_si512(win, _mm512_set1_epi32((1 << 22) - 1)));
+            _mm512_mask_storeu_epi32(head + base + j, __mmask16(active >> j),
+                                     _mm512_mask_mov_epi32(_mm512_set1_epi32(-1), valid, win));
+        }
+        Vec d = sum(load(row.alt + base), load(row.prefix + base));
+        return active & mask_of((Vec)(d <= splat(row.limit)));
+    }
+#endif
     // Use one checkpoint per eight rows, overwritten by traceback decisions
     // only after the prefix rows in the corresponding interval are replayed.
     __attribute__((noinline)) bool build(Arena a, u32 *roots, int *cost) {
@@ -549,8 +574,13 @@ struct Search {
                 row.plane = plane(i);
                 row.step<true, true>(at(i), x, y, w.m);
                 const u32 col = w.col[index(i)] << 11;
-                for (int g = 0; g < s / 64; g++)
-                    for (u64 bits = row.active[g]; bits; bits &= bits - 1) {
+                for (int g = 0; g < s / 64; g++) {
+                    u64 bits = row.active[g];
+#if defined(__AVX512BW__)
+                    if (bits & (bits >> 1))
+                        bits = winners(64 * g, i, col, bits, next, head);
+#endif
+                    for (; bits; bits &= bits - 1) {
                         int z = g * 64 + first_set64(bits), b = bit(row.plane, z);
                         int p = 2 * z & (s - 1);
                         u32 win = next[p + b], lose = next[p + 1 - b];
@@ -572,6 +602,7 @@ struct Search {
                         }
                         head[z] = pack(i, syndrome(win), id);
                     }
+                }
                 swap_values(next, head);
                 swap_values(x, y);
                 if (i && !(i & 3))

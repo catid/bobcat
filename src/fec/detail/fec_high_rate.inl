@@ -55,6 +55,21 @@ struct Receiver {
         }
     };
     Columns *columns = nullptr;
+    // A 96-bit column is enough through p=96, leaving space for the
+    // full verifier list and the largest match table at n=16384.
+    Word *all = nullptr;
+    uint32_t *upper = nullptr, *samples = nullptr;
+    int unsaturated = 0, weak = 0;
+    Bits check{};
+    void put_column(int i, Bits h) const {
+        all[i] = h.lo;
+        upper[i] = uint32_t(h.hi);
+        if (p > 96)
+            upper[i + n] = uint32_t(h.hi >> 32);
+    }
+    Word high_word(int i) const {
+        return upper[i] | (p > 96 ? Word(upper[i + n]) << 32 : 0);
+    }
 
     Receiver(int n, int k, const Channel &y, Gate &gate, Arena &mem, bool low)
         : n(n), k(k), p(n - k), y(y), gate(gate), single(!gate.opts.verify_cb || gate.cap == 1),
@@ -179,7 +194,29 @@ struct Receiver {
 };
 
 inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
-    g.reduce(word, s);
+    if (g.z >= 8 && g.z <= 31 && g.k >= 12000) {
+        // Accumulate rotations before folding the wrap. Read each data
+        // block once, including the shortened last block.
+        Word row[16]{};
+        for (int c = 0; c < g.blocks; ++c) {
+            int i = c * g.z, len = std::min(g.z, g.k - i);
+            // The full hard word includes at least 128 parity bits,
+            // so even the final load is within the buffer.
+            Word raw;
+            memcpy(&raw, word + i / 8, sizeof(raw));
+            Word v = (raw >> (i & 7)) & (0xffffffffu >> (32 - len));
+            g.block(c, [&](int r, int turn) { row[r] ^= v << turn; });
+        }
+        memset(s, 0, words(g.p) * sizeof(Word));
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r), i = g.start(r), shift = i & 63;
+            Word v = (row[r] ^ (row[r] >> w)) & (bit(w) - 1);
+            s[i / 64] |= v << shift;
+            if (shift + w > 64)
+                s[i / 64 + 1] |= v >> (64 - shift);
+        }
+    } else
+        g.reduce(word, s);
     int a = 0;
     for (int t = 0; t < g.p; ++t) {
         int r = g.index(t), b = get(word, g.k + r);
@@ -191,15 +228,69 @@ inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
     }
 }
 
+// For p=2,3,4 the register repeats every 3,7,15 columns. Fold in
+// whole words so that the high tail of the final byte is never included.
+static Bits short_parity(const BCH &code, int k, const Byte *word) {
+    Word fold[15]{};
+    int period = (1 << code.p) - 1, j = 0;
+    for (int i = 0; i < k / 64; ++i) {
+        Word v;
+        memcpy(&v, word + 8 * i, 8);
+        fold[j] ^= v;
+        if (++j == period)
+            j = 0;
+    }
+    Word tail = 0;
+    memcpy(&tail, word + 8 * (k / 64), bytes(k % 64));
+    fold[j] ^= tail & (bit(k) - 1);
+    return code.parity(64 * period, reinterpret_cast<const Byte *>(fold));
+}
+
+// The two-word feedback bit is effectively unpredictable. Apply
+// the same masked XOR on every step, even without a column cache.
+template <class F> inline void bch_columns(const BCH &code, int k, F visit) {
+    if (code.p <= 64)
+        return code.data(k, visit);
+    Bits a = code.g, feedback = Bits::unit(code.degree);
+    feedback ^= code.g;
+    for (int i = 0; i < k; ++i) {
+        visit(i, code.column(i, a));
+        a = a.next();
+        Word top = -Word(a.test(code.degree));
+        a.lo ^= feedback.lo & top;
+        a.hi ^= feedback.hi & top;
+    }
+}
+
+// Generate the two-word columns and the hard syndrome together.
+// Reuse them across the deterministic reliability permutations.
+static __attribute__((noinline)) Bits collect(Receiver &f, const BCH &code) {
+    Bits b{};
+    bch_columns(code, f.k, [&](int i, Bits h) {
+        f.put_column(i, h);
+        Word mask = -Word(get(f.word, i));
+        b.lo ^= h.lo & mask;
+        b.hi ^= h.hi & mask;
+    });
+    for (int r = 0; r < f.p; ++r)
+        f.put_column(f.k + r, Bits::unit(r));
+    return b;
+}
+
 // A syndrome match gives a nearest word when its cost cannot exceed
 // that of any two changes. At tiny redundancy multiple columns can match.
 static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
     Word s[64];
     if (algebraic(f.n, f.k)) {
-        Bits b = BCH(f.n, f.k).parity(f.k, f.word);
+        BCH code(f.n, f.k);
+        Bits b = f.all ? collect(f, code)
+                 : f.p <= 4 && f.k >= 12000 ? short_parity(code, f.k, f.word)
+                                            : code.parity(f.k, f.word);
         for (int i = 0; i < f.p; ++i)
             if (get(f.word, f.k + i))
                 b ^= Bits::unit(i);
+        if (f.all)
+            f.check = b;
         s[0] = b.lo;
         s[1] = b.hi;
     } else
@@ -235,11 +326,17 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
                 cost = c;
             }
         };
-        if (f.columns) {
+        if (f.all) {
+            for (int i = 0; i < f.k; ++i)
+                if (f.all[i] == s[0] && f.high_word(i) == s[1])
+                    test(i);
+            if (weight == 1 && f.single)
+                test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
+        } else if (f.columns) {
             auto &c = *f.columns;
             c.syndrome = {s[0], f.p > 64 ? s[1] : 0};
             c.count = c.saturated = c.weak = 0;
-            BCH(f.n, f.k).data(f.k, [&](int i, Bits h) {
+            bch_columns(BCH(f.n, f.k), f.k, [&](int i, Bits h) {
                 c.add(i, h, std::abs(f.y[i]));
                 if (h.lo == s[0] && (f.p <= 64 || h.hi == s[1]))
                     test(i);
@@ -249,7 +346,7 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
             if (weight == 1 && f.single)
                 test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
         } else if (algebraic(f.n, f.k)) {
-            BCH(f.n, f.k).data(f.k, [&](int i, Bits h) {
+            bch_columns(BCH(f.n, f.k), f.k, [&](int i, Bits h) {
                 if (h.lo == s[0] && h.hi == s[1])
                     test(i);
             });
@@ -1630,9 +1727,9 @@ template <int D> struct Reencode {
         if (!soft.last)
             sorted = transient.take<Id>(extent + (previous != nullptr));
         auto bucket = g && !soft.last ? transient.take<Id>(f.n) : nullptr;
-        auto dense = g ? nullptr : transient.take<Bits>(extent);
+        auto dense = g || f.all ? nullptr : transient.take<Bits>(extent);
         if (!pivot || !order || !info || !keys || !inverse || !col || !change || !delta || !sorted ||
-            (!g && !dense))
+            (!g && !f.all && !dense))
             return false;
         // Stable counting sort. Vary the reliability ties between bases.
         memset(count, 0, 512 * sizeof(int));
@@ -1660,7 +1757,45 @@ template <int D> struct Reencode {
         };
         Vec syndrome_bits{};
         auto *saved = f.columns;
-        if (saved && saved->count && saved->count <= Receiver::Columns::capacity &&
+        if (f.all) {
+            f.hard();
+            syndrome_bits.w[0] = f.check.lo;
+            syndrome_bits.w[1] = f.check.hi;
+            // The temporary keys expire before inverse construction.
+            auto rank_key = transient.take<Id>(f.n);
+            assert(rank_key);
+            // A key from |q| <= 112 is at most 4*112+58, strictly
+            // below every saturated key. Preserve input order for ties.
+            if (!trial && f.samples && !f.unsaturated) {
+                for (int i = 0; i < f.n; ++i) {
+                    int mag = std::abs(int(f.y.soft[i]));
+                    if (mag < 127) {
+                        f.samples[f.unsaturated++] = uint32_t((mag << 16) | i);
+                        f.weak += mag <= 112;
+                    }
+                }
+            }
+            bool subset = f.samples && (trial ? f.weak : f.unsaturated) >= extent;
+            int size = subset ? f.unsaturated : f.n;
+            for (int j = 0; j < size; ++j) {
+                int i = subset ? Id(f.samples[j]) : j;
+                int q = subset ? int(f.samples[j] >> 16) : std::max(-127, int(f.y.soft[i]));
+                int v = key(i, q);
+                rank_key[j] = Id(v);
+                ++count[v];
+            }
+            int total = 0;
+            for (int i = 0; i < 512; ++i) {
+                int len = count[i];
+                count[i] = total;
+                total += len;
+            }
+            for (int j = 0; j < size; ++j) {
+                int pos = count[rank_key[j]]++;
+                if (pos < extent)
+                    sorted[pos] = subset ? Id(f.samples[j]) : Id(j);
+            }
+        } else if (saved && saved->count && saved->count <= Receiver::Columns::capacity &&
             extent <= Receiver::Columns::window && (!trial || saved->weak >= extent)) {
             f.hard();
             syndrome_bits.w[0] = saved->syndrome.lo;
@@ -1746,7 +1881,7 @@ template <int D> struct Reencode {
                         dense[j] = h;
                     }
                 };
-                BCH(f.n, f.k).data(f.k, place);
+                bch_columns(BCH(f.n, f.k), f.k, place);
                 for (int r = 0; r < p; ++r)
                     place(f.k + r, Bits::unit(r));
                 syndrome_bits.w[0] = b.lo;
@@ -1785,7 +1920,10 @@ template <int D> struct Reencode {
                 h = cache[i];
             else if (g)
                 g->column(i, [&](int r) { h.toggle(r); });
-            else if (j < extent) {
+            else if (f.all) {
+                h.w[0] = f.all[i];
+                h.w[1] = f.high_word(i);
+            } else if (j < extent) {
                 h.w[0] = dense[j].lo;
                 h.w[1] = dense[j].hi;
             } else
@@ -2754,7 +2892,15 @@ template <int D> struct Reencode {
     }
 };
 
+#include "fec_high_rate_gmd.inl"
+
 static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
+    const bool algebra = f.n > 16384 && f.p > 64 && !low && f.y.soft && !f.gate.opts.known_mask;
+    // Before the first save the list and free arena are contiguous.
+    // The field tables expire before any candidate is stored.
+    if (algebra && !f.single && !f.used &&
+        Algebraic::run(f, {f.list, int(mem.data - f.list) + mem.left}))
+        return;
     int effort = int(f.gate.opts.effort), allowance = f.allowance();
     int span = f.p <= 24 ? 112 : f.p <= 48 ? 196 : 328;
     // At most 38p + 40w + 400 bytes during elimination, including
@@ -2792,6 +2938,11 @@ static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
                                             std::min(w, trial == 2 && f.p >= 25 ? 300 : 138),
                                             trial ? budget : 0, std::min(800, w * 2));
             if (f.single && (optimal || f.best <= allowance - 28) && f.emit(1))
+                return;
+            // With a single offer, keep the first channel-order result
+            // and pay for algebraic trials only if it remains uncertain.
+            if (algebra && f.single && !trial &&
+                (Algebraic::run(f, mem) || (f.best <= allowance - 28 && f.emit(1))))
                 return;
             if (!f.single && f.best < shown) {
                 shown = f.best;
@@ -4471,7 +4622,14 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     // Even the broad 4096-column elimination and the full match
     // buckets fit independently in the remaining 172 KiB.
     int hi_bytes = n - k > 64 ? int(Receiver::Columns::capacity * sizeof(Word)) : 0;
-    if (!low && !greedy && algebraic(n, k) && n >= 1536 && y.soft && !gate.opts.known_mask &&
+    if (!low && !greedy && n >= 12288 && n <= 16384 && f.p > 64 && algebraic(n, k) &&
+        y.soft && !gate.opts.known_mask &&
+        mem.left - f.slots * bytes(k) >= n * (f.p > 96 ? 16 : 12) + 176160) {
+        f.all = mem.take<Word>(n);
+        f.upper = mem.take<uint32_t>(f.p > 96 ? 2 * n : n);
+        if (mem.left - f.slots * bytes(k) >= n * 4 + 176160)
+            f.samples = mem.take<uint32_t>(n);
+    } else if (!low && !greedy && algebraic(n, k) && n >= 1536 && y.soft && !gate.opts.known_mask &&
         mem.left - f.slots * bytes(k) >= int(sizeof(Receiver::Columns)) + hi_bytes + 176128) {
         f.columns = mem.take<Receiver::Columns>(1);
         f.columns->hi = hi_bytes ? mem.take<Word>(Receiver::Columns::capacity) : nullptr;
