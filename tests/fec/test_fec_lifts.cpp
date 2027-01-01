@@ -1,9 +1,13 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 #include <bobcat/bobcat.h>
 #include <cstdio>
 #include <iterator>
 
+#ifndef BOBCAT_MAX_BLOCK
+#define BOBCAT_MAX_BLOCK 65536
+#endif
+#include "../../src/fec/detail/fec_wire_v2.hpp"
 #include "../../src/fec/detail/fec_platform.hpp"
 
 namespace {
@@ -133,6 +137,11 @@ void girth(const Base &b, int z, const Layout &p) {
                     continue;
                 int q = row[e], lane = (p.rotation[j] + z - p.rotation[e]) % z;
                 visit(max_bits + q * z + lane);
+                // Short lifts and the new half-rate and bridge graphs
+                // exclude 4-cycles. Retain the girth-8 requirement on
+                // all original graph/lift combinations.
+                if (z < 64 || &b == &half_16 || &b == &half_kplus2 || &b == &bridge_9_17)
+                    continue;
                 for (int l = b.start[q]; l < b.start[q + 1]; ++l)
                     if (l != e)
                         visit(b.edge[l].col * z + (lane + p.rotation[l]) % z);
@@ -198,7 +207,10 @@ void verify_lift(const Match &m, int n, int k) {
     prepare(m, p);
     for (int j = 0; j < b.size(); ++j) {
         CHECK(p.rotation[j] % m.parts < 2);
-        CHECK((p.rotation[j] / m.parts) % 64 == b.edge[j].shift % 64);
+        if (z >= 64)
+            CHECK((p.rotation[j] / m.parts) % 64 == b.edge[j].shift % 64);
+        else
+            CHECK(p.rotation[j] == short_rotations(b, z)[j]);
     }
     girth(b, z, p);
     // A single impulse per input column covers every translate by
@@ -322,30 +334,29 @@ void fixed() {
     constexpr uint64_t factor = 1099511628211ULL;
     for (int n = 2052; n <= 8192; ++n) {
         int k = n / 2;
-        CHECK(!select(n, k).base);
+        CHECK(select(n, k).base == &half_16);
         CHECK(bobcat_encode(n, k, message, actual) == BOBCAT_OK);
         uint64_t h = 14695981039346656037ULL;
         for (int i = 0; i < bytes(n); ++i)
             h = (h ^ actual[i]) * factor;
         all = ((all ^ bobcat_wire_fingerprint(n, k)) * factor ^ h) * factor;
     }
-    CHECK(all == 0x368207af7a37128bULL);
-    Plan plan{};
-    prepare(bank[0], plan, schedule(0, 4), 1056);
-    CHECK(plan.slots == 105);
-    prepare(bank[4], plan, schedule(4, 0), 2048);
-    CHECK(plan.unshortened);
-    encode_partition(2500, 128, message, word);
+    CHECK(all == 0x3ece87c4d64096d6ULL);
+    // The folded circular mother has 132 ticks with 8 outputs per
+    // tick. After two complete repeats, the partial repeat transmits
+    // one leg at a time to distribute its energy across the frame.
     CHECK(bobcat_encode(2500, 128, message, actual) == BOBCAT_OK);
-    // The low-rate wire now repeats 146 complete eight-bit symbols.
-    // The final repetition ends halfway through a symbol.
-    CHECK(std::memcmp(word, actual, bytes(2500)));
     uint64_t folded = 14695981039346656037ULL;
     for (int i = 0; i < bytes(2500); ++i)
         folded = (folded ^ actual[i]) * factor;
-    CHECK(folded == 0x9970c63c8c413fbcULL);
-    encode_partition(2500, 2490, message, word);
+    CHECK(folded == 0x1fcbae23bcf86c91ULL);
+    for (int i = 0; i < 1056; ++i)
+        CHECK(get(actual, i) == get(actual, 1056 + i));
+    for (int i = 0; i < 2500 - 2112; ++i)
+        CHECK(get(actual, 2112 + i) == get(actual, 8 * (i % 132) + i / 132));
     CHECK(bobcat_encode(2500, 2490, message, actual) == BOBCAT_OK);
+    CHECK(bobcat_fec_plan_init(2500, 2490, plan_bytes, sizeof plan_bytes) == BOBCAT_OK);
+    CHECK(bobcat_encode_with_plan(plan_bytes, message, word) == BOBCAT_OK);
     CHECK(!std::memcmp(word, actual, bytes(2500)));
 }
 } // namespace
@@ -354,12 +365,13 @@ int main() {
     constexpr const Base *graphs[]{&eighth, &quarter, &half, &three_quarters, &five_sixths, &seven_eighths,
                                    &long_five_sixths, &long_seven_eighths, &eighth_80,
                                    &long_quarter, &long_three_quarters, &five_eighths, &ten_elevenths, &long_eighth, &sixth,
-                                   &quarter_36, &quarter_44, &quarter_52, &seven_eighths_extra};
-    bool tested[sizeof(graphs) / sizeof(*graphs)][max_lift / 64 + 1]{};
+                                   &quarter_36, &quarter_44, &quarter_52, &seven_eighths_extra,
+                                   &half_16, &half_kplus2, &bridge_9_17};
+    bool tested[sizeof(graphs) / sizeof(*graphs)][max_lift / 8 + 1]{};
     for (int n : {4096, 8192, 16384, 32768, 65536}) {
         CHECK(select(n, n / 8).base == (n <= 16384 ? &eighth : &long_eighth));
         CHECK(select(n, n / 4).base == (n == 4096 ? &quarter : &long_quarter));
-        CHECK(select(n, n / 2).base == (n <= 8192 ? nullptr : &half));
+        CHECK(select(n, n / 2).base == (n <= 8192 ? &half_16 : &half));
         CHECK(select(n, 3 * n / 4).base == (n == 4096 ? &three_quarters : &long_three_quarters));
         CHECK(select(n, (5 * n + 3) / 6).base == (n == 4096 ? &five_sixths : &long_five_sixths));
         CHECK(select(n, 7 * n / 8).base == (n == 4096 ? &seven_eighths : &long_seven_eighths));
@@ -395,13 +407,16 @@ int main() {
     CHECK(select(49152, 8192).base == &long_eighth);
     CHECK(select(49152, 8193).base == &sixth);
     CHECK(select(44379, 8321).base == &sixth);
+    fixed();
     int cases = 0;
-    for (int n = 2049; n <= 65536; ++n) {
+    for (int n = 641; n <= 65536; ++n) {
         for (int k : {(n + 9) / 10, n / 8, n / 6, (3 * n - 1) / 16, (3 * n + 15) / 16, n / 4, n / 3, n / 2,
                       n / 2 + 1, 9 * n / 16, 9 * n / 16 + 1, (5 * n) / 8, 11 * n / 16, 11 * n / 16 + 1, (3 * n) / 4,
                       (19 * n) / 24, (5 * n + 3) / 6, (27 * n) / 32, (27 * n) / 32 + 1, (55 * n) / 64,
                       (55 * n) / 64 + 1, (7 * n) / 8, 9 * n / 10, 9 * n / 10 + 1, (15 * n) / 16 - 1}) {
             auto m = select(n, k);
+            CHECK(bool(m.base) == (bobcat::fec_detail::v2::classify(n, k) ==
+                                   bobcat::fec_detail::v2::Engine::Rates));
             if (!m.base)
                 continue;
             int i = 0;
@@ -411,10 +426,10 @@ int main() {
                 ++i;
             }
             CHECK(i < int(sizeof(graphs) / sizeof(*graphs)));
-            CHECK(m.z > 0 && m.z <= max_lift && m.z % 64 == 0);
+            CHECK(m.z > 0 && m.z <= max_lift && m.z % 8 == 0);
             CHECK(m.base->cols() * m.z <= max_bits);
-            if (!tested[i][m.z / 64]) {
-                tested[i][m.z / 64] = true;
+            if (!tested[i][m.z / 8]) {
+                tested[i][m.z / 8] = true;
                 std::printf("Checking K=%d P=%d Z=%d at %d/%d\n", m.base->K, m.base->P, m.z, n, k);
                 verify_lift(m, n, k);
                 exercise_lift(n, k);
@@ -424,13 +439,12 @@ int main() {
     }
     for (auto &family : tested)
         CHECK(std::any_of(std::begin(family), std::end(family), [](bool v) { return v; }));
-    CHECK(cases == 151);
+    CHECK(cases == 190);
     for (int size : {31, 63, 64, 65, 127, 128, 129, 258, 1536})
         for (int free : {0, 1, 3, 4, 63, 64, 65, size - 1, size})
             if (free <= size)
                 substitutions(size, free);
     shared_signs();
     saturated();
-    fixed();
     std::printf("Checked %d distinct lifts\n", cases);
 }
