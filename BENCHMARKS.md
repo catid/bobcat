@@ -2,7 +2,54 @@
 
 A receiver needs to know how quickly clean frames finish, how long difficult frames can take, and how often a frame is actually recovered. The tables below keep those questions separate. Each table links to the recorded inputs and results.
 
-[Bit FEC](#bit-fec) · [Companion](#companion-latency) · [Noise trials](#noise-and-integrity) · [Reproduction](#reproduce-the-checks)
+[Open-source FEC comparison](#open-source-fec-comparison) · [2D (n, k) coverage](#full-plane-2d-n-k-coverage) · [Bit FEC](#bit-fec) · [Companion](#companion-latency) · [Noise trials](#noise-and-integrity) · [Reproduction](#reproduce-the-checks)
+
+## Open-source FEC comparison
+
+An independent head-to-head shootout evaluated `libbobcat` (`DEEP` and `BALANCED` reusable plans, single-frame $`B = 1`$) against compiled open-source soft-decision decoders across 25 frame shapes from $`n = 48`$ to $`n = 64{,}800`$ bits (rates $`1/8`$ through $`8/9`$): `jgaeddert/liquid-dsp` (`Golay(24,12)x2`, `SECDED(72,64)`, `K=7` Viterbi), a 1-line ranked-syndrome decoder ($`10^5\text{--}10^6`$ queries), 3GPP 5G NR `srsRAN` `SSC` and `AFF3CT` `CA-SCL-8` / `CA-SCL-32`, `kgoba/ft8_lib` (`(174, 91)` BP-25 LDPC), 3GPP LTE / `AFF3CT` Turbo (`ttsou/turbofec` and `AFF3CT`), IEEE `802.11n/ac` Wi-Fi LDPC (`tavildar/LDPC`), `AFF3CT` layered/BP LDPC (`10GBASE-T` `(2048, 1723)` and CCSDS `AR4JA` `(8192, 4096)`), and ETSI `DVB-S2` LDPC (`xdsopl/LDPC` single-frame `AVX2` and scalar $`B = 1`$).
+
+All libraries processed identical BPSK additive white Gaussian noise (AWGN) frames and signed Q4 log-likelihood ratios. Every single-core latency row was timed on an isolated AMD Zen 5 core with its simultaneous-multithreading (SMT) sibling verified at `0` busy ticks across both clean ($`\ge +6\text{ dB}`$) and $`1\%`$ block error rate (`BLER`) waterfall signal levels. Gaps in dB are measured relative to each decoder's list-matched BI-AWGN Polyanskiy–Poor–Verdú (PPV) finite-blocklength bound ($`L = 64`$ for verified Bobcat list-64, $`L = 32`$ / $`8`$ for `CA-SCL-32` / `CA-SCL-8`, and $`L = 1`$ for single-candidate decoders).
+
+![Bobcat vs. open-source FEC competitors across n = 48 to 64,800 bits: 1% BLER gap to PPV finite-blocklength bound and single-core AMD Zen 5 decode latency](docs/charts/bobcat_competitor_comparison.png)
+
+| Shape `n/k` | Rate | Bobcat `DEEP` `1%` $`E_s/N_0`$ (PPV Gap) | Bobcat `BAL` `1%` $`E_s/N_0`$ (PPV Gap) | Bobcat Clean / WF `p50` (`BAL p99`, µs) | Best Open-Source Competitor · `1%` $`E_s/N_0`$ (PPV Gap) | Competitor WF `p50` (µs) |
+| :--- | :---: | ---: | ---: | ---: | :--- | ---: |
+| `48/24` | `1/2` | `−2.02 dB` (`+0.57`) | `−1.85 dB` (`+0.74`) | `0.22` / `2.4` (`80`) | `Liquid-DSP` `Golay(24,12)x2` (`tag=0`): `+2.44 dB` (`+3.55`) | `0.06` |
+| `64/32` | `1/2` | `−1.93 dB` (`+0.39`) | `−1.82 dB` (`+0.49`) | `0.20` / `28.3` (`120`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.66 dB` (`+0.46`) · `srsRAN` `SSC`: `+0.80 dB` (`+1.73`) | `20.6` / `1.5` |
+| `72/64` | `8/9` | `+2.70 dB` (`+0.43`) | `+2.83 dB` (`+0.55`) | `0.28` / `2.2` (`90`) | `Liquid-DSP` `SECDED(72,64)` (`tag=0`): `+6.18 dB` (`+2.68`) | `0.05` |
+| `96/48` | `1/2` | `−1.89 dB` (`+0.20`) | `−1.74 dB` (`+0.36`) | `0.25` / `39.3` (`172`) | `turbofec` LTE Turbo: `+0.70 dB` (`+2.05`) · ranked-syndrome `10^6`: `+2.47 dB` (`+4.56`) | `4.9` / `3.2` |
+| `128/64` | `1/2` | `−1.79 dB` (`+0.24`) | `−1.73 dB` (`+0.29`) | `0.28` / `5.2` (`70`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.48 dB` (`+0.45`) · `CA-SCL-8`: `−1.10 dB` (`+0.68`) | `35.2` / `8.9` |
+| `128/104` | `13/16` | `+1.97 dB` (`+0.33`) | `+2.06 dB` (`+0.42`) | `0.33` / `5.7` (`62`) | `AFF3CT` 5G NR `CA-SCL-32`: `+2.13 dB` (`+0.39`) · ranked-syndrome `10^6`: `+3.04 dB` (`+1.39`) | `28.7` / `4.0` |
+| `174/91` | `0.52` | `−1.50 dB` (`+0.22`) | `−1.46 dB` (`+0.26`) | `0.40` / `8.8` (`111`) | `ft8_lib` `(174, 91)` BP-25 LDPC: `+0.49 dB` (`+2.19`) | `11.2` |
+| `256/128` | `1/2` | `−1.78 dB` (`+0.23`) | `−1.74 dB` (`+0.27`) | `0.52` / `10.7` (`122`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.51 dB` (`+0.46`) | `67.2` |
+| `512/256` | `1/2` | `−1.83 dB` (`+0.29`) | `−1.80 dB` (`+0.32`) | `28.7` / `23.0` (`348`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.54 dB` (`+0.55`) · LTE Turbo: `−0.61 dB` (`+1.37`) | `117.0` / `25.4` |
+| `512/448` | `7/8` | `+2.91 dB` (`+0.18`) | `+2.93 dB` (`+0.20`) | `49.7` / `45.0` (`732`) | `AFF3CT` 5G NR `CA-SCL-32`: `+3.19 dB` (`+0.42`) · LTE Turbo: `+5.04 dB` (`+2.11`) | `95.5` / `44.3` |
+| `648/324` | `1/2` | `−1.44 dB` (`+0.72`) | `−1.37 dB` (`+0.79`) | `8.0` / `7.4` (`180`) | `802.11n/ac` Wi-Fi LDPC: `−0.55 dB` (`+1.49`) | `517.3` |
+| `648/540` | `5/6` | `+2.71 dB` (`+0.65`) | `+2.95 dB` (`+0.89`) | `12.8` / `13.9` (`201`) | `AFF3CT` Wi-Fi LDPC (`B=1`): `+3.12 dB` (`+0.92`) · `tavildar` Wi-Fi: `+3.40 dB` (`+1.19`) | `24.7` / `632.7` |
+| `1,024/128` | `1/8` | `−8.96 dB` (`+0.27`) | `−8.93 dB` (`+0.31`) | `36.0` / `19.7` (`353`) | `AFF3CT` 5G NR `CA-SCL-32`: `−8.55 dB` (`+0.65`) · `srsRAN` `SSC`: `−6.83 dB` (`+2.20`) | `134.9` / `13.5` |
+| `1,024/512` | `1/2` | `−1.67 dB` (`+0.58`) | `−1.62 dB` (`+0.63`) | `6.3` / `7.4` (`166`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.62 dB` (`+0.62`) · `AFF3CT` Turbo: `−1.03 dB` (`+1.15`) | `211.2` / `54.9` |
+| `1,024/896` | `7/8` | `+3.15 dB` (`+0.46`) | `+3.21 dB` (`+0.51`) | `16.5` / `25.8` (`463`) | `AFF3CT` 5G NR `CA-SCL-32`: `+3.16 dB` (`+0.45`) · LTE Turbo: `+4.50 dB` (`+1.70`) | `162.3` / `92.1` |
+| `1,296/648` | `1/2` | `−1.72 dB` (`+0.58`) | `−1.66 dB` (`+0.64`) | `14.0` / `14.1` (`128`) | `802.11n/ac` Wi-Fi LDPC: `−0.79 dB` (`+1.45`) | `1,215.0` |
+| `1,944/972` | `1/2` | `−1.91 dB` (`+0.46`) | `−1.85 dB` (`+0.53`) | `21.3` / `22.5` (`104`) | `802.11n/ac` Wi-Fi LDPC: `−0.92 dB` (`+1.41`) | `2,170.8` |
+| `1,944/1,620` | `5/6` | `+2.59 dB` (`+0.65`) | `+2.73 dB` (`+0.79`) | `34.1` / `22.2` (`116`) | `802.11n/ac` Wi-Fi LDPC: `+2.98 dB` (`+0.99`) | `2,766.2` |
+| `2,048/1,024` | `1/2` | `−1.92 dB` (`+0.46`) | `−1.86 dB` (`+0.52`) | `2.16` / `9.1` (`73`) | `AFF3CT` 5G NR `CA-SCL-32`: `−1.77 dB` (`+0.61`) · `AFF3CT` Turbo: `−1.24 dB` (`+1.11`) | `391.4` / `108.3` |
+| `2,048/1,723` | `0.84` | `+2.69 dB` (`+0.63`) | `+2.82 dB` (`+0.77`) | `33.0` / `25.2` (`161`) | `AFF3CT` `10GBASE-T` LDPC (`B=1`): `+3.07 dB` (`+0.96`) | `119.4` |
+| `4,096/2,048` | `1/2` | `−2.13 dB` (`+0.36`) | `−2.11 dB` (`+0.38`) | `9.6` / `22.4` (`196`) | `turbofec` LTE Turbo: `−1.32 dB` (`+1.15`) | `201.1` |
+| `8,192/4,096` | `1/2` | `−2.28 dB` (`+0.30`) | `−2.20 dB` (`+0.38`) | `11.4` / `39.6` (`100`) | `AFF3CT` CCSDS `AR4JA` LDPC (`B=1`): `−1.52 dB` (`+1.05`) | `1,779.6` |
+| `16,200/7,200` | `4/9` | `−2.88 dB` (`+0.50`) | `−2.88 dB` (`+0.51`) | `96.2` / `193.4` (`1,001`) | `xdsopl` `DVB-S2` LDPC (`AVX2 B=1` / Scalar `B=1`): `−2.31 dB` (`+1.07`) | `2,458` / `6,814` |
+| `16,200/14,400` | `8/9` | `+2.93 dB` (`+0.25`) | `+2.93 dB` (`+0.25`) | `74.2` / `125.4` (`1,516`) | `xdsopl` `DVB-S2` LDPC (`AVX2 B=1` / Scalar `B=1`): `+3.26 dB` (`+0.57`) | `954` / `2,762` |
+| `64,800/32,400` | `1/2` | `−2.52 dB` (`+0.21`) | `−2.51 dB` (`+0.22`) | `383.8` / `1,201` (`7,591`) | `xdsopl` `DVB-S2` LDPC (`AVX2 B=1` / Scalar `B=1`): `−1.94 dB` (`+0.79`) | `11,782` / `35,531` |
+| `64,800/54,000` | `5/6` | `+1.77 dB` (`+0.12`) | `+1.80 dB` (`+0.14`) | `303.5` / `801` (`3,986`) | `xdsopl` `DVB-S2` LDPC (`AVX2 B=1` / Scalar `B=1`): `+2.13 dB` (`+0.48`) | `8,172` / `27,121` |
+
+*Notes on tradeoffs:* On unverified ultra-short blocks (`48/24`, `72/64`), `Liquid-DSP`'s fixed table lookups run in `0.05–0.06 µs` at a `1.83–2.67 dB` sensitivity cost (`−0.23` vs. `+2.44 dB` on `48/24` and `+4.35` vs. `+6.18 dB` on `72/64` when both run unverified at `cap = 1`). When 16–32 independent frames are queued simultaneously for multi-frame batch decoding (`B = 16..32`), `xdsopl` `DVB-S2` `AVX2 B=32` (`450–898 Mb/s`, `2.1–10.4 MiB` batch workspace) and Bobcat's opt-in 64-frame Int4 batch LDPC module (`BOBCAT_ENABLE_BATCH=ON`, [details](docs/CUDA_AND_COMPANIONS.md)) trade multi-millisecond batch queuing delay for higher aggregate throughput than single-frame (`B = 1`) turnaround.
+
+### Full-plane 2D `(n, k)` coverage
+
+Across `3,295` `(n, k)` pairs spanning $`2 \le n \le 65{,}536`$ bits, verified List-64 `DEEP` ($`k \ge 12`$, `2,914` cells) records a **`0.35 dB` median gap** (`0.89 dB` 90th percentile, `0` hard failures, `0` cliffs $`\ge 3.2\text{ dB}`$) to the PPV List-64 bound, while unassisted single-shot `cap = 1 DEEP` records a **`0.55 dB` median gap** (`1.15 dB` 90th percentile) to the PPV $`L = 1`$ bound. Across the same `3,295`-shape grid on an isolated Zen 5 core, waterfall median latency `p50` has a grid median of **`22.1 µs`** (`398.5 µs` grid median `p99`):
+
+![Bobcat 1.0 2D (n, k) code performance heatmap: Es/N0 gap to Finite-Length PPV Bound at 1% BLER across n = 2 to 65,536 bits](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
+
+![Bobcat 1.0 2D (n, k) single-core AMD Zen 5 decode latency heatmap (p50 and p99 microseconds at 1% BLER waterfall across n = 2 to 65,536 bits)](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
 
 ## Bit FEC
 
