@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-TU SIMD Primitives (`fec_simd.inl`)
+ * Bobcat (BOBCAT_2.0) — Per-TU SIMD Primitives (`fec_simd.inl`)
  * Included strictly inside `namespace { ... }` of each isolated ISA TU (`0` COMDATs!).
  *
  * `BOBCAT_FEC_TU_ISA`:

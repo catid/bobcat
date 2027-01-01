@@ -1,4 +1,4 @@
-    // Bobcat 1.0
+    // Bobcat 2.0
     // SPDX-License-Identifier: BSD-3-Clause
 
     // Member functions of rates::Decoder. State and limits are ISA independent.

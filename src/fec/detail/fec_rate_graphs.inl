@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 // Row boundaries and (column, right rotation) pairs for each base.
 #if BOBCAT_MAX_BLOCK > 2048

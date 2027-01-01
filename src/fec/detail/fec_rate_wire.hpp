@@ -1,4 +1,4 @@
-// Bobcat 1.0
+// Bobcat 2.0
 // SPDX-License-Identifier: BSD-3-Clause
 namespace ldpc::rates {
 #if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 2048
