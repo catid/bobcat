@@ -2050,7 +2050,7 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
     }
     for (int pattern = 0; pattern < (1 << used); ++pattern) {
         if (pattern)
-            flip(mem, pick[__builtin_ctz(pattern)]);
+            flip(mem, pick[first_set32(pattern)]);
         if (gate.offer(mem))
             return true;
     }
