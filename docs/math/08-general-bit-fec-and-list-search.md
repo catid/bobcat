@@ -169,3 +169,9 @@ A Taipale–Pursley certificate uses the cyclic code’s minimum distance bound 
 When only one verifier call remains, an uncertified candidate can be held for comparison with other proposals. The verifier still decides whether to accept a message.
 
 The [implementation index](../../CODE_MANIFEST.md) gives the wire constants and quantitative checks.
+
+## Optional batch and incremental decoders
+
+The CPU packer counts the seven design thresholds crossed by the clipped magnitude. A negative input reflects bin `b` to `15 − b`. Zero alternates signs by bit index. The first sample occupies the low nibble. CUDA uses a separate sign bit and eight fixed magnitudes. A PHI4 check with six inputs can keep the old edge messages and extrinsic values in registers and subtract each input's own contribution from the row sum.
+
+RV0 parity and the wider code protect the same message with different equations. After an unsuccessful wider decode, the [incremental decoder](../CUDA_AND_COMPANIONS.md) estimates punctured RV0 variables first. It subtracts each check's own contribution before folding the other inputs with Q4 boxplus. Only the shared information bits receive these corrections. Every attempt still needs verification.

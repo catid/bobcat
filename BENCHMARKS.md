@@ -168,6 +168,20 @@ Each row pairs Zen 5 AVX-512 and Grace NEON with WebAssembly SIMD128 on Node.js 
 
 ![Median and p99 decode times in microseconds on Zen 5, Grace and Node V8 for 18 matched signal settings](docs/charts/bobcat_fec_latency_3isa.png)
 
+## Batch and GPU throughput
+
+![CPU packing plus decode, GPU PHI4 and FAST4 decode, and GPU encode throughput](docs/charts/bobcat_companions.png)
+
+The [timing rows](results/bobcat_companions.csv) include every measured shape. The chart shows the nine shared by all four columns. To regenerate it, run `python3 scripts/plot_companion_throughput.py` with Matplotlib from the repository root.
+
+Information Gbps equals batch size times message bits divided by elapsed microseconds and by 1,000. The numerator includes the 40 check bits and counts attempted frames. Multiply by one minus block loss to estimate accepted throughput. Each decoder uses its own estimated 1% block loss threshold plus 0.5 dB on a binary antipodal channel with Gaussian noise. These operating points differ across methods. No accepted message differed from its transmitted reference.
+
+- **CPU.** One Zen 5 core with AVX-512 processes 64 frames per batch. Elapsed time averages 12–80 batches and includes Q4 packing, decoding and verification with CPU retry off.
+- **GPU.** One RTX PRO 6000 Blackwell processes 8,192 frames. The median of 7–15 synchronous decode calls includes transfers and tag verification. PHI4 and FAST4 start with packed input in pinned memory. The host conversion to that format is outside the timer. Each uses up to 24 iterations and no CPU retry. Encoding uses the median of 10–20 calls and has no channel or acceptance step.
+- **Timing scope.** Plan creation, channel simulation and warmup precede timing. The chart uses wall time with statistics disabled. A caller requesting statistics gets the elapsed span from the first decode launch start to the last decode launch stop, including gaps between streams. Each stream records its start after any packed-input expansion. Wall time includes that expansion.
+
+See [CUDA and optional decoders](docs/CUDA_AND_COMPANIONS.md) for the input formats and acceptance rules.
+
 ## Companion latency
 
 The [companion CSV](results/bobcat_soft_decision_latency.csv) covers **33 jobs** across the Threadripper 9980X and Threadripper PRO 9985WX (Zen 5, AVX-512 with GFNI), and Arm Neoverse (NEON). All 33 output hashes agree across processors. Every row reports `PASS`. Only rows with a numeric target have a timing ceiling.

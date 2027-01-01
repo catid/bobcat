@@ -39,6 +39,12 @@ The [benchmark report](BENCHMARKS.md#open-source-comparisons) covers all 52 head
 
 ![Median and 99th percentile decode latency on one Zen 5 core](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
 
+## Batch and GPU throughput
+
+![Information throughput for 64-frame CPU batches and 8,192-frame GPU batches across nine LDPC shapes](docs/charts/bobcat_companions.png)
+
+For a stream of independent frames, [enable the batch or CUDA library](docs/CUDA_AND_COMPANIONS.md). PHI4 and FAST4 use the same packed input. FAST4 favors speed and generally needs a stronger signal. The [timing data and method](BENCHMARKS.md#batch-and-gpu-throughput) include the signal level and block loss for each decoder.
+
 ## Which Code Does Bobcat Use?
 
 Read the rows in order with `p = n − k`. Both peers select the identical wire code from `(n, k)` alone; the [math guide](math.md#one-api-several-codes) links to the exact graph and high-rate tests.

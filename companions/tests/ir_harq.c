@@ -25,6 +25,17 @@ static int run(unsigned n, unsigned k) {
         CHECK(!bobcat_ir_decode(p,rv+1,llr,matches,m,out));
         CHECK(!memcmp(m,out,k/8));
     }
+    // With every extra transmission erased, RV0 parity still repairs
+    // a wrong systematic observation.
+    if (n==1024 && k==512) {
+        memset(llr+n,0,3*n);
+        llr[0] = llr[0] > 0 ? -12 : 12;
+        for (unsigned rounds=2; rounds<=4; ++rounds) {
+            memset(out,0x55,sizeof(out));
+            CHECK(!bobcat_ir_decode(p,rounds,llr,matches,m,out));
+            CHECK(!memcmp(m,out,k/8));
+        }
+    }
     memset(out,0x55,sizeof(out));
     CHECK(bobcat_ir_decode(p,4,llr,matches,NULL,out) != BOBCAT_OK);
     for (unsigned j = 0; j < k/8; ++j) CHECK(out[j] == 0x55);

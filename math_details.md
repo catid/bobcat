@@ -2,6 +2,8 @@
 
 For a custom frame length, start with [general bit FEC](docs/math/08-general-bit-fec-and-list-search.md). Chapters 1–7 cover the companion. Chapter 8 follows the frame encoder, soft observations and verifier.
 
+The [optional batch kernels](docs/math/08-general-bit-fec-and-list-search.md#optional-batch-and-incremental-decoders) use SIMD comparisons to pack CPU inputs. On the GPU, a six-input check reuses its extrinsic values in registers. Both paths preserve the corresponding scalar message representation.
+
 A QR symbol can lead you to three different decoders. Choose by the part of the symbol you have in hand.
 
 For **15 format bits**, start with [the header code](docs/math/02-rs1b-and-qr-headers.md#5-how-are-the-qr-headers-packed). For **one RS block**, start with [the field and roots](docs/math/02-rs1b-and-qr-headers.md#1-which-field-and-roots-should-i-use). For **a sampled grid**, start with [the interleaver](docs/math/07-tpc-and-qr-model2.md#5-how-many-bytes-fit-in-a-qr-symbol).

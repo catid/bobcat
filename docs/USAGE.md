@@ -232,7 +232,7 @@ These seven optional functions have C++ equivalents without the `bobcat_` prefix
 
 ## Optional modules
 
-For 64-frame batch decoding, incremental redundancy, an outer Reed–Solomon code or GPU acceleration, see [CUDA and companions](CUDA_AND_COMPANIONS.md). These four switches default to `OFF`. The separate [standards library](SOFT_DECISION.md) builds by default and is optional for every Bit-FEC example here.
+For 64-frame batch decoding, incremental redundancy, an outer Reed–Solomon code or GPU acceleration, see [CUDA and companions](CUDA_AND_COMPANIONS.md). These four switches default to `OFF`. CPU Int4 and CUDA packed input use different nibble conventions. See [batch timings](../BENCHMARKS.md#batch-and-gpu-throughput) for what each measurement includes. The separate [standards library](SOFT_DECISION.md) builds by default and is optional for every Bit-FEC example here.
 
 ## Other languages
 

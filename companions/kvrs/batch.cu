@@ -1,19 +1,176 @@
 // RS(64,32), cost <= 64, so the minimal interpolant is at most
-// linear in Y. Host prepares greedy points; all subsequent work is CUDA.
+// linear in Y. One warp assigns each word on device.
 #include <cuda_runtime.h>
 #include "kv.hpp"
 #include <cstring>
 #include <bobcat/bobcat_kvrs_cuda.h>
-#include "matrix.hpp"
+
 namespace bobcat_soft_rs {
 using B=unsigned char;
 using U=unsigned;
-struct Job { uchar4 h[64]; };
+struct Job { uchar4 h[64]; int invalid; };
 struct Answer {B ok,word[32];};
 struct Tables {
     B mul[65536],power[64][64],inv[256],scale[64];
 };
 __device__ U prod(const Tables *t,U a,U b){return t->mul[256*a+b];}
+// Compare p/(m+1) exactly as RS::assign does, including rounded double
+// products and the stable row-major tie break. Low ten bits index a cell.
+struct Choice {
+    double p;
+    int key;
+    __device__ int index() const { return key & 1023; }
+    __device__ int mult() const { return key >> 10; }
+    __device__ void consider(Choice b) {
+        double x=p*(b.mult()+1), y=b.p*(mult()+1);
+        if(y>x || (y==x && b.index()<index())) *this=b;
+    }
+    __device__ Choice best() const {
+        Choice a=*this;
+        #pragma unroll
+        for(int d=16;d;d/=2)
+            a.consider({__shfl_xor_sync(~0u,a.p,d),__shfl_xor_sync(~0u,a.key,d)});
+        return a;
+    }
+};
+
+// Multiplying by 1 or 2 is exact. Higher multiplicities can round two
+// unequal priorities to the same product, making the row tie break
+// dependent on comparison order. Mirror the reference binary heap for
+// these rare words, still entirely in shared memory on the GPU.
+struct Heap {
+    const double *p;
+    B *m;
+    F *id;
+    int size=0;
+
+    __device__ bool higher(int a,int b) const {
+        double x=p[a]*(m[b]+1), y=p[b]*(m[a]+1);
+        return x!=y ? x>y : a<b;
+    }
+    __device__ void up(int pos,int cell) {
+        while(pos && higher(cell,id[(pos-1)/2])) {
+            id[pos]=id[(pos-1)/2];
+            pos=(pos-1)/2;
+        }
+        id[pos]=cell;
+    }
+    __device__ int pop() {
+        int result=id[0], last=id[--size], pos=0;
+        while(2*pos+1<size) {
+            int child=2*pos+1;
+            if(child+1<size && higher(id[child+1],id[child])) ++child;
+            id[pos]=id[child];
+            pos=child;
+        }
+        if(size) up(pos,last);
+        return result;
+    }
+    __device__ void assign(const Tables *t,const F *symbols,int width,Job &job) {
+        for(int j=0;j<64*width;j++) {
+            m[j]=0;
+            if(p[j]>0) up(size++,j);
+        }
+        int cost=0,at=0;
+        while(cost+m[id[0]]+1<=64) {
+            int j=pop();
+            cost+=++m[j];
+            up(size++,j);
+        }
+        while(at<cost) {
+            int j=pop(), row=j/width;
+            if(!m[j]) continue;
+            U y=prod(t,symbols[j],t->inv[t->scale[row]]);
+            for(int d=0;d<m[j];d++)
+                for(int h=0;h<=d;h++) job.h[at++]=make_uchar4(row,y,h,d-h);
+        }
+        if(at<64) job.h[at].x=255;
+    }
+};
+
+__global__ void assign64(const Tables *t,const F *symbols,const double *prob,int width,Job *jobs) {
+    int lane=threadIdx.x, f=blockIdx.x;
+    symbols+=f*64*width;
+    prob+=f*64*width;
+    auto &job=jobs[f];
+    extern __shared__ double values[];
+    B *multiplicity=reinterpret_cast<B*>(values+64*width);
+    bool invalid=false;
+    // Two complete rows per lane. The same owner handles every update.
+    for(int i=lane;i<64;i+=32) {
+        int begin=i*width;
+        double sum=0;
+        for(int j=begin;j<begin+width;j++) {
+            double p=prob[j];
+            invalid|=symbols[j]>=256 || !(p>=0 && p<=1) || p>prob[begin];
+            for(int a=begin;a<j;a++) invalid|=symbols[a]==symbols[j];
+            sum+=p;
+            values[j]=p;
+            multiplicity[j]=0;
+        }
+        invalid|=sum<=0 || sum>1+1e-10;
+    }
+    invalid=__any_sync(~0u,invalid);
+    if(!lane) job.invalid=invalid;
+    if(invalid) return;
+
+    int cost=0,at=0;
+    // First spend the triangular budget. Then pop only nonzero entries
+    // in final priority order, expanding their Hasse derivatives.
+    for(int emit=0;emit<2;emit++) {
+        bool changed=true;
+        Choice local{};
+        while(emit ? at<cost : cost<64) {
+            if(changed) {
+                local={0,0};
+                for(int i=lane;i<64;i+=32)
+                    for(int j=i*width;j<(i+1)*width;j++) {
+                        int m=multiplicity[j];
+                        if(!emit || m) local.consider({values[j],j|(m<<10)});
+                    }
+            }
+            Choice top=local.best();
+            int j=top.index(), m=top.mult(), row=j/width;
+            changed=(row%32)==lane;
+            if(!emit) {
+                if(cost+m+1>64) break;
+                cost+=m+1;
+                if(m>=1) {
+                    // Check the new denominator against current priorities
+                    // and both possible exact denominators of future cells.
+                    bool tie=false;
+                    for(int i=lane;i<64;i+=32)
+                        for(int a=i*width;a<(i+1)*width;a++) {
+                            double q=values[a]*(m+2);
+                            int other=multiplicity[a]+1;
+                            tie|=q==top.p || q==2*top.p ||
+                                 (q==top.p*other && (other!=m+2 || values[a]!=top.p));
+                        }
+                    if(__any_sync(~0u,tie)) {
+                        __syncwarp();
+                        if(!lane) {
+                            auto ids=reinterpret_cast<F*>(multiplicity+64*width);
+                            Heap{values,multiplicity,ids}.assign(t,symbols,width,job);
+                        }
+                        return;
+                    }
+                }
+                if(changed) multiplicity[j]=m+1;
+            } else {
+                if(changed) {
+                    multiplicity[j]=0;
+                    U y=prod(t,symbols[j],t->inv[t->scale[row]]);
+                    int pos=at;
+                    for(int d=0;d<m;d++)
+                        for(int h=0;h<=d;h++) job.h[pos++]=make_uchar4(row,y,h,d-h);
+                }
+                at+=m*(m+1)/2;
+            }
+        }
+    }
+    if(!lane && at<64) job.h[at].x=255;
+}
+
 // Two Y coefficients of both Kötter basis polynomials, packed by byte.
 __device__ U times4(const Tables *t,U a,U x){
     U ans=0;
@@ -23,6 +180,7 @@ __device__ U times4(const Tables *t,U a,U x){
 }
 __global__ void batch64(const Tables *t,const Job *jobs,Answer *out){
     int lane=threadIdx.x,f=blockIdx.x;
+    if(jobs[f].invalid) { if(!lane) out[f].ok=2; return; }
     U lo=lane?0:0x01000001u,hi=0;
     U rank0=0,rank1=63;
     for(int i=0;i<64;i++){
@@ -91,13 +249,16 @@ static void cu(cudaError_t rc){require(rc==cudaSuccess,cudaGetErrorString(rc));}
 #include <memory>
 using namespace bobcat_soft_rs;
 struct bobcat_kvrs_cuda_plan {
-    RS rs{64,32};
+    F *symbols=nullptr;
+    double *prob=nullptr;
     Tables *device = nullptr;
     Job *input = nullptr;
     Answer *output = nullptr;
-    std::vector<Job> jobs;
+
     std::vector<Answer> answers;
     ~bobcat_kvrs_cuda_plan() {
+        cudaFree(symbols);
+        cudaFree(prob);
         cudaFree(output);
         cudaFree(input);
         cudaFree(device);
@@ -107,7 +268,7 @@ struct bobcat_kvrs_cuda_plan {
 int bobcat_kvrs_cuda_create(bobcat_kvrs_cuda_plan **out, int capacity) try {
     if (!out || capacity < 1 || capacity > 8192) return -1;
     auto plan = std::make_unique<bobcat_kvrs_cuda_plan>();
-    auto &rs = plan->rs;
+    RS rs{64,32};
     Tables table{};
     for (int i = 0; i < 256; ++i) {
         if (i) table.inv[i] = rs.div(1,i);
@@ -121,7 +282,8 @@ int bobcat_kvrs_cuda_create(bobcat_kvrs_cuda_plan **out, int capacity) try {
             x = rs.mul(x,rs.x[i]);
         }
     }
-    plan->jobs.resize(capacity);
+    cu(cudaMalloc(&plan->symbols,capacity*64*16*sizeof(F)));
+    cu(cudaMalloc(&plan->prob,capacity*64*16*sizeof(double)));
     plan->answers.resize(capacity);
     cu(cudaMalloc(&plan->device,sizeof(table)));
     cu(cudaMemcpy(plan->device,&table,sizeof(table),cudaMemcpyHostToDevice));
@@ -136,22 +298,18 @@ void bobcat_kvrs_cuda_destroy(bobcat_kvrs_cuda_plan *plan) { delete plan; }
 int bobcat_kvrs_cuda_decode(bobcat_kvrs_cuda_plan *plan, int batch, const F *s,
     const double *p, int width, B *messages, B *accepted) try {
     if (!plan || !s || !p || !messages || !accepted || width < 1 || width > 16 ||
-        batch < 1 || batch > int(plan->jobs.size())) return -1;
-    for (int f = 0; f < batch; ++f) {
-        int cost, at = 0;
-        auto pi = matrix(plan->rs,s,p,width);
-        auto &job = plan->jobs[f];
-        for (auto [i,y,m] : plan->rs.assign(pi,64,cost))
-            for (int d = 0; d < m; ++d)
-                for (int h = 0; h <= d; ++h) job.h[at++] = make_uchar4(i,y,h,d-h);
-        if (at < 64) job.h[at].x = 255;
-        s += 64*width;
-        p += 64*width;
-    }
-    cu(cudaMemcpy(plan->input,plan->jobs.data(),sizeof(Job)*batch,cudaMemcpyHostToDevice));
+        batch < 1 || batch > int(plan->answers.size())) return -1;
+    size_t cells=size_t(batch)*64*width;
+    cu(cudaMemcpy(plan->symbols,s,cells*sizeof(F),cudaMemcpyHostToDevice));
+    cu(cudaMemcpy(plan->prob,p,cells*sizeof(double),cudaMemcpyHostToDevice));
+    assign64<<<batch,32,64*width*(sizeof(double)+sizeof(B)+sizeof(F))>>>(
+        plan->device,plan->symbols,plan->prob,width,plan->input);
+    cu(cudaGetLastError());
     batch64<<<batch,32>>>(plan->device,plan->input,plan->output);
     cu(cudaGetLastError());
     cu(cudaMemcpy(plan->answers.data(),plan->output,sizeof(Answer)*batch,cudaMemcpyDeviceToHost));
+    // Invalid input anywhere rejects the entire call before publication.
+    for (int f = 0; f < batch; ++f) if (plan->answers[f].ok==2) return -1;
     for (int f = 0; f < batch; ++f) {
         accepted[f] = plan->answers[f].ok;
         if (accepted[f]) std::memcpy(messages+32*f,plan->answers[f].word,32);

@@ -12,6 +12,8 @@ The [C99 header](../include/bobcat/soft_decision.h) declares [67 exports](../abi
 
 For custom frame dimensions, use the [bit FEC guide](USAGE.md). The standards codecs select their wire layout by protocol and keep their own verification rules.
 
+For independent Bobcat frames or symbol hypotheses for an outer RS(64,32) word, see [the optional batch and CUDA APIs](CUDA_AND_COMPANIONS.md). Those APIs have their own plans and acceptance rules.
+
 ## Set up a decoder
 
 1. Initialize `bobcat_context_t` with `bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0)`. This inline helper passes the ABI version to `bobcat_context_init_abi`. Use `bobcat_sd_isa_name` on the active selector to log the implementation.

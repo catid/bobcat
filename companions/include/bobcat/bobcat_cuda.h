@@ -19,7 +19,7 @@ typedef struct {
     int cpu_retry; /* apply CPU DEEP to failed GPU frames */
 } bobcat_cuda_opts;
 typedef struct {
-    double kernel_us, wall_us; /* H3 kernel measured by separate resident replay */
+    double kernel_us, wall_us; /* kernel span includes overlap and gaps across streams */
     int accepted, cpu_calls, shared_bytes, reserved;
 } bobcat_cuda_stats;
 /* One plan per host thread on current device. 97 <= n <= 65536, 1 <= k <= n.
@@ -27,7 +27,7 @@ typedef struct {
  * argument, -2 runtime/plan error. Buffers must be disjoint and tightly packed.
  * The mapped method requires cudaHostAllocMapped input, message and status.
  * The managed method requires all three buffers from cudaMallocManaged.
- * Giving stats enables timing and an extra resident replay for split streams. */
+ * Giving stats times the original launch without replay. */
 int bobcat_cuda_create(bobcat_cuda_plan **plan,int n,int k,int capacity);
 void bobcat_cuda_destroy(bobcat_cuda_plan *plan);
 int bobcat_cuda_encode_batch(bobcat_cuda_plan *plan,int batch,const uint8_t *messages,

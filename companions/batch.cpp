@@ -15,6 +15,10 @@ bobcat_status_t bobcat_batch_create(bobcat_batch_plan **out, unsigned n,
         *out = bobcat_batch_avx2(n,k,db);
         return BOBCAT_OK;
     }
+    if (isa == BOBCAT_ISA_SSSE3) {
+        *out = bobcat_batch_ssse3(n,k,db);
+        return BOBCAT_OK;
+    }
 #endif
     *out = new CompactInt4BatchSoA(n,k,db);
     return BOBCAT_OK;

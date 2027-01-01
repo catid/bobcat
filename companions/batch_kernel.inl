@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
-#if defined(__AVX2__)
+#if defined(__SSSE3__)
 #include <immintrin.h>
 #elif defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -21,6 +21,7 @@ struct LeeThorpeInt4Lut {
     u8 q4_to_nib_pos[128]{};   // 0..127 -> 0..7 (positive nibbles); negative -> 15 - q4_to_nib_pos[-q]
     alignas(16) i8 lut_q4[16]{};  // 16-entry Q4 reconstruction LUT for vpshufb
     alignas(16) i8 lut_q3[16]{};  // 16-entry Q3 (half-step) reconstruction LUT for int8 SoA batch kernel!
+    i8 cut[7]{};
     double mi_bits = 0.0;
     double raw_q4_mi_bits = 0.0;
 
@@ -78,6 +79,7 @@ struct LeeThorpeInt4Lut {
             lut_q3[b - 1]  = static_cast<i8>(q3_val);
             lut_q3[16 - b] = static_cast<i8>(-q3_val);
             for (int m = prev_i; m < cur_j; ++m) q4_to_nib_pos[m] = static_cast<u8>(b - 1);
+            if (b > 1) cut[b-2] = i8(prev_i-1);
             cur_j = prev_i;
         }
     }
@@ -91,11 +93,60 @@ struct LeeThorpeInt4Lut {
 
     void pack_nibbles(const i8 *llr_q4, int n, u8 *packed_out) const noexcept {
         int i = 0;
+#if defined(__SSSE3__) || defined(__ARM_NEON)
+        // Count the seven crossed boundaries. The comparison masks are
+        // -1 for true. Treat zero as negative on odd positions only.
+#if defined(__AVX512BW__)
+        constexpr int width = 64;
+#elif defined(__AVX2__)
+        constexpr int width = 32;
+#else
+        constexpr int width = 16;
+#endif
+        using V = i8 __attribute__((vector_size(width)));
+        using Pairs = u16 __attribute__((vector_size(width)));
+        const V odd = (V)(Pairs{} + u16(0x0100));
+        for (; i + width <= n; i += width) {
+            V q;
+            __builtin_memcpy(&q,llr_q4+i,width);
+            V neg = q < odd;
+            // Clamp before negation so -128 follows the scalar LUT.
+            q = q == i8(-128) ? i8(-127) : q;
+            V a = q < i8(0) ? -q : q;
+            V bin{};
+            for (int j = 0; j < 7; ++j) bin -= a > cut[j];
+            V v = bin ^ (neg & i8(15));
+            auto *dst = packed_out + i/2;
+#if defined(__AVX512BW__)
+            auto pairs = _mm512_maddubs_epi16((__m512i)v,_mm512_set1_epi16(0x1001));
+            _mm256_storeu_si256((__m256i*)dst,_mm512_cvtepi16_epi8(pairs));
+#elif defined(__AVX2__)
+            auto pairs = _mm256_maddubs_epi16((__m256i)v,_mm256_set1_epi16(0x1001));
+            _mm_storeu_si128((__m128i*)dst,_mm_packus_epi16(_mm256_castsi256_si128(pairs),
+                                                           _mm256_extracti128_si256(pairs,1)));
+#elif defined(__SSSE3__)
+            auto pairs = _mm_maddubs_epi16((__m128i)v,_mm_set1_epi16(0x1001));
+            _mm_storel_epi64((__m128i*)dst,_mm_packus_epi16(pairs,pairs));
+#else
+            auto pairs = vreinterpretq_u16_s8((int8x16_t)v);
+            vst1_u8(dst,vmovn_u16(vorrq_u16(pairs,vshrq_n_u16(pairs,4))));
+#endif
+        }
+#endif
         for (; i + 1 < n; i += 2) {
             packed_out[i >> 1] = static_cast<u8>(encode_nibble(llr_q4[i], i) | (encode_nibble(llr_q4[i + 1], i + 1) << 4));
         }
         if (i < n) packed_out[i >> 1] = encode_nibble(llr_q4[i], i);
     }
+
+#if defined(__AVX2__)
+    static inline __m256i unpack32(const u8 *src, const i8 *levels) {
+        auto raw = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)src));
+        auto pair = _mm256_or_si256(raw,_mm256_slli_epi16(raw,4));
+        auto nib = _mm256_and_si256(pair,_mm256_set1_epi8(15));
+        return _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_load_si128((const __m128i*)levels)),nib);
+    }
+#endif
 
     void unpack_nibbles_q4(const u8 *packed_in, int n, i8 *llr_out) const noexcept {
         int i = 0;
@@ -116,6 +167,17 @@ struct LeeThorpeInt4Lut {
             const __m512i nibs64 = _mm512_and_si512(_mm512_inserti64x4(_mm512_castsi256_si512(ord_lo), ord_hi, 1), mask15);
             const __m512i rec = _mm512_shuffle_epi8(vlut, nibs64);
             _mm512_storeu_si512(reinterpret_cast<__m512i *>(llr_out + i), rec);
+        }
+#endif
+#if defined(__AVX2__)
+        for (; i + 32 <= n; i += 32)
+            _mm256_storeu_si256((__m256i*)(llr_out+i), unpack32(packed_in+i/2,lut_q4));
+#elif defined(__ARM_NEON)
+        for (; i + 32 <= n; i += 32) {
+            auto raw = vld1q_u8(packed_in+i/2);
+            auto lo = vandq_u8(raw,vdupq_n_u8(15)), hi = vshrq_n_u8(raw,4);
+            vst1q_s8(llr_out+i,vqtbl1q_s8(vld1q_s8(lut_q4),vzip1q_u8(lo,hi)));
+            vst1q_s8(llr_out+i+16,vqtbl1q_s8(vld1q_s8(lut_q4),vzip2q_u8(lo,hi)));
         }
 #endif
         for (; i < n; ++i) {
@@ -233,17 +295,30 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
 
 #if defined(__AVX2__) && !defined(__AVX512BW__)
         auto load = [](const void *ptr) {
-            __m256i v{};
-            __builtin_memcpy(&v,ptr,W);
-            return v;
+            if constexpr (W == 16)
+                return _mm256_castsi128_si256(_mm_loadu_si128((const __m128i*)ptr));
+            else
+                return _mm256_loadu_si256((const __m256i*)ptr);
         };
         auto signed_message = [&](UVecT magnitude, MaskT mask) {
             const auto index = _mm256_setr_epi64x(0,0x0101010101010101LL,
                 0x0202020202020202LL,0x0303030303030303LL);
             auto signs = _mm256_shuffle_epi8(_mm256_set1_epi32(int(mask)),index);
             auto bits = _mm256_set1_epi64x(0x8040201008040201ULL);
-            auto negative = _mm256_cmpeq_epi8(_mm256_and_si256(signs,bits),bits);
-            return _mm256_sub_epi8(_mm256_xor_si256(load(&magnitude),negative),negative);
+            auto positive = _mm256_cmpeq_epi8(_mm256_and_si256(signs,bits),_mm256_setzero_si256());
+            return _mm256_sub_epi8(positive,_mm256_xor_si256(load(&magnitude),positive));
+        };
+#endif
+#if defined(__SSSE3__) && !defined(__AVX512BW__)
+        auto signed16 = [](__m128i magnitude, unsigned mask) {
+            auto index = _mm_set_epi64x(0x0101010101010101LL,0);
+            auto signs = _mm_shuffle_epi8(_mm_cvtsi32_si128(mask),index);
+            auto bits = _mm_set1_epi64x(0x8040201008040201ULL);
+            auto positive = _mm_cmpeq_epi8(_mm_and_si128(signs,bits),_mm_setzero_si128());
+            return _mm_sub_epi8(positive,_mm_xor_si128((__m128i)magnitude,positive));
+        };
+        auto clamp = [](__m128i x) {
+            return _mm_sub_epi8(x,_mm_cmpeq_epi8(x,_mm_set1_epi8(-128)));
         };
 #endif
 
@@ -303,17 +378,30 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                     v_extr[j] = x;
                     edge_sign[e] = xs;
                     row_sign ^= xs;
-#elif defined(__AVX2__)
-                    auto x = _mm256_max_epi8(_mm256_subs_epi8(load(&pv),signed_message(prev_mag,prev_s)),
-                                             _mm256_set1_epi8(-127));
-                    __builtin_memcpy(&v_extr[j],&x,W);
-                    MaskT xs = MaskT(_mm256_movemask_epi8(x));
-                    edge_sign[e] = xs;
-                    row_sign ^= xs;
-                    auto m = _mm256_min_epu8(_mm256_subs_epu8(_mm256_abs_epi8(x),_mm256_set1_epi8(beta_off)),
-                                             _mm256_set1_epi8(28));
+#elif defined(__SSSE3__)
                     UVecT cand_m;
-                    __builtin_memcpy(&cand_m,&m,W);
+#if defined(__AVX2__)
+                    if constexpr (W == 32) {
+                        auto x = _mm256_max_epi8(_mm256_subs_epi8(load(&pv),signed_message(prev_mag,prev_s)),
+                                                 _mm256_set1_epi8(-127));
+                        __builtin_memcpy(&v_extr[j],&x,W);
+                        MaskT xs = MaskT(_mm256_movemask_epi8(x));
+                        edge_sign[e] = xs;
+                        row_sign ^= xs;
+                        auto m = _mm256_min_epu8(_mm256_subs_epu8(_mm256_abs_epi8(x),_mm256_set1_epi8(beta_off)),
+                                                 _mm256_set1_epi8(28));
+                        __builtin_memcpy(&cand_m,&m,W);
+                    } else
+#endif
+                    {
+                        auto x = clamp(_mm_subs_epi8((__m128i)pv,signed16((__m128i)prev_mag,prev_s)));
+                        v_extr[j] = (VecT)x;
+                        MaskT xs = _mm_movemask_epi8(x);
+                        edge_sign[e] = xs;
+                        row_sign ^= xs;
+                        cand_m = (UVecT)_mm_min_epu8(_mm_subs_epu8(_mm_abs_epi8(x),_mm_set1_epi8(beta_off)),
+                                                           _mm_set1_epi8(28));
+                    }
 #elif defined(__ARM_NEON)
                     VecT x{};
                     UVecT cand_m{};
@@ -385,11 +473,18 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                         __m128i ev = _mm_mask_sub_epi8(mv, es, _mm_setzero_si128(), mv);
                         np = (VecT)(_mm_max_epi8(_mm_adds_epi8((__m128i)(v_extr[j]), ev), _mm_set1_epi8(-127)));
                     }
-#elif defined(__AVX2__)
-                    auto x = _mm256_max_epi8(_mm256_adds_epi8(load(&v_extr[j]),signed_message(mag,es)),
-                                             _mm256_set1_epi8(-127));
+#elif defined(__SSSE3__)
                     VecT np;
-                    __builtin_memcpy(&np,&x,W);
+#if defined(__AVX2__)
+                    if constexpr (W == 32) {
+                        auto x = _mm256_max_epi8(_mm256_adds_epi8(load(&v_extr[j]),signed_message(mag,es)),
+                                                 _mm256_set1_epi8(-127));
+                        __builtin_memcpy(&np,&x,W);
+                    } else
+#endif
+                    {
+                        np = (VecT)clamp(_mm_adds_epi8((__m128i)v_extr[j],signed16((__m128i)mag,es)));
+                    }
 #elif defined(__ARM_NEON)
                     VecT np{};
                     const int8x16_t vmin127 = vdupq_n_s8(-127);
@@ -425,6 +520,10 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                     else if constexpr (W == 32) pm = _mm256_movepi8_mask((__m256i)(acc));
                     else                        pm = _mm_movepi8_mask((__m128i)(acc));
                     if (pm != 0) { syn_ok = false; break; }
+#elif defined(__AVX2__)
+                    if (MaskT(_mm256_movemask_epi8(load(&acc)))) { syn_ok = false; break; }
+#elif defined(__SSSE3__)
+                    if (_mm_movemask_epi8((__m128i)acc)) { syn_ok = false; break; }
 #elif defined(__ARM_NEON)
                     uint8x16_t msb_any = vdupq_n_u8(0);
                     for (int q = 0; q < W / 16; ++q) {
@@ -486,6 +585,12 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                     _mm512_storeu_si512(reinterpret_cast<__m512i *>(tf), _mm512_shuffle_epi8(vlut, nibs));
                     continue;
                 }
+#elif defined(__AVX2__)
+                if (blk == 64) {
+                    _mm256_storeu_si256((__m256i*)tf,lut.unpack32(src_p,lut.lut_q3));
+                    _mm256_storeu_si256((__m256i*)(tf+32),lut.unpack32(src_p+16,lut.lut_q3));
+                    continue;
+                }
 #elif defined(__ARM_NEON)
                 if (blk == 64) {
                     const int8x16_t vlut = vld1q_s8(lut.lut_q3);
@@ -540,6 +645,11 @@ struct CompactInt4BatchSoA final : bobcat_batch_plan {
                 if constexpr (W == 64)      sm[b] = _mm512_movepi8_mask(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(p_row)));
                 else if constexpr (W == 32) sm[b] = _mm256_movepi8_mask(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p_row)));
                 else                        sm[b] = _mm_movepi8_mask(_mm_loadu_si128(reinterpret_cast<const __m128i *>(p_row)));
+#elif defined(__AVX2__)
+                if constexpr (W == 32) sm[b] = _mm256_movemask_epi8(_mm256_loadu_si256((const __m256i*)p_row));
+                else sm[b] = _mm_movemask_epi8(_mm_loadu_si128((const __m128i*)p_row));
+#elif defined(__SSSE3__)
+                sm[b] = _mm_movemask_epi8(_mm_loadu_si128((const __m128i*)p_row));
 #elif defined(__ARM_NEON)
                 MaskT m = 0;
                 for (int q = 0; q < W / 16; ++q) {

@@ -35,7 +35,27 @@ static int run(int n, int k, double db) {
     free(messages); free(out); free(packed); free(llr);
     return 0;
 }
+// An odd length leaves a scalar pair and a final low nibble. Compare
+// every input byte in both lane parities, including zero and -128.
+static int pack_tail(double db) {
+    bobcat_batch_plan *p = NULL;
+    int8_t q[651];
+    uint8_t packed[327];
+    CHECK(!bobcat_batch_create(&p,651,325,db));
+    for (int a = -128; a <= 127; ++a) {
+        memset(q,a,sizeof(q));
+        memset(packed,0xff,sizeof(packed));
+        CHECK(!bobcat_batch_pack(p,q,packed));
+        for (int j = 0; j < 324; ++j) CHECK(packed[j] == packed[324]);
+        CHECK(packed[325] == (packed[324] & 15) && packed[326] == 0xff);
+    }
+    bobcat_batch_destroy(p);
+    return 0;
+}
 int main(void) {
+    CHECK(!pack_tail(-15));
+    CHECK(!pack_tail(2.5));
+    CHECK(!pack_tail(15));
     bobcat_batch_plan *p = NULL;
     CHECK(bobcat_batch_create(&p,1024,3,4) == BOBCAT_ERR_INVALID_ARG);
     CHECK(!run(1024,512,2.5));

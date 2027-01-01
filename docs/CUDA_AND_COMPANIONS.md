@@ -43,6 +43,12 @@ target_link_libraries(client PRIVATE bobcat::bobcat_batch
 For GPU use request `cuda` or `kvrs_cuda` and link `bobcat::bobcat_cuda`
 or `bobcat::bobcat_kvrs_cuda`, respectively.
 
+## Batch and GPU throughput
+
+![Throughput for CPU Int4 batches and GPU PHI4, FAST4 and encode calls](charts/bobcat_companions.png)
+
+The [benchmark notes](../BENCHMARKS.md#batch-and-gpu-throughput) identify the batch sizes, channel conditions and timed work. Use the [CSV](../results/bobcat_companions.csv) to compare block loss and throughput together.
+
 ## Choosing a decoder
 
 - **CPU batches.** Plan creation requires `648 ≤ n ≤ 65536`,
@@ -59,9 +65,12 @@ or `bobcat::bobcat_kvrs_cuda`, respectively.
   `256 < k < n − 1` and `k + 3n ≤ 65536`. Plan creation checks that each
   information bit is transmitted in RV0 and the mother is systematic. RV0 is the normal Bobcat codeword. RV1 through RV3 take
   every third parity bit from the wider code. Supply consecutive frames
-  beginning with RV0. After RV0, the decoder uses its systematic observations
-  and the new parity. Missing columns get zero reliability. The callback
-  checks the original message for every round.
+  beginning with RV0. For later rounds a short decode first checks the entire
+  RV0 word. On failure, the decoder tries the wider code with its received
+  parity and the shared information bits. If needed, a further attempt
+  adds evidence from RV0 parity checks to those bits. Missing columns
+  start at zero reliability. The verifier sees each distinct proposal once
+  per call. Recovery can take longer on a weak channel.
 - **CUDA.** Keep the creation device current. Calls are synchronous.
   Plans support `97 ≤ n ≤ 65536` and batches of up to 8,192 frames.
   For `k > 40`, `bobcat_cuda_decode_batch` checks Sip40 and returns sealed
@@ -72,11 +81,16 @@ or `bobcat::bobcat_kvrs_cuda`, respectively.
   frames may require SM 90 or newer for thread block clusters. Creation
   fails if the device lacks the required shared memory or cluster support.
   A rejected frame leaves its message unchanged. Check each status byte.
+  Requesting statistics records timing events on the original streams.
+  The shortest supported frame is 97 bits. Use the core CPU decoder for
+  shorter algebraic codes.
 - **Outer code.** Koetter–Vardy decoding uses a sparse probability matrix
   with the most likely symbol first. The CPU version allocates temporary
   memory and requires a verifier. The CUDA version handles 64 symbols
   carrying 28 data bytes and a little-endian IEEE CRC-32, at cost 64.
-  It assigns multiplicities on the host and checks the CRC on the GPU.
+  The GPU validates the input rows, assigns multiplicities in double
+  precision, interpolates the word and checks its CRC. Invalid input
+  anywhere in a batch leaves both output arrays unchanged.
   Both versions take host buffers. CRC detects accidental errors and does
   not authenticate a sender.
 

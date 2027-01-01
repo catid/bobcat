@@ -45,6 +45,34 @@ int main(void) {
     CHECK(!bobcat_kvrs_cuda_decode(gpu,1,s,p,2,messages,ok));
     CHECK(ok[0]);
     for (int i = 0; i < 32; ++i) CHECK(messages[i] == cpu[i]);
+    // An invalid final row must leave even the first valid word private.
+    uint16_t syms[128*16];
+    double prob[128*16];
+    for (int w = 1; w <= 16; ++w) {
+        for (int i = 0; i < 128; ++i) for (int j = 0; j < w; ++j) {
+            syms[i*w+j] = words[i]^j;
+            prob[i*w+j] = j ? 0 : 1;
+        }
+        CHECK(!bobcat_kvrs_cuda_decode(gpu,2,syms,prob,w,messages,ok));
+        CHECK(ok[0] && !ok[1]);
+        memset(ok,0xa5,sizeof(ok));
+        memset(messages,0x55,sizeof(messages));
+        syms[128*w-1] = w == 1 ? 256 : syms[127*w];
+        CHECK(bobcat_kvrs_cuda_decode(gpu,2,syms,prob,w,messages,ok) == -1);
+        CHECK(ok[0]==0xa5 && ok[1]==0xa5);
+        for (int j=0; j<64; ++j) CHECK(messages[j]==0x55);
+    }
+    // Rounded products can tie at one comparison but differ at another.
+    // The final unit of budget distinguishes the two assignments here.
+    for (int i=0; i<64; ++i) {
+        s[i] = words[i] ^ (i>=3 && i<=17);
+        p[i] = 0.31;
+    }
+    p[0]=0.2; p[1]=0.6000000000000001; p[2]=0.20000000000000004; p[63]=0.01;
+    CHECK(!bobcat_kvrs_decode(rs,s,p,1,64,matches,words,cpu));
+    CHECK(!bobcat_kvrs_cuda_decode(gpu,1,s,p,1,messages,ok));
+    CHECK(ok[0]);
+    for (int i=0; i<32; ++i) CHECK(messages[i]==cpu[i]);
     bobcat_kvrs_cuda_destroy(gpu);
     bobcat_kvrs_destroy(rs);
     return 0;

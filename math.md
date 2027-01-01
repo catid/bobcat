@@ -33,6 +33,8 @@ Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::ti
 
 Consider a 512-bit frame carrying 256 message bits. The convolutional encoder closes the register by using the end of the input as its initial state. At 1,024 bits and 512 message bits the receiver passes reliability information between variables and sparse parity checks. At 1,792 bits and 534 message bits one lifted graph spans the frame, so each candidate contains all 534 bits. In all three cases, one successful callback releases the entire message.
 
+The [optional batch decoders](docs/math/08-general-bit-fec-and-list-search.md#optional-batch-and-incremental-decoders) quantize the observations before decoding. The incremental decoder can also pass evidence between two codes that protect the same information bits.
+
 ## What changes for a radio or optical standard?
 
 The optional `libbobcat_soft_decision` library uses MSB-first chronological bit strings. Its signed Q3 and Q8 values represent **base-two** likelihood ratios with 8 and 256 units per bit of evidence. The appropriate search depends on the structure already present in the frame.

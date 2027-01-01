@@ -149,6 +149,16 @@ __global__ void clean_slice(Device p,const Llr *in,Byte *out,Byte *ok,bobcat_cud
     __syncthreads();
     if(good) for(int i=threadIdx.x;i<p.kb;i+=blockDim.x) out[f*p.kb+i]=raw[i];
 }
+// For long frames, verify many candidates per warp instead of holding
+// an entire block's scratch live while a single lane checks the tag.
+__global__ void check_batch(Device p,const Byte *raw,Byte *ok,bobcat_cuda_keys keys,int count) {
+    int f=blockIdx.x*blockDim.x+threadIdx.x;
+    if(f<count) ok[f]=verify(raw+f*p.kb,p.n,p.k,keys,f);
+}
+__global__ void commit_batch(Device p,const Byte *raw,Byte *out,const Byte *ok) {
+    int f=blockIdx.x;
+    if(ok[f]) for(int j=threadIdx.x;j<p.kb;j+=blockDim.x) out[f*p.kb+j]=raw[f*p.kb+j];
+}
 __device__ bool any_bad(int x) {
     if(blockDim.x==32) {bool bad=__any_sync(~0u,x); __syncwarp(); return bad;}
     return __syncthreads_or(x);
@@ -279,6 +289,13 @@ __global__ void layered(Device p,const Llr *in,Byte *out,Byte *ok,bobcat_cuda_ke
         }
         for(int i=t;i<p.kb;i+=width) raw[i]=pack(p,post,i);
         barrier();
+        if constexpr(packed && kind==6) {
+            if(p.z==128) {
+                for(int i=t;i<p.kb;i+=width) out[f*p.kb+i]=raw[i];
+                barrier();
+                continue;
+            }
+        }
         if(t==0) ok[f]=good=p.k<=40 || verify(raw,p.n,p.k,keys,deep?0:f);
         barrier();
         if(good) for(int i=t;i<p.kb;i+=width) out[f*p.kb+i]=raw[i];
@@ -438,13 +455,16 @@ struct bobcat_cuda_plan {
     int kind=0;
     std::vector<void*> alloc;
     cudaStream_t streams[3]{};
-    cudaEvent_t start{}, stop{};
+    cudaEvent_t start[3]{}, stop[3]{};
+    Byte *stage{};
+    std::vector<Byte> retry;
+    int wave=0;
     Byte *packed{},*input{},*output{},*status{},*tmp{},*flags{};
     Llr *scratch{};
     unsigned *trace{},*history{};
     Half *lut{};
     int phi_sh=0,ring_sh=0,last_ring=0;
-    bool pair=false,local=false;
+    bool pair=false,local=false,six_phi=false;
     struct DrainOnError {
         bobcat_cuda_plan *plan;
         ~DrainOnError() {
@@ -453,8 +473,9 @@ struct bobcat_cuda_plan {
     };
     ~bobcat_cuda_plan() {
         for(auto s:streams) if(s) cudaStreamDestroy(s);
-        if(start) cudaEventDestroy(start);
-        if(stop) cudaEventDestroy(stop);
+        for(auto e:start) if(e) cudaEventDestroy(e);
+        for(auto e:stop) if(e) cudaEventDestroy(e);
+        if(stage) cudaFreeHost(stage);
         for(auto ptr:alloc) cudaFree(ptr);
     }
     template<class T> T *reserve(size_t count) {
@@ -483,7 +504,10 @@ struct bobcat_cuda_plan {
         check(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
         limit-=1024;
         for(auto &s:streams) check(cudaStreamCreateWithFlags(&s,cudaStreamNonBlocking));
-        check(cudaEventCreate(&start)); check(cudaEventCreate(&stop));
+        for(auto &e:start) check(cudaEventCreate(&e));
+        for(auto &e:stop) check(cudaEventCreate(&e));
+        check(cudaMallocHost(&stage,size_t(cap)*p.kb));
+        if(k>40) retry.resize(63+bobcat_scratch_bytes(n,k,BOBCAT_EFFORT_DEEP,0));
         input=reserve<Byte>(size_t(cap)*n);
         packed=reserve<Byte>(size_t(cap)*((n+1)/2));
         output=reserve<Byte>(size_t(cap)*p.nb);
@@ -510,6 +534,10 @@ struct bobcat_cuda_plan {
             check(cudaFuncSetAttribute(ring<3>,cudaFuncAttributeMaxDynamicSharedMemorySize,limit));
             check(cudaFuncSetAttribute(ring<4>,cudaFuncAttributeMaxDynamicSharedMemorySize,limit));
             check(cudaFuncSetAttribute(ring<8>,cudaFuncAttributeMaxDynamicSharedMemorySize,limit));
+            // Each active block needs a full lap of uint2 traceback. Limit
+            // the extra memory on long trellises, independent of batch size.
+            size_t per=size_t(p.ticks)*(1<<p.v)*sizeof(uint2);
+            wave=std::min(cap,std::min(4*sms,std::max(128,int((1ull<<30)/per))));
             flags=reserve<Byte>(cap);
             sh=4*((2<<p.v)+p.ticks*p.m);
             trace=reserve<unsigned>(size_t(cap)*p.ticks*((1<<p.v)/32));
@@ -521,6 +549,7 @@ struct bobcat_cuda_plan {
         local=!pair && phi_sh+p.edges*p.z<=limit;
         if(local) phi_sh+=p.edges*p.z;
         check(cudaFuncSetAttribute(gallager,cudaFuncAttributeMaxDynamicSharedMemorySize,limit));
+        check(cudaFuncSetAttribute(gallager_six,cudaFuncAttributeMaxDynamicSharedMemorySize,limit));
         if(pair) {
             cudaFuncAttributes attr{};
             check(cudaFuncGetAttributes(&attr,gallager2));
@@ -546,15 +575,24 @@ struct bobcat_cuda_plan {
             kind=6;
             for(int r=0;r<p.rows;r++) if(w.row[r+1]-w.row[r]!=6) kind=0;
         }
+        six_phi=kind==6 && !pair && (p.z==128 || p.z==512) &&
+                phi_sh+int(sizeof(Edge))*p.edges<=limit;
+        if(six_phi) phi_sh+=int(sizeof(Edge))*p.edges;
         if(n==4096 && k==3840) {kind=72; threads=128;}
         tmp=reserve<Byte>(size_t(std::max(cap,2048))*p.kb);
         flags=reserve<Byte>(2048);
         scratch=reserve<Llr>(size_t(std::max((cap+31)/32*32,sparse?2048:0))*(p.vars+p.edges*p.z));
     }
-    double event_us() {
-        float ms;
-        check(cudaEventElapsedTime(&ms,start,stop));
-        return ms*1000.;
+    double event_us(int chunks=1) {
+        // All streams have completed. The longest start-to-stop interval
+        // spans the actual split launch, counting concurrent work once.
+        float span=0;
+        for(int i=0;i<chunks;i++) for(int j=0;j<chunks;j++) {
+            float ms;
+            check(cudaEventElapsedTime(&ms,start[i],stop[j]));
+            span=std::max(span,ms);
+        }
+        return span*1000.;
     }
     void launch(int offset,int count,const Llr *src,Byte *dst,Byte *ok,bobcat_cuda_keys keys,
                 bobcat_cuda_opts opts,cudaStream_t stream) {
@@ -563,13 +601,13 @@ struct bobcat_cuda_plan {
         src+=offset*(method==11?(p.n+1)/2:p.n); dst+=offset*p.kb; ok+=offset;
         if(p.v && method>=8){
             auto kernel=p.m==2?ring<2>:p.m==3?ring<3>:p.m==4?ring<4>:ring<8>;
-            if(!history) history=reserve<unsigned>(2*size_t(std::min(capacity,128))*p.ticks*(1<<p.v));
-            for(int j=0;j<count;j+=128){
+            if(!history) history=reserve<unsigned>(2*size_t(wave)*p.ticks*(1<<p.v));
+            for(int j=0;j<count;j+=wave){
                 auto id=keys;
                 id.frame_id+=j;
                 int cuts=std::min(p.ticks,std::max(1,opts.branches));
                 for(int q=0;q<cuts;q++)
-                kernel<<<std::min(count-j,128),std::min(512,1<<(p.v-1)),ring_sh,stream>>>(
+                kernel<<<std::min(count-j,wave),std::min(512,1<<(p.v-1)),ring_sh,stream>>>(
                     p,src+j*p.n,dst+j*p.kb,ok+j,id,history,flags+offset+j,q*p.ticks/cuts);
             }
             if(2*p.k>p.n) invert_ring<<<(count+31)/32,32,0,stream>>>(p,src,dst,ok,keys,count);
@@ -580,21 +618,37 @@ struct bobcat_cuda_plan {
             if(2*p.k>p.n) invert_ring<<<(count+31)/32,32,0,stream>>>(p,src,dst,ok,keys,count);
         } else if(method==8 || method==9){
             auto msg=scratch+size_t(offset)*p.edges*p.z;
-            for(int trial=0;trial<std::max(1,opts.branches);trial++)
-            if(pair) gallager2<<<2*count,threads,phi_sh,stream>>>(p,src,dst,ok,keys,opts.iterations,msg,lut,trial);
-            else gallager<<<count,(p.z>=128 && !(p.z%4) && !(p.kb%4))?std::min(threads,((p.z+127)/128)*32):threads,phi_sh,stream>>>(p,src,dst,ok,keys,opts.iterations,msg,lut,trial,local);
+            for(int trial=0;trial<std::max(1,opts.branches);trial++) {
+                if(pair) {
+                    gallager2<<<2*count,threads,phi_sh,stream>>>(p,src,dst,ok,keys,opts.iterations,msg,lut,trial);
+                } else if(six_phi) {
+                    Byte *raw=tmp+offset*p.kb;
+                    gallager_six<<<count,threads,phi_sh,stream>>>(p,src,raw,ok,keys,opts.iterations,msg,lut,trial,local);
+                    check_batch<<<(count+31)/32,32,0,stream>>>(p,raw,ok,keys,count);
+                    commit_batch<<<count,128,0,stream>>>(p,raw,dst,ok);
+                } else {
+                    int width=(p.z>=128 && !(p.z%4) && !(p.kb%4))?std::min(threads,((p.z+127)/128)*32):threads;
+                    gallager<<<count,width,phi_sh,stream>>>(p,src,dst,ok,keys,opts.iterations,msg,lut,trial,local);
+                }
+            }
         } else if(method==BOBCAT_CUDA_H2) {
             vertical<<<(count+31)/32,32,0,stream>>>(p,src,dst,ok,keys,count,opts.iterations,scratch,tmp);
         } else {
             bool fast=method==BOBCAT_CUDA_FAST || method==11, deep=method==BOBCAT_CUDA_DEEP;
-            if(method==11) clean_slice<true><<<count,128,p.kb,stream>>>(p,src,dst,ok,keys);
+            bool separate=method==BOBCAT_CUDA_FAST4 && kind==6 && p.z==128;
+            Byte *raw=separate?tmp+offset*p.kb:dst;
+            if(method==11) clean_slice<true><<<count,128,p.kb,stream>>>(p,src,raw,ok,keys);
             else if(fast) clean_slice<false><<<count,128,p.kb,stream>>>(p,src,dst,ok,keys);
             int size=deep?opts.branches:count;
             int grid=(method==BOBCAT_CUDA_H3||method==BOBCAT_CUDA_MAPPED)?std::min(size,sms*4):size;
             auto kernel=kind==6?layered<6>:kind==72?layered<72>:layered<0>;
             if(method==11) kernel=kind==6?layered<6,true>:kind==72?layered<72,true>:layered<0,true>;
-            kernel<<<grid,threads,sh,stream>>>(p,src,deep?tmp:dst,deep?flags:ok,keys,size,
+            kernel<<<grid,threads,sh,stream>>>(p,src,deep?tmp:raw,deep?flags:ok,keys,size,
                       opts.iterations,scratch+size_t(offset)*p.edges*p.z,sparse,fast,deep);
+            if(separate) {
+                check_batch<<<(count+31)/32,32,0,stream>>>(p,raw,ok,keys,count);
+                commit_batch<<<count,128,0,stream>>>(p,raw,dst,ok);
+            }
             if(deep) choose<<<1,128,0,stream>>>(p,tmp,flags,size,dst,ok);
         }
         check(cudaGetLastError());
@@ -617,11 +671,11 @@ int bobcat_cuda_encode_batch(bobcat_cuda_plan *h,int batch,const Byte *src,Byte 
     auto s=h->streams[0];
     auto t=Clock::now();
     check(cudaMemcpyAsync(h->input,src,batch*p.kb,cudaMemcpyHostToDevice,s));
-    if(stats) check(cudaEventRecord(h->start,s));
+    if(stats) check(cudaEventRecord(h->start[0],s));
     if(p.K) encode_qc<<<batch,h->threads,p.vars+p.z,s>>>(p,h->input,h->output);
     else encode_matrix<<<dim3((p.nb+511)/512,batch),128,0,s>>>(p,h->input,h->output);
     check(cudaGetLastError());
-    if(stats) check(cudaEventRecord(h->stop,s));
+    if(stats) check(cudaEventRecord(h->stop[0],s));
     check(cudaMemcpyAsync(dst,h->output,batch*p.nb,cudaMemcpyDeviceToHost,s));
     check(cudaStreamSynchronize(s));
     double wall=elapsed(t);
@@ -667,6 +721,16 @@ int bobcat_cuda_decode_batch(bobcat_cuda_plan *h,int batch,const Llr *src,Byte *
     Byte *out=managed?dst:direct?mapped(dst):h->output, *flags=managed?ok:direct?mapped(ok):h->status;
     bool mapped_out=opts.method==11;
     if(mapped_out){out=mapped(dst);in=(Llr*)h->packed;}
+    // A pinned caller can receive verified frames directly. For pageable
+    // destinations copy back privately and commit only accepted slots.
+    if(!direct && !mapped_out) {
+        cudaPointerAttributes attr{};
+        check(cudaPointerGetAttributes(&attr,dst));
+        if(attr.type==cudaMemoryTypeHost && attr.devicePointer) {
+            out=static_cast<Byte*>(attr.devicePointer);
+            mapped_out=true;
+        }
+    }
     for(int a=0;a<chunks;a++) {
         int first=batch*a/chunks, count=batch*(a+1)/chunks-first;
         auto s=h->streams[a];
@@ -677,27 +741,29 @@ int bobcat_cuda_decode_batch(bobcat_cuda_plan *h,int batch,const Llr *src,Byte *
                 // Packed input needs its own region, since some profiles have fewer edges than bits.
                 auto data=h->packed+size_t(first)*stride;
                 check(cudaMemcpyAsync(data,src+size_t(first)*stride,count*stride,cudaMemcpyHostToDevice,s));
-                if(!mapped_out) expand_batch<<<dim3((p.n+511)/512,count),128,0,s>>>(data,(Llr*)h->input+first*p.n,p.n);
+                if(opts.method!=BOBCAT_CUDA_FAST4) expand_batch<<<dim3((p.n+511)/512,count),128,0,s>>>(data,(Llr*)h->input+first*p.n,p.n);
             }else check(cudaMemcpyAsync(h->input+first*p.n,src+first*p.n,count*p.n,cudaMemcpyHostToDevice,s));
-            // Stage the existing bytes to preserve rejected destinations.
-            if(!mapped_out) check(cudaMemcpyAsync(out+first*p.kb,dst+first*p.kb,count*p.kb,cudaMemcpyHostToDevice,s));
         }
-        if(stats && chunks==1) check(cudaEventRecord(h->start,s));
+        if(stats) check(cudaEventRecord(h->start[a],s));
         h->launch(first,count,in,out,flags,*keys,opts,s);
-        if(stats && chunks==1) check(cudaEventRecord(h->stop,s));
+        if(stats) check(cudaEventRecord(h->stop[a],s));
         if(!direct) {
-            if(!mapped_out) check(cudaMemcpyAsync(dst+first*p.kb,out+first*p.kb,count*p.kb,cudaMemcpyDeviceToHost,s));
+            if(!mapped_out) check(cudaMemcpyAsync(h->stage+first*p.kb,out+first*p.kb,count*p.kb,cudaMemcpyDeviceToHost,s));
             check(cudaMemcpyAsync(ok+first,flags+first,count,cudaMemcpyDeviceToHost,s));
         }
     }
     for(int a=0;a<chunks;a++) check(cudaStreamSynchronize(h->streams[a]));
+    if(!direct && !mapped_out) {
+        for(int i=0;i<batch;i++) if(ok[i])
+            std::memcpy(dst+i*p.kb,h->stage+i*p.kb,p.kb);
+    }
     int calls=0;
     if(opts.cpu_retry) {
         auto opt=bobcat_decode_opts_default();
         VerifyCtx ctx{p.n,*keys};
         opt.verify_cb=host_verify; opt.verify_ctx=&ctx;
         size_t bytes=bobcat_scratch_bytes(p.n,p.k,opt.effort,0);
-        std::vector<Byte> scratch(bytes+64);
+        auto &scratch=h->retry;
         void *aligned=(void*)((uintptr_t(scratch.data())+63)&~uintptr_t(63));
         for(int i=0;i<batch;i++) if(!ok[i]) {
             ctx.keys.frame_id=keys->frame_id+i; calls++;
@@ -707,16 +773,9 @@ int bobcat_cuda_decode_batch(bobcat_cuda_plan *h,int batch,const Llr *src,Byte *
     }
     double wall=elapsed(t);
     if(stats) {
-        if(chunks>1) {
-            auto s=h->streams[0];
-            check(cudaEventRecord(h->start,s));
-            h->launch(0,batch,in,out,flags,*keys,opts,s);
-            check(cudaEventRecord(h->stop,s));
-            check(cudaStreamSynchronize(s));
-        }
         int accepted=0;
         for(int i=0;i<batch;i++) accepted+=ok[i]!=0;
-        *stats={h->event_us(),wall,accepted,calls,opts.method==BOBCAT_CUDA_H2?0:opts.method>=8 && (p.v || opts.method<10)?(p.v?h->ring_sh:h->phi_sh):h->sh,0};
+        *stats={h->event_us(chunks),wall,accepted,calls,opts.method==BOBCAT_CUDA_H2?0:opts.method>=8 && (p.v || opts.method<10)?(p.v?h->ring_sh:h->phi_sh):h->sh,0};
     }
     if(p.v && opts.method>=8) h->last_ring=batch;
     return 0;
@@ -730,14 +789,13 @@ int bobcat_cuda_decode_short_batch(bobcat_cuda_plan *h,int b,const Llr *src,Byte
     if(!h || !src || !dst || !ok || !fn || b<1 || b>h->capacity || h->p.k>40) return -1;
     auto &p=h->p;
     auto s=h->streams[0];
-    std::vector<Byte> stage(b*p.kb);
     bobcat_cuda_plan::DrainOnError guard{h};
     check(cudaMemcpyAsync(h->input,src,b*p.n,cudaMemcpyHostToDevice,s));
     h->launch(0,b,(Llr*)h->input,h->output,h->status,{}, {1,12,0,0},s);
-    check(cudaMemcpyAsync(stage.data(),h->output,b*p.kb,cudaMemcpyDeviceToHost,s));
+    check(cudaMemcpyAsync(h->stage,h->output,b*p.kb,cudaMemcpyDeviceToHost,s));
     check(cudaStreamSynchronize(s));
     for(int i=0;i<b;i++) {
-        auto candidate=stage.data()+i*p.kb;
+        auto candidate=h->stage+i*p.kb;
         ok[i]=fn(candidate,p.k,i,ctx)>0;
         if(ok[i]) std::memcpy(dst+i*p.kb,candidate,p.kb);
     }

@@ -8,3 +8,4 @@ struct bobcat_batch_plan {
 };
 bobcat_batch_plan *bobcat_batch_wide(int n, int k, double db);
 bobcat_batch_plan *bobcat_batch_avx2(int n, int k, double db);
+bobcat_batch_plan *bobcat_batch_ssse3(int n, int k, double db);

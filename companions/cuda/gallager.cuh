@@ -45,7 +45,7 @@ template<bool pair> struct Layer {
 };
 // Each lifted row has at most one edge in each variable column (wire.cpp).
 // No other worker can write a posterior between its read and write here.
-template<bool pair>
+template<bool pair,bool six=false>
 __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bobcat_cuda_keys keys,
                                    int iters,Llr *scratch,const Half *lut,Byte *mem,bool local,int trial) {
     int rank=0;
@@ -55,6 +55,12 @@ __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bo
     int f=blockIdx.x/(pair?2:1), half=pair?(p.vars+1)/2:p.vars;
     int t=threadIdx.x, lane=t+rank*blockDim.x, step=blockDim.x*(pair?2:1);
     if(trial && ok[f]) return;
+    if constexpr(six) {
+        auto links=reinterpret_cast<Edge*>(mem);
+        for(int e=t;e<p.edges;e+=blockDim.x) links[e]=p.edge[e];
+        p.edge=links;
+        mem+=sizeof(Edge)*p.edges;
+    }
     auto table=reinterpret_cast<Half*>(mem);
     auto post=reinterpret_cast<short*>(table+512);
     auto raw=reinterpret_cast<Byte*>(post+half);
@@ -80,6 +86,33 @@ __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bo
     for(int pass=0;pass<iters;pass++){
         for(int row=0;row<p.rows;row++){
             int r=trial?((trial&1?p.rows-1-row:row)+(trial/2)*5)%p.rows:row;
+            if constexpr(six) {
+                // One thread per lifted check. Cache both the old message
+                // and the extrinsic so the update never rereads the row.
+                int x[6],prev[6],q[6],cost[6],sign=0;
+                unsigned sum=0;
+                #pragma unroll
+                for(int j=0;j<6;j++) {
+                    int e=6*r+j;
+                    Edge link=p.edge[e];
+                    x[j]=link.base+((t+link.shift)&(p.z-1));
+                    prev[j]=msg[p.z*e+t];
+                    q[j]=post[x[j]]-prev[j];
+                    cost[j]=table[min(255,abs(q[j]))];
+                    sum+=cost[j];
+                    sign^=q[j];
+                }
+                #pragma unroll
+                for(int j=0;j<6;j++) {
+                    int s=sign^q[j], mag=table[256+phi_index(sum-cost[j])];
+                    if(prev[j] && ((prev[j]^s)<0)) mag-=mag>>1;
+                    int m=s<0?-mag:mag;
+                    msg[p.z*(6*r+j)+t]=m;
+                    if(q[j]+prev[j]!=32767) post[x[j]]=max(-32766,min(32766,q[j]+m));
+                }
+                a.sync();
+                continue;
+            }
             int start=p.row[r],end=p.row[r+1];
             // Four consecutive check lanes share the same edge metadata.
             // The message vector is aligned. Unaligned rotations of the
@@ -144,7 +177,17 @@ __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bo
         // Both ranks see the same syndrome decision. The final barrier
         // protects lagging peer reads before the next iteration overwrites.
         int bad=0;
-        for(int j=lane;j<p.rows*p.z;j+=step){
+        if constexpr(six) {
+            for(int r=0;r<p.rows;r++){
+                int s=0;
+                #pragma unroll
+                for(int j=0;j<6;j++) {
+                    Edge link=p.edge[6*r+j];
+                    s^=post[link.base+((t+link.shift)&(p.z-1))];
+                }
+                if(s<0) { bad=-1; break; }
+            }
+        } else for(int j=lane;j<p.rows*p.z;j+=step){
             int r=j/p.z,s=0;
             for(int e=p.row[r];e<p.row[r+1];e++) s^=a.at(index_of(p.edge[e],j%p.z,p.z));
             bad|=s;
@@ -167,7 +210,9 @@ __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bo
         raw[j]=b;
     }
     a.sync();
-    if(!rank) {
+    if constexpr(six) {
+        for(int j=t;j<p.kb;j+=blockDim.x) out[f*p.kb+j]=raw[j];
+    } else if(!rank) {
         __shared__ int good;
         if(!t) ok[f]=good=verify(raw,p.n,p.k,keys,f);
         __syncthreads();
@@ -176,6 +221,10 @@ __device__ __forceinline__ void bp(Device p,const Llr *src,Byte *out,Byte *ok,bo
     a.sync();
 }
 #define BP_ARGS Device p,const Llr *src,Byte *out,Byte *ok,bobcat_cuda_keys keys,int iters,Llr *scratch,const Half *lut,int trial
+__global__ void gallager_six(BP_ARGS,bool local) {
+    extern __shared__ Byte mem[];
+    bp<false,true>(p,src,out,ok,keys,iters,scratch,lut,mem,local,trial);
+}
 __global__ void gallager(BP_ARGS,bool local) {
     extern __shared__ Byte mem[];
     bp<false>(p,src,out,ok,keys,iters,scratch,lut,mem,local,trial);
