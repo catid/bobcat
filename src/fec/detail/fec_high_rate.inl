@@ -28,9 +28,8 @@ struct Receiver {
     struct Samples {
         const Channel &source;
         const Llr *soft;
-        int repeat;
         explicit Samples(const Channel &y)
-            : source(y), soft(y.llr_frac_bits == 4 ? y.soft : nullptr), repeat(y.repeat) {}
+            : source(y), soft(y.llr_frac_bits == 4 ? y.soft : nullptr) {}
         int operator[](int i) const { return source.to_q4(source[i]); }
     } y;
     Gate &gate;
@@ -114,7 +113,7 @@ struct Receiver {
         int value = 0, largest = 0;
         int i = 0;
 #ifdef WIDE
-        if (!peak && !y.repeat && y.soft && !gate.opts.known_mask) {
+        if (!peak && y.soft && !gate.opts.known_mask) {
             auto sum = _mm512_setzero_si512();
             for (; i + 64 <= n; i += 64) {
                 Word hard;
@@ -717,7 +716,7 @@ struct Beliefs {
     void reset(const Receiver &f) const {
         int i = 0;
 #ifdef WIDE
-        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+        if (f.y.soft && !f.gate.opts.known_mask) {
             for (; i + 32 <= f.n; i += 32) {
                 auto q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(f.y.soft + i));
                 _mm512_storeu_si512(x + i, _mm512_cvtepi8_epi16(_mm256_max_epi8(q, _mm256_set1_epi8(-127))));
@@ -2418,7 +2417,7 @@ template <int D> struct Reencode {
         } else {
 #ifdef WIDE
             if (g && f.n >= 12000 && bucket && !cache && !previous && !compact && f.y.soft &&
-                !f.y.repeat && !f.gate.opts.known_mask &&
+                !f.gate.opts.known_mask &&
                 ((soft.last && !trial && scale == 1) ||
                  (soft.sum && ((!trial && scale == 32) || (trial == 1 && scale == 6))))) {
                 rank_long(soft.sum, soft.last, trial, bucket);
@@ -4555,7 +4554,7 @@ static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b
     // every original proposal failed, recycle its workspace for one
     // posterior basis and a short list. Keep the gate history intact.
     if (f.n > 16384 && f.p >= 128 && f.p <= 256 && !f.single && !f.gate.accepted &&
-        f.gate.opts.effort == BOBCAT_EFFORT_DEEP && !f.y.source.hard && !f.y.repeat && !f.gate.opts.known_mask &&
+        f.gate.opts.effort == BOBCAT_EFFORT_DEEP && !f.y.source.hard && !f.gate.opts.known_mask &&
         f.gate.diag.verify_calls < std::min(f.gate.cap, f.gate.ceiling) && free.left > 350000) {
         f.slots = 8;
         f.used = f.worst = 0;
@@ -4971,14 +4970,14 @@ struct Compact {
             });
             int stop = std::min(g.k, (block + 1) * g.z);
 #ifdef WIDE
-            if (g.z >= 16 && !c.bank[to].high && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+            if (g.z >= 16 && !c.bank[to].high && f.y.soft && !f.gate.opts.known_mask) {
                 group(c, round, pos, force, score, block, edge, count, rows, end, base);
                 edge += count * (stop - block * g.z);
                 continue;
             }
 #elif BOBCAT_FEC_TU_ISA == 4
             int size = stop - block * g.z;
-            if (g.z >= 16 && !(g.z % 8) && !(size % 8) && !c.bank[to].high && f.y.soft && !f.y.repeat &&
+            if (g.z >= 16 && !(g.z % 8) && !(size % 8) && !c.bank[to].high && f.y.soft &&
                 !f.gate.opts.known_mask) {
                 group8(c, round, pos, force, score, block, edge, count, size, rows, end, base);
                 edge += count * size;
@@ -5020,7 +5019,7 @@ struct Compact {
         valid = true;
         int first = 0;
 #ifdef WIDE
-        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+        if (f.y.soft && !f.gate.opts.known_mask) {
             auto sum = _mm512_setzero_si512();
             for (; first + 64 <= f.k; first += 64) {
                 Word bits;
@@ -5033,7 +5032,7 @@ struct Compact {
             cost = int(_mm512_reduce_add_epi64(sum));
         }
 #elif BOBCAT_FEC_TU_ISA == 4
-        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+        if (f.y.soft && !f.gate.opts.known_mask) {
             auto sum = vdupq_n_s32(0);
             for (; first + 8 <= f.k; first += 8) {
                 auto q = vmax_s8(vld1_s8(f.y.soft + first), vdup_n_s8(-127));
@@ -5341,7 +5340,7 @@ struct Packed {
             int first = arc[a].base, shift = arc[a].turn;
             int length = first < g.k ? std::min(g.z, g.k - first) : w - shift;
 #ifdef WIDE
-            if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !((edge | length) & 1)) {
+            if (f.y.soft && !f.gate.opts.known_mask && !((edge | length) & 1)) {
                 arc32<write>(first, length, edge, sum + shift, sign + shift, damp);
                 edge += length;
                 continue;
@@ -5349,7 +5348,7 @@ struct Packed {
 #endif
             int j = 0;
 #if BOBCAT_FEC_TU_ISA == 4
-            if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !(edge & 1)) {
+            if (f.y.soft && !f.gate.opts.known_mask && !(edge & 1)) {
                 j = length & ~7;
                 if (j)
                     lanes8<write, damp>(first, j, edge, sum + shift, sign + shift);
@@ -5460,7 +5459,7 @@ struct Packed {
                 int length = first < g.k ? std::min(g.z, g.k - first) : w - shift;
 #ifdef WIDE
                 if (precise ||
-                    (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !((edge | length) & 1))) {
+                    (f.y.soft && !f.gate.opts.known_mask && !((edge | length) & 1))) {
                     __mmask32 lanes = 0xffffffffu >> (32 - length);
                     __m512i p, m;
                     if (precise) {

@@ -138,6 +138,46 @@ int main() {
     bobcat_context_t ctx{};
     CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
+    // Exercise the analytic fast path on a real codeword, including a
+    // zero-valued erased symbol that leaves every syndrome zero.
+    {
+        bobcat_rs1b_params_t p{};
+        p.n = 44u;
+        p.k = 28u;
+        p.polynomial = 0x11du;
+        p.prim = 1u;
+        p.basis = BOBCAT_BASIS_POLY;
+        p.soft_mode = BOBCAT_RS_GMD_CHASE;
+        size_t need = 0;
+        CHECK(bobcat_rs1b_workspace_bytes(&p, 1u, &need) == BOBCAT_OK);
+        CHECK(need <= ws_vec.size() - 63u);
+        uint8_t message[28] = {0x13, 0, 0x57, 0xbc}, wire[44]{};
+        CHECK(bobcat_rs1b_encode(&ctx, &p, 1u, {message, sizeof(message)}, {ws64, need},
+                                 {wire, sizeof(wire)}) == BOBCAT_OK);
+        bobcat_verify_policy_t policy{};
+        CHECK(bobcat_verify_policy_init(&policy) == BOBCAT_OK);
+        policy.tail_mode = BOBCAT_TAIL_ANALYTIC;
+        policy.required_checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+        policy.odds_bits = 10u;
+        alignas(64) int16_t soft[352];
+        for (unsigned i = 0; i < 352; ++i)
+            soft[i] = (wire[i / 8] & (128u >> (i % 8))) ? -4096 : 4096;
+        const bobcat_rx_t rx{&policy, {soft, 352u, 16u}, {}};
+        uint8_t erasures[44]{};
+        for (int mode : {0, 1, 2}) {
+            erasures[1] = mode == 1 ? 0xffu : 0u;
+            if (mode == 2) soft[351] = static_cast<int16_t>(-soft[351]);
+            uint8_t received[44]{};
+            bobcat_soft_result_t report{};
+            const bobcat_ro_t erased = mode == 1 ? bobcat_ro_t{erasures, 44u} : bobcat_ro_t{};
+            const auto result = bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, erased, {ws64, need},
+                                                        {received, 44u}, &report, 1u);
+            CHECK(result == BOBCAT_OK);
+            CHECK(report.verify.accepted && report.trials == 1u);
+            CHECK(std::memcmp(wire, received, sizeof(wire)) == 0);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 2. QR Format (0..31) & QR Version (7..40) Soft-ML KATs + Tie Non-Mutation
     // -------------------------------------------------------------------------

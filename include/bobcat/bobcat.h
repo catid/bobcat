@@ -35,7 +35,8 @@ extern "C" {
  * - Set max_verify_calls to bound verification attempts. Zero selects the
  *   default of 64. The search may finish before the requested limit and
  *   offers at most 64 distinct candidates. GREEDY_ONLY stops after checking
- *   the hard decision.
+ *   the hard decision. An uncoded identity frame offers its one constrained
+ *   hard decision to the optional verifier at most once.
  * - Scratch is 8 KiB for GREEDY_ONLY, identity, repetition or single parity.
  *   Other shapes use at most 32 KiB with LOW_RAM_32K and at most 512 KiB
  *   otherwise. Query bobcat_scratch_bytes for the exact amount. Plans, Q4,

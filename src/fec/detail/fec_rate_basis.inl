@@ -140,7 +140,7 @@ template <class D> inline bool short_eighth(const D &d) {
 template <class D> __attribute__((noinline)) bool fold_eighth_words(const D &d, int gain) {
     static_assert(!D::doubled);
     const auto &in = d.in;
-    if (!in.y.soft || in.y.repeat)
+    if (!in.y.soft)
         return false;
     if (in.length == in.n) {
         if (in.m.parts != 1)

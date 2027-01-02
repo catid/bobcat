@@ -1243,7 +1243,7 @@ static void test_long_high_rate_shapes() {
         }
         if (kb <= sizeof(g_ldup.expected)) {
             modulate_cw_clean(cw, n, 36, llr);
-            // Flip weakest bit (even inside an Identity subblock!) and recover via live-verifier Chase
+            // Reverse one weak reading and require a verified high-rate recovery.
             llr[n / 3u] = static_cast<int8_t>((llr[n / 3u] < 0) ? 2 : -2);
             memset(&g_ldup, 0, sizeof(g_ldup));
             memcpy(g_ldup.expected, msg, kb);
@@ -1258,7 +1258,7 @@ static void test_long_high_rate_shapes() {
         }
     }
 
-    // Dense encode probe across 1,900+ previously-overfull equal-quotient shapes up to 65,536
+    // Dense encode probe across 1,900+ high-rate shapes up to 65,536
     uint32_t tested_enc = 0u;
     for (uint32_t n = 4098u; n <= 65536u; n += 31u) {
         const uint32_t k = n - 1u;

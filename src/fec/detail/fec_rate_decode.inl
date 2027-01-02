@@ -362,22 +362,22 @@ template <class T, bool rotating = false> struct Decoder {
         }
         const bool stream_half = small && long_frames && in.n >= 32768 && 2 * in.k == in.n && !in.y.hard;
         if ((small || gain == 16 || gain == 32) && !in.opts.known_mask && in.y.llr_frac_bits == 4 &&
-            (in.y.soft || stream_half) && !in.y.repeat && z >= 64 && full())
+            (in.y.soft || stream_half) && z >= 64 && full())
             return contiguous(small ? scale : gain / 16);
 #ifdef WIDE
         if constexpr (!rotating) {
             if (long_frames && in.n >= 32768 && 10 * in.k >= 7 * in.n && in.n == in.length && in.y.llr_frac_bits == 4 && in.y.soft &&
-                !in.opts.known_mask && !in.y.repeat && (small || gain == 16 || gain == 32) && b.size() >= b.P)
+                !in.opts.known_mask && (small || gain == 16 || gain == 32) && b.size() >= b.P)
                 return large_reset(small ? scale : gain / 16);
         }
 #endif
         if constexpr (!doubled) {
             if (long_frames && in.n >= 12288 && 10 * in.k >= 7 * in.n && in.n == in.length && in.y.llr_frac_bits == 4 && in.y.soft &&
-                !in.opts.known_mask && !in.y.repeat && (gain == 16 || gain == 32))
+                !in.opts.known_mask && (gain == 16 || gain == 32))
                 return shortened(gain / 16);
         }
 #ifdef WIDE
-        if (in.mid_lift() && in.n == in.length && in.y.llr_frac_bits == 4 && in.y.soft && !in.opts.known_mask && !in.y.repeat) {
+        if (in.mid_lift() && in.n == in.length && in.y.llr_frac_bits == 4 && in.y.soft && !in.opts.known_mask) {
             if constexpr (small) {
                 if (in.m.parts == 1)
                     return mid_bytes(scale);
@@ -390,12 +390,12 @@ template <class T, bool rotating = false> struct Decoder {
         int start_col = 0;
         if constexpr (small) {
             if (long_frames && in.n >= 32768 && 10 * in.k >= 7 * in.n && !in.first && in.n == in.length &&
-                in.y.llr_frac_bits == 4 && in.y.soft && !in.opts.known_mask && !in.y.repeat)
+                in.y.llr_frac_bits == 4 && in.y.soft && !in.opts.known_mask)
                 start_col = in.k / z;
         }
 #ifdef BOBCAT_HAS_RATE_SWEEPS
         if constexpr (small)
-            if (long_lift() && in.y.llr_frac_bits == 4 && in.y.soft && !in.y.repeat && !in.opts.known_mask && !in.accelerated())
+            if (long_lift() && in.y.llr_frac_bits == 4 && in.y.soft && !in.opts.known_mask && !in.accelerated())
                 return long_reset(scale);
 #endif
         if (start_col)

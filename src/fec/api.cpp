@@ -207,36 +207,6 @@ static inline uint32_t enum_bits(const E &value) noexcept {
     return bits;
 }
 
-static inline void identity_stage_caps(
-    bobcat_effort_t max_eff, uint32_t total,
-    uint32_t &uf_cap, uint32_t &fast_cap, uint32_t &bal_cap, uint32_t &deep_cap) noexcept {
-    uf_cap = 0u;
-    fast_cap = 0u;
-    bal_cap = 0u;
-    deep_cap = 0u;
-    if (max_eff == BOBCAT_EFFORT_ULTRA_FAST) {
-        uf_cap = total;
-        return;
-    }
-    const uint32_t wide_uf = 4u;
-    if (max_eff == BOBCAT_EFFORT_FAST) {
-        uf_cap = (total > 4u) ? wide_uf : ((total > 1u) ? (total / 2u) : 0u);
-        fast_cap = total;
-        return;
-    }
-    if (max_eff == BOBCAT_EFFORT_BALANCED) {
-        uf_cap = (total > 8u) ? wide_uf : ((total > 2u) ? (total / 3u) : 0u);
-        bal_cap = total;
-        return;
-    }
-    const uint32_t capped = (total < 64u) ? total : 64u;
-    uint32_t avail = (capped > 8u) ? (capped - 8u) : 0u;
-    if (avail > 16u) avail = 16u;
-    bal_cap = avail;
-    uf_cap = (bal_cap >= 8u) ? wide_uf : (bal_cap / 2u);
-    deep_cap = total;
-}
-
 static inline bool ranges_overlap(
     const void *a,
     size_t a_bytes,
@@ -546,7 +516,8 @@ static uint64_t sip40_compute_tag40(
     return (v0 ^ lane_word_1 ^ lane_word_2 ^ v3) & 0xFFFFFFFFFFULL;
 }
 
-/* Arbitrary-length `k_bits == n_bits` (`1 .. 65,536` bits) identity decode + ordered Chase bit-flip */
+// With n == k there is no redundancy. Choose the most likely value of
+// each unconstrained symbol and give the verifier that complete word once.
 __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     uint32_t n_bits,
     const FrameInput &input,
@@ -555,144 +526,48 @@ __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     void *scratch,
     uint8_t *msg_out,
     bobcat_diag_t &diag) noexcept {
-    const size_t k_bytes = bobcat_packed_bytes(n_bits);
+    const size_t count = bobcat_packed_bytes(n_bits);
     auto *cand = static_cast<uint8_t *>(scratch);
-    memset(cand, 0, k_bytes);
+    memset(cand, 0, count);
+    const bool greedy = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
+    for (uint32_t i = 0; i < n_bits; ++i) {
+        const int v = sample_channel_llr(input, i);
+        const uint32_t hard = v < 0 ? 1u : 0u;
+        const bool pinned = eff_opts.known_mask && get_bit_lsb(eff_opts.known_mask, i);
+        const uint32_t bit = pinned ? get_bit_lsb(eff_opts.known_bits, i) : hard;
+        if (greedy && (v == 0 || hard != bit))
+            return eff_opts.verify_cb ? BOBCAT_ERR_REJECTED_UNVERIFIED : BOBCAT_ERR_UNCORRECTABLE;
+        set_bit_lsb(cand, i, bit);
+    }
 
-    uint32_t weak_idx[6] = {};
-    int32_t  weak_mag[6] = {100000, 100000, 100000, 100000, 100000, 100000};
-    int      n_weak = 0;
-    const bool greedy_flag = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
-
-    for (uint32_t i = 0u; i < n_bits; ++i) {
-        const bool pinned = (eff_opts.known_mask != nullptr) && (get_bit_lsb(eff_opts.known_mask, i) != 0u);
-        if (pinned) {
-            const auto bit = get_bit_lsb(eff_opts.known_bits, i);
-            if (greedy_flag) {
-                const int v = sample_channel_llr(input, i);
-                if (v == 0 || (v < 0 ? 1u : 0u) != bit)
-                    return eff_opts.verify_cb ? BOBCAT_ERR_REJECTED_UNVERIFIED : BOBCAT_ERR_UNCORRECTABLE;
+    if (eff_opts.verify_cb) {
+        diag.verify_calls = 1;
+        if (!eff_opts.verify_cb(cand, n_bits, eff_opts.verify_ctx)) {
+            if (verify_cap == 1) {
+                diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
+                return BOBCAT_ERR_BUDGET_EXHAUSTED;
             }
-            set_bit_lsb(cand, i, bit);
-            continue;
+            return BOBCAT_ERR_REJECTED_UNVERIFIED;
         }
-        const int32_t v = static_cast<int32_t>(sample_channel_llr(input, i));
-        set_bit_lsb(cand, i, (v < 0) ? 1u : 0u);
-        const int32_t w = (v < 0) ? -v : v;
-        int pos = n_weak;
-        if (n_weak < 6) ++n_weak;
-        else if (w >= weak_mag[5]) pos = -1;
-        else pos = 5;
-        if (pos >= 0) {
-            while (pos > 0 && w < weak_mag[pos - 1]) {
-                weak_mag[pos] = weak_mag[pos - 1];
-                weak_idx[pos] = weak_idx[pos - 1];
-                --pos;
-            }
-            weak_mag[pos] = w;
-            weak_idx[pos] = i;
-        }
-    }
-    cand[k_bytes - 1u] &= tail_byte_mask(n_bits);
-    diag.effort_used = eff_opts.effort;
-
-    if (greedy_flag && n_weak > 0 && weak_mag[0] == 0) {
-        return (eff_opts.verify_cb != nullptr)
-                   ? BOBCAT_ERR_REJECTED_UNVERIFIED
-                   : BOBCAT_ERR_UNCORRECTABLE;
-    }
-
-    if (eff_opts.verify_cb == nullptr) {
-        if (greedy_flag) {
-            diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-        }
-        diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
-        memcpy(msg_out, cand, k_bytes);
-        return BOBCAT_OK;
-    }
-
-    if (greedy_flag) {
-        if (diag.verify_calls >= verify_cap) {
-            diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-            return BOBCAT_ERR_BUDGET_EXHAUSTED;
-        }
-        ++diag.verify_calls;
-        if (eff_opts.verify_cb(cand, n_bits, eff_opts.verify_ctx)) {
-            diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-            diag.subblocks_verified = 1u;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand, k_bytes);
-            return BOBCAT_OK;
-        }
-        if (diag.verify_calls >= verify_cap) {
-            diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-            return BOBCAT_ERR_BUDGET_EXHAUSTED;
-        }
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
-    }
-
-    uint32_t masks[64];
-    int32_t  costs[64];
-    const int total_m = 1 << n_weak;
-    for (int m = 0; m < total_m; ++m) {
-        int32_t c_sum = 0;
-        for (int r = 0; r < n_weak; ++r) if ((m >> r) & 1) c_sum += weak_mag[r];
-        int pos = m;
-        while (pos > 0 && c_sum < costs[pos - 1]) {
-            costs[pos] = costs[pos - 1];
-            masks[pos] = masks[pos - 1];
-            --pos;
-        }
-        costs[pos] = c_sum;
-        masks[pos] = static_cast<uint32_t>(m);
-    }
-
-    uint32_t uf_cap = 0u, fast_cap = 0u, bal_cap = 0u, deep_cap = 0u;
-    identity_stage_caps(eff_opts.effort, verify_cap, uf_cap, fast_cap, bal_cap, deep_cap);
-
-    for (int m_i = 0; m_i < total_m; ++m_i) {
-        if (diag.verify_calls >= verify_cap) break;
-        const uint32_t m = masks[m_i];
-        for (int r = 0; r < n_weak; ++r) {
-            if ((m >> static_cast<unsigned>(r)) & 1u) {
-                const uint32_t bi = weak_idx[r];
-                cand[bi >> 3u] ^= static_cast<uint8_t>(1u << (bi & 7u));
-            }
-        }
-        ++diag.verify_calls;
-        const bool ok = eff_opts.verify_cb(cand, n_bits, eff_opts.verify_ctx);
-        if (ok) {
-            if (diag.verify_calls <= uf_cap) {
-                diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-            } else if (diag.verify_calls <= fast_cap) {
+        diag.subblocks_verified = 1;
+        diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
+        // Report the tier that owns the first verification slot.
+        diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
+        if (!greedy) {
+            if (eff_opts.effort == BOBCAT_EFFORT_FAST && verify_cap == 1)
                 diag.effort_used = BOBCAT_EFFORT_FAST;
-            } else if (diag.verify_calls <= bal_cap) {
+            if (eff_opts.effort == BOBCAT_EFFORT_BALANCED && verify_cap <= 2)
                 diag.effort_used = BOBCAT_EFFORT_BALANCED;
-            } else {
-                diag.effort_used = eff_opts.effort;
-            }
-            diag.subblocks_verified = 1u;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand, k_bytes);
-            return BOBCAT_OK;
+            if (eff_opts.effort == BOBCAT_EFFORT_DEEP && verify_cap <= 9)
+                diag.effort_used = verify_cap == 9 ? BOBCAT_EFFORT_BALANCED : BOBCAT_EFFORT_DEEP;
         }
-        for (int r = 0; r < n_weak; ++r) {
-            if ((m >> static_cast<unsigned>(r)) & 1u) {
-                const uint32_t bi = weak_idx[r];
-                cand[bi >> 3u] ^= static_cast<uint8_t>(1u << (bi & 7u));
-            }
-        }
+    } else {
+        if (greedy)
+            diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
+        diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
     }
-
-    if (diag.verify_calls >= verify_cap && int(diag.verify_calls) < total_m) {
-        diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-        return BOBCAT_ERR_BUDGET_EXHAUSTED;
-    }
-    if (diag.verify_calls >= verify_cap) {
-        diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-        return BOBCAT_ERR_BUDGET_EXHAUSTED;
-    }
-    return BOBCAT_ERR_REJECTED_UNVERIFIED;
+    memcpy(msg_out, cand, count);
+    return BOBCAT_OK;
 }
 
 /* Arbitrary-length `k_bits == 1` (`2 .. 65,536` bits) exact ML soft-sum repetition */

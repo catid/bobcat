@@ -1317,7 +1317,9 @@ bobcat_status_t adsb_decode_entry(
             }
         }
 
-        const bool crc_ok = (modes_crc24_msb(cand.frame, 112u) == 0u);
+        const uint32_t parity = (uint32_t(cand.frame[11]) << 16u) |
+                                (uint32_t(cand.frame[12]) << 8u) | cand.frame[13];
+        const bool crc_ok = modes_crc24_msb(cand.frame, 88u) == parity;
         const uint32_t df = (static_cast<uint32_t>(cand.frame[0]) >> 3u) & 0x1Fu;
         const uint32_t cf = static_cast<uint32_t>(cand.frame[0]) & 0x07u;
         const bool df_ok = (df == 17u) || (df == 18u && cf == 0u);
@@ -2492,7 +2494,8 @@ bobcat_status_t rfid_decode_entry(
         }
 
         const bool cmd_ok = ((q22_msb[0] >> 4u) == 0x08u); // first 4 command bits == 1000
-        const bool crc_ok = (rfid_crc5_msb(q22_msb, 22u) == 0u);
+        // Bit 16 is message data. Bits 17..21 carry the five check bits.
+        const bool crc_ok = rfid_crc5_msb(q17_msb, 17u) == ((q22_msb[2] >> 2u) & 31u);
 
         int64_t lo = 0, hi = 0, dis_q8 = 0;
         verify::score_template_q8(*core_tbl, llrs_q8, q22_msb, 22u, 13u, &lo, &hi, &dis_q8);

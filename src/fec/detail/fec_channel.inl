@@ -6,8 +6,6 @@
 struct Channel {
     const int8_t *soft;
     const uint8_t *hard;
-    // Rate matching and the trellis each fold their own (different) periods.
-    static constexpr int repeat = 0;
     int8_t llr_frac_bits = 4;
     const int16_t *q8 = nullptr;
 

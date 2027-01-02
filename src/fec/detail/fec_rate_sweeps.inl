@@ -1628,7 +1628,7 @@
         return done;
     }
     bool nominate(Byte *out, Gate &gate, bool closed) const {
-        if (closed && b.K < b.P && in.y.llr_frac_bits == 4 && in.y.soft && !in.y.repeat &&
+        if (closed && b.K < b.P && in.y.llr_frac_bits == 4 && in.y.soft &&
             (!gate.opts.verify_cb || gate.cap == 1 || gate.stage == BOBCAT_EFFORT_DEEP))
             return nearby(out, gate);
         return gate.offer(out);

@@ -344,7 +344,7 @@ struct Graph {
     // For a split column, gather just the requested residue into dst.
     __attribute__((noinline)) bool stream_column(int c, int groups, int rc, int wrap,
                                                 int scale, i16 limit, i16 *dst) const {
-        if (!input.y.q8 || input.opts.known_mask || input.y.repeat || length != n)
+        if (!input.y.q8 || input.opts.known_mask || length != n)
             return false;
         const int offset = c < b->K ? (c - first) * z : k + (c - b->K) * z;
         if (c < b->K ? offset < 0 || offset + z > k : n - k != b->P * z)
@@ -1164,13 +1164,11 @@ struct CheckPackets {
             u32 row_unsat = 0;
             for (int l = 0; l < len; l += VL16) {
                 u32 prev_parity = 0;
-                M16 damp_m;
                 u32 prev_s[MAX_DEG];
                 V16 prev_code_p1 = v16_zero(), prev_b0 = v16_zero(), prev_b1 = v16_zero();
                 if (pl.mode == P2_16B) {
                     prev_b0 = v16_load_u8_zext(hdr + (r * 2) * dspan + blk_off + l);
                     prev_b1 = v16_load_u8_zext(hdr + (r * 2 + 1) * dspan + blk_off + l);
-                    damp_m = v16_lt(v16_zero(), v16_and(prev_b0, v16_set1(15)));
                     for (int j = 0; j < deg; ++j) {
                         if (j < 3) {
                             int sbit = 1 << (5 + j);
@@ -1183,7 +1181,6 @@ struct CheckPackets {
                     }
                 } else {
                     prev_code_p1 = v16_load_u8_zext(hdr + r * dspan + blk_off + l);
-                    damp_m = v16_lt(v16_zero(), v16_and(prev_code_p1, v16_set1(24)));
                     prev_s[0] = m16_to_u32(v16_eq(v16_and(prev_code_p1, v16_set1(128)), v16_set1(128)));
                     prev_parity = prev_s[0];
                     for (int j = 1; j < deg; ++j) {
@@ -1197,7 +1194,8 @@ struct CheckPackets {
                 V16 idx1 = v16_zero();
                 u32 sign_all = 0, post_par = 0;
                 u32 in_s[MAX_DEG];
-                const u32 damp_bits = m16_to_u32(damp_m);
+                const u32 damp_bits = m16_to_u32(v16_lt(
+                    v16_zero(), v16_and(prev_code_p1, v16_set1(24))));
                 for (int j = 0; j < deg; ++j) {
                     V16 x = v16_load(vals[j] + l);
                     in_s[j] = m16_to_u32(v16_neg_mask(x));
@@ -1225,7 +1223,11 @@ struct CheckPackets {
                     V16 vw = combine_box(min3, min4);
                     low  = combine_box(au, vw);
                     high = combine_box(combine_box(min2, min3), min4);
-                    M16 par_flip = u32_to_m16(damp_bits & (prev_parity ^ sign_all));
+                    // Form this mask at the point of use. Carrying it
+                    // across both sign and minimum loops can spill k5.
+                    const u32 active = m16_to_u32(v16_lt(
+                        v16_zero(), v16_and(prev_b0, v16_set1(15))));
+                    M16 par_flip = u32_to_m16(active & (prev_parity ^ sign_all));
                     low = v16_blend(par_flip, v16_sub(low, v16_srai(low, 1)), low);
                 } else {
                     low = adjust_min(min1, min2, 20);
@@ -1399,7 +1401,7 @@ static __attribute__((noinline)) bool decode_rows(const Graph &graph, const i8 *
 
 static __attribute__((noinline)) bool decode(const Input &in, Byte *mem, Gate &gate) {
     Graph graph(in);
-    const auto *soft = !in.opts.known_mask && !in.y.repeat && in.y.llr_frac_bits == 4 ? in.y.soft : nullptr;
+    const auto *soft = !in.opts.known_mask && in.y.llr_frac_bits == 4 ? in.y.soft : nullptr;
     assert(graph.wire_span <= MAX_SPAN && graph.wire_span % 64 == 0);
     alignas(64) i16 extra[7 * MAX_SPAN];
     return decode_rows(graph, soft, mem, gate, extra);

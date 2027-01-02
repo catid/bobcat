@@ -825,6 +825,12 @@ static bobcat_status_t decode_one_gmd_chase(
                     sc->corr_aes, sc, &ec_fast, &chg_fast, &tot_fast);
             }
             if (fast_ok) {
+                // Both the clean-word and declared-erasure paths can
+                // finish on zero syndromes without regenerating parity.
+                kt.encode_1cw_aes(gf, plan, sc->corr_aes, sc->regen_par_aes);
+                fast_ok = memcmp(sc->regen_par_aes, sc->corr_aes + k, r) == 0;
+            }
+            if (fast_ok) {
                 kt.map_basis(gf, sc->corr_aes, ss->surv_wire[0], n, rep_id, /*to_aes=*/false);
                 int64_t f_lo = 0;
                 int64_t f_hi = 0;

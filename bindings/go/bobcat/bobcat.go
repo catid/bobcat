@@ -422,10 +422,10 @@ type FecDiag struct {
 	FlagsOut          uint32
 }
 
-// Verified reports whether the output passed external authentication (or k == n identity).
+// Verified reports whether the verifier accepted the complete message.
 func (d FecDiag) Verified() bool { return (d.FlagsOut & DiagFlagVerified) != 0 }
 
-// UnverifiedBest reports whether an unauthenticated estimate was returned under FlagAllowUnverified.
+// UnverifiedBest reports whether the decoder returned a message without verification, including uncoded frames.
 func (d FecDiag) UnverifiedBest() bool { return (d.FlagsOut & DiagFlagUnverifiedBest) != 0 }
 
 // LowRAM32K reports whether decoding ran inside the 32 KiB L1 scratch tier.

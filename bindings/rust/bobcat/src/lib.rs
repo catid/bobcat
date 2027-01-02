@@ -473,13 +473,13 @@ impl FecDiag {
         self.raw.flags_out
     }
 
-    /// `true` when accepted by `verify_cb` (or exact `k == n` identity).
+    /// `true` when the verifier accepted the complete message.
     #[inline]
     pub const fn is_verified(&self) -> bool {
         (self.raw.flags_out & BOBCAT_DIAG_FLAG_VERIFIED) != 0
     }
 
-    /// `true` when returned under explicit `BOBCAT_FLAG_ALLOW_UNVERIFIED` without external auth.
+    /// `true` when the decoder returned a message without verification, including uncoded frames.
     #[inline]
     pub const fn is_unverified_best(&self) -> bool {
         (self.raw.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST) != 0

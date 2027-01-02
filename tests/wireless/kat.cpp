@@ -8,6 +8,7 @@
 #include "bobcat/soft_decision.h"
 #include "wireless/kernels.hpp"
 
+#include <initializer_list>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -324,6 +325,19 @@ static int test_adsb_suite(ReadOnlyPage &ro) {
     CHECK((rep.verify.flags & BOBCAT_V_EXPERIMENTAL) != 0u);
     CHECK(rep.corrected == 0u);
     CHECK(rep.kind == BOBCAT_ORIGINAL_VALID);
+
+    // A weak error in the parity field must be corrected to the
+    // regenerated DF17 checksum before any message can be delivered.
+    for (unsigned i : {88u, 96u, 111u}) {
+        const int16_t saved = llrs[i];
+        llrs[i] = saved < 0 ? 3 : -3;
+        uint8_t corrected[14]{};
+        bobcat_soft_result_t result{};
+        CHECK(bobcat_adsb_decode(&ctx_opt, &p, &rx, sums_span, ws,
+                                 {corrected, sizeof(corrected)}, &result) == BOBCAT_OK);
+        CHECK(result.verify.accepted && memcmp(corrected, df17, sizeof(df17)) == 0);
+        llrs[i] = saved;
+    }
 
     {
         static const uint8_t kMeDf18[7] = { 0x99, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB };
@@ -681,6 +695,20 @@ static int test_rfid_suite(ReadOnlyPage &ro) {
         bobcat_soft_result_t rep{};
         CHECK(bobcat_rfid_decode(&ctx, &pq, &rx, ws, { out3, 3u }, &rep) == BOBCAT_OK);
         CHECK(out3[0] == 0x80u && out3[1] == 0x00u && out3[2] == 0x00u);
+
+        // Exercise a set final payload bit next to the five regenerated bits.
+        {
+            uint8_t data[3] = {0x80, 0x01, 0x80};
+            uint8_t word[3] = {data[0], data[1], data[2]};
+            const uint32_t parity = rfid_crc5_msb(data, 17u);
+            word[2] |= static_cast<uint8_t>(parity << 2u);
+            int16_t observed[22];
+            for (unsigned i = 0; i < 22u; ++i)
+                observed[i] = bit_get_msb(word, i) ? -3200 : 3200;
+            bobcat_rx_t query{&pol, {observed, 22u, 16u}, {ref16, 16u, 16u}};
+            CHECK(bobcat_rfid_decode(&ctx, &pq, &query, ws, {out3, 3u}, &rep) == BOBCAT_OK);
+            CHECK(rep.verify.accepted && memcmp(out3, data, 3u) == 0);
+        }
 
         // Detect-only: every single-bit flip (0..21) must be REJECTED on PROT_READ!
         for (uint32_t flip = 0u; flip < 22u; ++flip) {

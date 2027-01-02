@@ -1338,7 +1338,7 @@ struct Batch {
         typename Reencode<D>::Previous state;
         // Trial-specific mixing and tie breaks still apply to every
         // snapshot, even if two paths have identical hard decisions.
-        bool reuse = a.small && f.n <= state.max_n && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask;
+        bool reuse = a.small && f.n <= state.max_n && f.y.soft && !f.gate.opts.known_mask;
         auto last = reuse ? &state : nullptr;
         auto cache = pre ? pre : (a.retained > 2 ? Reencode<D>::columns(mem, a.g, last) : nullptr);
         if (last)

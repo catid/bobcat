@@ -424,9 +424,105 @@ void packed_columns() {
 }
 #endif
 
+// The uncoded wire has one constrained hard decision. A verifier can
+// reject that decision but cannot supply any missing parity information.
+void check_identity() {
+    for (uint32_t size : {1u, 13u, limit}) {
+        n = k = size;
+        const auto width = bobcat_packed_bytes(k);
+        const auto plan_size = bobcat_plan_bytes(n, k);
+        CHECK(plan_size && plan_size <= sizeof(storage));
+        CHECK(bobcat_fec_plan_init(n, k, storage, plan_size) == BOBCAT_OK);
+        std::memset(cw, 0, width);
+        std::memset(msg, 0, width);
+        std::memset(mask, 0, width);
+        // Rejecting the observation must never cause an inferred bit
+        // change. Pin the final bit for frames longer than one bit.
+        if (k > 1) {
+            msg[(k - 1) >> 3] = uint8_t(1u << ((k - 1) & 7u));
+            mask[(k - 1) >> 3] = msg[(k - 1) >> 3];
+        }
+        std::fill_n(bytes, n, int8_t(14));
+        std::fill_n(samples, n, int16_t(224));
+        for (flags = 0; flags <= BOBCAT_FLAG_LOW_RAM_32K; ++flags) {
+            auto o = bobcat_decode_opts_default();
+            o.flags = flags;
+            o.known_mask = mask;
+            o.known_bits = msg;
+            const auto sz = bobcat_scratch_bytes(n, k, o.effort, flags);
+            CHECK(sz == BOBCAT_SCRATCH_MAX_GREEDY_BYTES);
+            bobcat_diag_t d{};
+            auto run = [&](int form) {
+                if (form == 0) return bobcat_decode_hard(n, k, cw, &o, arena, sz, out, &d);
+                if (form == 1) return bobcat_decode_soft(n, k, bytes, &o, arena, sz, out, &d);
+                if (form == 2) return bobcat_decode_soft_with_plan(storage, bytes, &o, arena, sz, out, &d);
+                if (form == 3) return bobcat_decode_soft_q8(n, k, samples, &o, arena, sz, out, &d);
+                return bobcat_decode_soft_q8_with_plan(storage, samples, &o, arena, sz, out, &d);
+            };
+            for (int form = 0; form < 5; ++form) {
+                o.verify_cb = nullptr;
+                o.verify_ctx = nullptr;
+                CHECK(run(form) == BOBCAT_OK);
+                CHECK(!std::memcmp(msg, out, width));
+                CHECK(!d.verify_calls && (d.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST));
+                CHECK(!(d.flags_out & BOBCAT_DIAG_FLAG_VERIFIED));
+                struct Witness { unsigned calls; bool accept; } w{};
+                o.verify_ctx = &w;
+                o.verify_cb = [](const uint8_t *p, uint32_t bits, void *ctx) {
+                    auto &state = *static_cast<Witness *>(ctx);
+                    CHECK(++state.calls == 1 && bits == k);
+                    CHECK(!std::memcmp(p, msg, bobcat_packed_bytes(bits)));
+                    return state.accept;
+                };
+                for (uint32_t cap : {0u, 1u, 8u, 9u, 10u, 64u}) {
+                    o.max_verify_calls = cap;
+                    std::memset(out, 0xd7, width);
+                    w = {0, false};
+                    CHECK(run(form) == (cap == 1 ? BOBCAT_ERR_BUDGET_EXHAUSTED :
+                                                   BOBCAT_ERR_REJECTED_UNVERIFIED));
+                    CHECK(w.calls == 1 && d.verify_calls == 1 && d.subblocks_verified == 0);
+                    CHECK(bool(d.flags_out & BOBCAT_DIAG_FLAG_BUDGET_HIT) == (cap == 1));
+                    CHECK(std::all_of(out, out + width, [](uint8_t b) { return b == 0xd7; }));
+                    w = {0, true};
+                    CHECK(run(form) == BOBCAT_OK && !std::memcmp(msg, out, width));
+                    CHECK(w.calls == 1 && d.verify_calls == 1 && d.subblocks_verified == 1);
+                    CHECK(d.effort_used == (cap == 1 || cap == 8 ? BOBCAT_EFFORT_DEEP :
+                                            cap == 9 ? BOBCAT_EFFORT_BALANCED :
+                                                       BOBCAT_EFFORT_ULTRA_FAST));
+                    CHECK((d.flags_out & BOBCAT_DIAG_FLAG_VERIFIED) != 0);
+                }
+                for (auto effort : {BOBCAT_EFFORT_FAST, BOBCAT_EFFORT_BALANCED}) {
+                    const unsigned first = effort == BOBCAT_EFFORT_FAST ? 1u : 2u;
+                    o.effort = effort;
+                    for (unsigned cap : {first, first + 1}) {
+                        o.max_verify_calls = cap;
+                        w = {0, true};
+                        CHECK(run(form) == BOBCAT_OK && w.calls == 1);
+                        CHECK(d.effort_used == (cap == first ? effort : BOBCAT_EFFORT_ULTRA_FAST));
+                    }
+                }
+                o.effort = BOBCAT_EFFORT_DEEP;
+            }
+            o.verify_cb = nullptr;
+            o.verify_ctx = nullptr;
+            o.flags |= BOBCAT_FLAG_GREEDY_ONLY;
+            if (k > 1)
+                CHECK(run(4) == BOBCAT_ERR_UNCORRECTABLE && !d.verify_calls);
+            o.known_mask = o.known_bits = nullptr;
+            CHECK(run(4) == BOBCAT_OK);
+            samples[0] = 0;
+            std::memset(out, 0xd7, width);
+            CHECK(run(4) == BOBCAT_ERR_UNCORRECTABLE && !d.verify_calls);
+            CHECK(std::all_of(out, out + width, [](uint8_t b) { return b == 0xd7; }));
+            samples[0] = 224;
+        }
+    }
+}
+
 } // namespace
 
 int main() {
+    check_identity();
     static constexpr uint32_t shapes[][2] = {
         {1, 1}, {3, 2}, {17, 1}, {64, 63}, {64, 32}, {96, 95}, {97, 17}, {112, 110},
         {128, 64}, {224, 104}, {256, 128}, {257, 127}, {639, 512}, {640, 320},
