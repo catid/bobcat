@@ -250,12 +250,21 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                 r = wasm_v128_load(a + h + j);
             }
             v128_t label = wasm_v128_load(sym+j);
+#if defined(__wasm_relaxed_simd__)
+            v128_t x = wasm_i8x16_relaxed_swizzle(tab, label);
+            if constexpr (legs_max == 8) {
+                x = wasm_i8x16_add(
+                    wasm_i8x16_relaxed_swizzle(tab,wasm_v128_and(label,wasm_i8x16_splat(15))),
+                    wasm_i8x16_relaxed_swizzle(wasm_v128_load(o.upper),wasm_u8x16_shr(label,4)));
+            }
+#else
             v128_t x = wasm_i8x16_swizzle(tab, label);
             if constexpr (legs_max == 8) {
                 x = wasm_i8x16_add(
                     wasm_i8x16_swizzle(tab,wasm_v128_and(label,wasm_i8x16_splat(15))),
                     wasm_i8x16_swizzle(wasm_v128_load(o.upper),wasm_u8x16_shr(label,4)));
             }
+#endif
             v128_t y = wasm_i8x16_sub(mag, x);
             v128_t p = wasm_u8x16_add_sat(l, x), q = wasm_u8x16_add_sat(r, y);
             v128_t d = wasm_u8x16_add_sat(l, y), e = wasm_u8x16_add_sat(r, x);
@@ -1016,14 +1025,15 @@ static int score_msg(const TrellisPlan &w, const Sample *samples, const u8 *msg)
 }
 
 static __attribute__((noinline)) bool compact_run(
-    const TrellisPlan &w, const FoldedObs &fobs, u8 *arena_mem, Gate &gate, int effort) noexcept {
+    const TrellisPlan &w, const FoldedObs &fobs, u8 *arena_mem, Gate &gate, int effort,
+    int arena_bytes = int(::bobcat::fec_detail::kFecScratchL1Bytes)) noexcept {
     const int s = w.s, t = w.t, h = s / 2;
     const int kbytes = (w.k + 7) >> 3;
 
     const bool verified = gate.opts.verify_cb != nullptr;
     const int norm_mask = (3);
 
-    Arena a{arena_mem, int(::bobcat::fec_detail::kFecScratchL1Bytes)};
+    Arena a{arena_mem, arena_bytes};
     // Pin conflicts can eliminate proposals without spending a callback.
     auto *clist = CompactList::create(a, kbytes, verified ? 64 : 1);
 
@@ -1164,23 +1174,26 @@ static __attribute__((noinline)) bool compact_run(
                 bool ok = true;
                 for (int top = top_init; top && ok;) {
                     const int start = bounded_max(top - depth, 0);
-                    __builtin_memset(x, metric(255), size_t(s));
-                    x[sh] = u8(signbit8);
-                    for (int i = 0; i < top; ++i) {
-                        Branch tmp_b;
-                        const Branch &b = get_br(i, tmp_b);
-                        if (i < start) sweep<false, false>(row, b, x, y);
-                        else {
-                            row.plane = planes + (i - start) * (s / 8);
-                            sweep<false, true>(row, b, x, y);
+                    // The margin pass never writes planes. Reuse the survivor for detours.
+                    if (!pass || depth < t) {
+                        __builtin_memset(x, metric(255), size_t(s));
+                        x[sh] = u8(signbit8);
+                        for (int i = 0; i < top; ++i) {
+                            Branch tmp_b;
+                            const Branch &b = get_br(i, tmp_b);
+                            if (i < start) sweep<false, false>(row, b, x, y);
+                            else {
+                                row.plane = planes + (i - start) * (s / 8);
+                                sweep<false, true>(row, b, x, y);
+                            }
+                            swap_val(x, y);
+                            if (((i + 1) & norm_mask) == 0 && normalize(x, s) == 255) {
+                                ok = false;
+                                break;
+                            }
                         }
-                        swap_val(x, y);
-                        if (((i + 1) & norm_mask) == 0 && normalize(x, s) == 255) {
-                            ok = false;
-                            break;
-                        }
+                        if (!ok || (top == t && metric(x[sh]) == 255)) { ok = false; break; }
                     }
-                    if (!ok || (top == t && metric(x[sh]) == 255)) { ok = false; break; }
                     for (int i = top - 1; i >= start; --i) {
                         if (!pass) path_st[i + 1] = u16(st[0]);
                         const u8 *pl = planes + (i - start) * (s / 8);
@@ -1257,6 +1270,274 @@ static __attribute__((noinline)) bool compact_run(
     return false;
 }
 
+struct TrellisDualOsd {
+    u64 H[256], basis[64], coeff[64];
+    u16 order[256], freepos[256], pivot[64], counts[130], mag[256], weight[256];
+    u32 value[8][256];
+    u8 hard[256];
+
+    inline bool offer_cand(const TrellisPlan &w, u64 s, int a, int b, Gate &gate) noexcept {
+        if (a >= 0) hard[freepos[a]] ^= 1;
+        if (b >= 0) hard[freepos[b]] ^= 1;
+        for (u64 m = s; m; m &= m - 1) hard[pivot[ctz64(m)]] ^= 1;
+        u8 msg[kBytes];
+        const bool inv_ok = trellis_inverse(w, hard, msg);
+        if (a >= 0) hard[freepos[a]] ^= 1;
+        if (b >= 0) hard[freepos[b]] ^= 1;
+        for (u64 m = s; m; m &= m - 1) hard[pivot[ctz64(m)]] ^= 1;
+        return inv_ok && gate.offer(msg);
+    }
+
+#if defined(__GNUC__) && !defined(__clang__) && defined(__AVX2__) && !defined(__AVX512F__)
+    __attribute__((target("general-regs-only")))
+#endif
+    __attribute__((noinline)) bool run(const TrellisPlan &w, const u64 *H_col,
+                                       const FoldedObs &fobs, Gate &gate) noexcept {
+        const int n = w.n, k = w.k, p = n - k;
+        int max_a = 0;
+        for (int i = 0; i < n; ++i) {
+            const int a = iabs(fobs.samples[i]);
+            if (a > max_a) max_a = a;
+        }
+        if (!max_a) return false;
+        int bshift = 0;
+        while ((max_a >> bshift) > 127) ++bshift;
+
+        __builtin_memset(counts, 0, sizeof(counts));
+        for (int i = 0; i < n; ++i) {
+            const int v = fobs.samples[i];
+            const int a = iabs(v);
+            hard[i] = u8(v < 0);
+            mag[i] = u16(a);
+            ++counts[1 + (a >> bshift)];
+        }
+        for (int i = 1; i < 129; ++i) counts[i] += counts[i - 1];
+        for (int i = 0; i < n; ++i) order[counts[mag[i] >> bshift]++] = u16(i);
+
+        __builtin_memset(basis, 0, sizeof(basis));
+        int r = 0, f = 0;
+        u64 sy = 0;
+        for (int i = 0; i < n; ++i) {
+            const int pos = order[i];
+            u64 a = H_col[pos], b = 0;
+            while (a) {
+                const int h = ctz64(a);
+                if (!basis[h]) {
+                    basis[h] = a;
+                    pivot[r] = u16(pos);
+                    const u64 one = u64(1) << (r++);
+                    coeff[h] = b ^ one;
+                    b = one;
+                    break;
+                }
+                a ^= basis[h];
+                b ^= coeff[h];
+            }
+            if (!a) {
+                H[f] = b;
+                weight[f] = mag[pos];
+                freepos[f++] = u16(pos);
+            }
+            if (hard[pos]) sy ^= b;
+        }
+        if (r != p) return false;
+
+        // Compute exact two smallest free-column magnitudes m1 <= m2 for Fossorier's ML certificate.
+        u32 m1 = 0xFFFFFFFFu, m2 = 0xFFFFFFFFu;
+        for (int i = 0; i < f; ++i) {
+            const u32 w_i = weight[i];
+            if (w_i < m1) { m2 = m1; m1 = w_i; }
+            else if (w_i < m2) { m2 = w_i; }
+        }
+        if (f < 1) m1 = 0;
+        if (f < 2) m2 = 0;
+
+        const int p_bytes = (p + 7) >> 3;
+        for (int h = 0; h < p_bytes; ++h) {
+            value[h][0] = 0;
+            for (int i = 1; i < 256; ++i) {
+                const int l = 8 * h + ctz32(u32(i));
+                value[h][i] = value[h][i & (i - 1)] + (l < p ? u32(mag[pivot[l]]) : 0u);
+            }
+        }
+        for (int h = p_bytes; h < 8; ++h) __builtin_memset(value[h], 0, sizeof(value[h]));
+
+        auto full_cost = [&](u32 base, u64 s) noexcept -> u32 {
+            return base + value[0][u8(s)]       + value[1][u8(s >> 8)]
+                        + value[2][u8(s >> 16)] + value[3][u8(s >> 24)]
+                        + value[4][u8(s >> 32)] + value[5][u8(s >> 40)]
+                        + value[6][u8(s >> 48)] + value[7][u8(s >> 56)];
+        };
+
+        const bool verified = gate.opts.verify_cb != nullptr;
+        const u32 cert1 = m1;
+        const u32 cert2 = (f >= 2) ? (m1 + m2) : 0xFFFFFFFFu;
+        gate.stage = BOBCAT_EFFORT_ULTRA_FAST;
+
+        // OSD-0 check; skip OSD-1 scan when Fossorier certificate proves D(c_0) < m1.
+        const u32 d0 = full_cost(0u, sy);
+        u32 best_d = d0;
+        u64 best_s = sy;
+        int best_a = -1;
+        if (d0 >= cert1) {
+            for (int i = 0; i < f; ++i) {
+                const u32 u = weight[i];
+                if (!bshift && u >= best_d) break;
+                if (u >= best_d) continue;
+                const u64 s = sy ^ H[i];
+                const u32 c = full_cost(u, s);
+                if (c < best_d) { best_d = c; best_s = s; best_a = i; }
+            }
+        }
+
+        if (!verified) {
+            // Fossorier sufficient ML optimality certificate: D(c_0) < m1 or D(c_best) < m1 + m2.
+            if (best_d < cert2) return offer_cand(w, best_s, best_a, -1, gate);
+            return false;
+        }
+
+        // Verified: if Fossorier certificate proves no 2-flip can beat best_d, skip OSD-2!
+        if (best_d < cert2) {
+            return offer_cand(w, best_s, best_a, -1, gate);
+        }
+
+        // Stage B: correlation-ranked OSD-2 across all MRIPs.
+        u32 best2_d = best_d;
+        u64 best2_s = 0;
+        int best2_a = -1, best2_b = -1;
+        const bool p_le_56 = (p <= 56);
+        for (int i = 0; i + 1 < f; ++i) {
+            const u32 u = weight[i];
+            if (!bshift && u + weight[i + 1] >= best2_d) break;
+            if (u >= best2_d) continue;
+            u32 rem = best2_d - u;
+            const u64 one = sy ^ H[i];
+            if (p_le_56) {
+                for (int j = i + 1; j < f; ++j) {
+                    const u32 wj = weight[j];
+                    if (!bshift && wj >= rem) break;
+                    if (wj >= rem) continue;
+                    const u64 two = one ^ H[j];
+                    const u32 hi = wj + value[6][u8(two >> 48)] + value[5][u8(two >> 40)]
+                                      + value[4][u8(two >> 32)];
+                    if (hi >= rem) continue;
+                    const u32 c = u + hi + value[3][u8(two >> 24)] + value[2][u8(two >> 16)]
+                                         + value[1][u8(two >> 8)]  + value[0][u8(two)];
+                    if (c < best2_d) { best2_d = c; rem = best2_d - u; best2_s = two; best2_a = i; best2_b = j; }
+                }
+            } else {
+                for (int j = i + 1; j < f; ++j) {
+                    const u32 wj = weight[j];
+                    if (!bshift && wj >= rem) break;
+                    if (wj >= rem) continue;
+                    const u64 two = one ^ H[j];
+                    const u32 hi = wj + value[7][u8(two >> 56)] + value[6][u8(two >> 48)]
+                                      + value[5][u8(two >> 40)] + value[4][u8(two >> 32)];
+                    if (hi >= rem) continue;
+                    const u32 c = u + hi + value[3][u8(two >> 24)] + value[2][u8(two >> 16)]
+                                         + value[1][u8(two >> 8)]  + value[0][u8(two)];
+                    if (c < best2_d) { best2_d = c; rem = best2_d - u; best2_s = two; best2_a = i; best2_b = j; }
+                }
+            }
+        }
+        // Offer strictly lower-discrepancy candidate first (exact ML order, cap-independent prefix).
+        if (best2_a >= 0 && offer_cand(w, best2_s, best2_a, best2_b, gate)) return true;
+        if (offer_cand(w, best_s, best_a, -1, gate)) return true;
+        return false;
+    }
+};
+
+static __attribute__((noinline)) bool wava2_run(
+    const TrellisPlan &w, const FoldedObs &fobs, u8 *arena_mem, Gate &gate,
+    int warm_ticks, int top_k, int arena_bytes) noexcept {
+    const int s = w.s, t = w.t, h = s / 2;
+    Arena a{arena_mem, arena_bytes};
+    auto *sym = a.take<u8>(h);
+    for (int j = 0; j < h; ++j) sym[j] = u8(w.lut(j));
+    auto *x = a.take<u8>(s);
+    auto *y = a.take<u8>(s);
+    auto *br = a.take<Branch>(t);
+    auto *planes = a.take<u8>(t * (s / 8));
+    Row row{};
+    row.h = h;
+    row.sym = sym;
+
+    int base_cut = 0;
+    {
+        int sum = 0, mx = -1, win = smaller(w.v, t);
+        for (int i = 0; i < t + win - 1; ++i) {
+            sum += fobs.at(i % t).mag;
+            if (i >= win) sum -= fobs.at((i - win) % t).mag;
+            if (i >= win - 1 && sum > mx) { mx = sum; base_cut = (i + 1 - win / 2) % t; }
+        }
+    }
+    auto idx = [&](int i) noexcept {
+        int j = i + base_cut;
+        while (j < 0) j += t;
+        while (j >= t) j -= t;
+        return j;
+    };
+    for (int i = 0; i < t; ++i) br[i].set(fobs.at(idx(i)));
+
+    const int warm = smaller(warm_ticks, t);
+    __builtin_memset(x, signbit8, size_t(s));
+    for (int i = t - warm; i < t; ++i) {
+        sweep<false, false>(row, br[i], x, y);
+        swap_val(x, y);
+        if (((i - (t - warm) + 1) & 3) == 0) normalize(x, s);
+    }
+
+    const int k_lim = smaller(top_k, 48);
+    gate.stage = BOBCAT_EFFORT_ULTRA_FAST;
+    for (int lap = 0; lap < 2; ++lap) {
+        for (int i = 0; i < t; ++i) {
+            row.plane = planes + i * (s / 8);
+            sweep<false, true>(row, br[i], x, y);
+            swap_val(x, y);
+            if (((i + 1) & 3) == 0 && normalize(x, s) == 255) return false;
+        }
+        // Fast min scan + tight threshold filter avoids O(s * k_lim) insertion sort.
+        int min_m = 255;
+        for (int j = 0; j < s; ++j) {
+            const int m = metric(x[j]);
+            if (m < min_m) min_m = m;
+        }
+        if (min_m >= 255) return false;
+        const int thr = smaller(254, min_m + 36);
+        int best_m[48], best_st[48], nb = 0;
+        for (int i = 0; i < k_lim; ++i) best_m[i] = 255;
+        for (int j = 0; j < s; ++j) {
+            const int m = metric(x[j]);
+            if (m > thr || m >= best_m[k_lim - 1]) continue;
+            int p = (nb < k_lim) ? nb++ : (k_lim - 1);
+            while (p && m < best_m[p - 1]) { best_m[p] = best_m[p - 1]; best_st[p] = best_st[p - 1]; --p; }
+            best_m[p] = m;
+            best_st[p] = j;
+        }
+        // Offer valid closing zero-syndrome codewords directly in path-metric order (zero re-encode).
+        int offered = 0;
+        const int max_lap_offers = (lap == 0) ? 4 : 6;
+        for (int ki = 0; ki < nb && offered < max_lap_offers; ++ki) {
+            u8 msg[kBytes]{};
+            int st = best_st[ki], syn = 0;
+            for (int i = t - 1; i >= 0; --i) {
+                const u8 *pl = planes + i * (s / 8);
+                const int tick = idx(i);
+                const int b = st & 1;
+                if (tick < w.k && b) flip_bit(msg, tick);
+                syn ^= w.col[tick] & -b;
+                const int hs = st >> 1;
+                st = hs + h * bit_bytes(pl, hs + b * h);
+            }
+            if (st == best_st[ki] && !syn) {
+                ++offered;
+                if (gate.offer(msg)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 #if BOBCAT_MAX_BLOCK > 256
 #include "fec_v2_dualcut.inl"
 #endif
@@ -1297,6 +1578,31 @@ static __attribute__((noinline)) bool decode_trellis(
             for (int i = 0; i < list->count; ++i)
                 if (gate.offer(list->message(i))) return true;
             return false;
+        }
+    }
+    // Correlation-ranked dual-OSD front-door for high-rate short trellis codes (p <= 64).
+    // Uses Fossorier's sufficient ML optimality certificate when unverified or cap == 1 (0.000 dB loss).
+    if (!gate.opts.known_mask && trellis_has_dual_osd(w.n, w.k, w.period)) {
+        Arena a{arena, 32768};
+        auto *osd = a.take<TrellisDualOsd>(1);
+        auto *h_buf = a.take<u64>(256);
+        bool have_h = false;
+        if (cache) {
+            __builtin_memcpy(h_buf, cache + trellis_dual_h_offset(), size_t(w.n) * sizeof(u64));
+            have_h = true;
+        } else {
+            auto *g_buf = reinterpret_cast<u64 (*)[4]>(a.take<u64>(256 * 4));
+            have_h = build_trellis_dual_h_with_buf(w, h_buf, g_buf);
+        }
+        if (have_h && osd->run(w, h_buf, fobs, gate)) return true;
+    }
+    // Strictly nested resident-plane WAVA prefix for verified Circular12 short blocks.
+    // Runs before search_graph at every effort level so effort 0 < 1 < 2 < 3 keeps exact
+    // candidate prefixes and preserves full Engine::run(0..effort) FER on every shape.
+    if (!low && w.v == 12 && !w.terminated && n <= 256 && gate.opts.verify_cb && !gate.opts.known_mask) {
+        const int res_bytes = w.t * (w.s / 8) + w.t * int(sizeof(Branch)) + 24576;
+        if (res_bytes <= int(BOBCAT_SCRATCH_MAX_DEFAULT_BYTES)) {
+            if (wava2_run(w, fobs, arena, gate, 32, 48, res_bytes)) return true;
         }
     }
     if (low && w.v == 12) {

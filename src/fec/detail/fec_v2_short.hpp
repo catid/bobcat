@@ -153,6 +153,14 @@ void build_alg_plan(int n, int k, AlgPlan &w) noexcept;
 void build_trellis_plan(int n, int k, TrellisPlan &w) noexcept;
 void trellis_encode(const TrellisPlan &w, const u8 *msg, u8 *cw, bool repeat = true) noexcept;
 bool trellis_inverse(const TrellisPlan &w, const u8 *hard, u8 *msg) noexcept;
+inline bool trellis_has_dual_osd(int n, int k, int period) noexcept {
+    return n <= 256 && period == n && k > 0 && k < n && (n - k) <= 64;
+}
+inline constexpr size_t trellis_dual_h_offset() noexcept {
+    return (sizeof(TrellisPlan) + 7u) & ~size_t(7u);
+}
+bool build_trellis_dual_h_with_buf(const TrellisPlan &w, u64 *H_col, u64 (*G)[4]) noexcept;
+bool build_trellis_dual_h(const TrellisPlan &w, u64 *H_col) noexcept;
 size_t cache_bytes(int n, int k) noexcept;
 void encode(int n, int k, const u8 *msg, u8 *cw, const u8 *payload = nullptr) noexcept;
 template<class Add> void fingerprint(int n, int k, Add sink, u8 *cache) noexcept {
@@ -182,6 +190,13 @@ template<class Add> void fingerprint(int n, int k, Add sink, u8 *cache) noexcept
     } else if (e == v2::Engine::Trellis) {
         TrellisPlan w;
         prepare(w, build_trellis_plan);
+        if (cache && trellis_has_dual_osd(w.n, w.k, w.period)) {
+            if (trellis_dual_h_offset() > sizeof(TrellisPlan))
+                __builtin_memset(cache + sizeof(TrellisPlan), 0, trellis_dual_h_offset() - sizeof(TrellisPlan));
+            u64 dual_h[256]{};
+            build_trellis_dual_h(w, dual_h);
+            __builtin_memcpy(cache + trellis_dual_h_offset(), dual_h, size_t(w.n) * sizeof(u64));
+        }
         add(w.period);
         add(w.terminated);
         for(int j=0;j<w.m;++j) add(w.g[j]);

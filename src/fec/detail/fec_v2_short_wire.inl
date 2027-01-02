@@ -486,6 +486,60 @@ bool trellis_inverse(const TrellisPlan &w, const u8 *hard, u8 *msg) noexcept {
     return !check && (x & w.mask) == init;
 }
 
+bool build_trellis_dual_h_with_buf(const TrellisPlan &w, u64 *H_col, u64 (*G)[4]) noexcept {
+    const int n = w.n, k = w.k, p = n - k;
+    if (!trellis_has_dual_osd(n, k, w.period)) return false;
+    __builtin_memset(G, 0, size_t(k) * 4u * sizeof(u64));
+    u8 msg[32]{}, cw[32]{};
+    for (int i = 0; i < k; ++i) {
+        __builtin_memset(msg, 0, size_t((k + 7) >> 3));
+        msg[i >> 3] = u8(1u << (i & 7));
+        trellis_encode(w, msg, cw, false);
+        for (int b = 0; b < n; ++b) {
+            if ((cw[b >> 3] >> (b & 7)) & 1u) G[i][b >> 6] |= (u64(1) << (b & 63));
+        }
+    }
+    int piv[256]{};
+    u8 is_piv[256]{};
+    int r = 0;
+    for (int c = 0; c < n && r < k; ++c) {
+        int found = -1;
+        for (int i = r; i < k; ++i) {
+            if ((G[i][c >> 6] >> (c & 63)) & 1u) { found = i; break; }
+        }
+        if (found < 0) continue;
+        if (found != r) {
+            for (int w4 = 0; w4 < 4; ++w4) { u64 t = G[r][w4]; G[r][w4] = G[found][w4]; G[found][w4] = t; }
+        }
+        for (int i = 0; i < k; ++i) {
+            if (i != r && ((G[i][c >> 6] >> (c & 63)) & 1u)) {
+                for (int w4 = 0; w4 < 4; ++w4) G[i][w4] ^= G[r][w4];
+            }
+        }
+        piv[r++] = c;
+        is_piv[c] = 1;
+    }
+    int npiv[64]{}, np = 0;
+    for (int c = 0; c < n; ++c) if (!is_piv[c]) npiv[np++] = c;
+    if (r != k || np != p) return false;
+    for (int c = 0; c < n; ++c) H_col[c] = 0;
+    for (int j = 0; j < p; ++j) H_col[npiv[j]] = u64(1) << j;
+    for (int i = 0; i < k; ++i) {
+        u64 m = 0;
+        for (int j = 0; j < p; ++j) {
+            const int c = npiv[j];
+            if ((G[i][c >> 6] >> (c & 63)) & 1u) m |= u64(1) << j;
+        }
+        H_col[piv[i]] = m;
+    }
+    return true;
+}
+
+__attribute__((noinline)) bool build_trellis_dual_h(const TrellisPlan &w, u64 *H_col) noexcept {
+    u64 G[256][4];
+    return build_trellis_dual_h_with_buf(w, H_col, G);
+}
+
 static void init(int n,int k,AlgPlan &w) { build_alg_plan(n,k,w); }
 static void init(int n,int k,FwhtPlan &w) { build_fwht_plan(n,k,w); }
 static void init(int n,int k,TrellisPlan &w) { build_trellis_plan(n,k,w); }
@@ -501,7 +555,15 @@ size_t cache_bytes(int n, int k) noexcept {
     switch (v2::classify(n,k)) {
         case v2::Engine::Fwht: return sizeof(FwhtPlan);
         case v2::Engine::Algebraic: return sizeof(AlgPlan);
-        case v2::Engine::Trellis: return sizeof(TrellisPlan);
+        case v2::Engine::Trellis: {
+            if (n <= 256 && k > 0 && k < n && (n - k) <= 64) {
+                TrellisPlan w;
+                build_trellis_plan(n, k, w);
+                if (trellis_has_dual_osd(w.n, w.k, w.period))
+                    return trellis_dual_h_offset() + size_t(n) * sizeof(u64);
+            }
+            return sizeof(TrellisPlan);
+        }
         default: return 0;
     }
 }

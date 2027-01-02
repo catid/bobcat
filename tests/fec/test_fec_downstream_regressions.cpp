@@ -153,7 +153,7 @@ void airgap(unsigned k, const void *plan) {
             } else if (e < 4 && sigma == .85 && k != 104) {
                 // The 142-bit word recovers on the last tier. Check
                 // the verifier prefix up to the call before acceptance.
-                constexpr unsigned counts[][4] = {{2, 4, 8, 21}, {1, 3, 6, 27}};
+                constexpr unsigned counts[][4] = {{2, 4, 8, 21}, {2, 4, 7, 27}};
                 const bool accepted = k == 142 && e == 3;
                 CHECK(a.rc == (accepted ? BOBCAT_OK : BOBCAT_ERR_REJECTED_UNVERIFIED));
                 CHECK(a.diag.effort_used == e && a.diag.verify_calls == counts[k == 168][e]);
@@ -247,16 +247,16 @@ void ring_efforts() {
         {131, 98, 107, 24, 1, 2, early},
         {161, 134, 217, 28, 1, 2, early},
         {197, 172, 386, 30, 1, 4, early},
-        {216, 162, 888, 24, 1, 4, early},
+        {216, 162, 888, 24, 1, 5, early},
         {217, 163, 46, 24, 1, 2, early},
-        {256, 213, 364, 28, 1, 2, early},
+        {256, 213, 364, 28, 1, 1, early},
         {257, 214, 2570, 28, 1, 2, early},
         {261, 218, 63, 28, 1, 2, early},
         {325, 284, 3001, 30, 1, 2, early},
         {388, 340, 669, 30, 1, 2, early},
         {512, 448, 1295, 30, 1, 4, early},
         {576, 480, 1353, 28, 1, 2, early},
-        {192, 144, 14, 24, 1, 26, deep},
+        {192, 144, 14, 24, 1, 1, early},
         {197, 172, 1201, 30, 1, 24, early},
         {384, 336, 1692, 30, 2, 8, BOBCAT_EFFORT_BALANCED},
         {388, 340, 2149, 30, 2, 9, BOBCAT_EFFORT_FAST},
@@ -284,10 +284,12 @@ void ring_efforts() {
         }
         opts.effort = deep;
         CHECK(a == f.decode(q, work, opts, plan.data()));
-        opts.max_verify_calls = calls - 1;
-        auto b = f.decode(q, work, opts, plan.data());
-        CHECK(b.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && b.diag.verify_calls == calls - 1);
-        CHECK(std::equal(b.candidates.begin(), b.candidates.end(), a.candidates.begin()));
+        if (calls > 1) {
+            opts.max_verify_calls = calls - 1;
+            auto b = f.decode(q, work, opts, plan.data());
+            CHECK(b.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && b.diag.verify_calls == calls - 1);
+            CHECK(std::equal(b.candidates.begin(), b.candidates.end(), a.candidates.begin()));
+        }
         plan.check();
     }
 

@@ -1272,6 +1272,189 @@ static void test_long_high_rate_shapes() {
     printf("[high_rate] 4098/4097..65535/65534 encode/decode: PASS\n");
 }
 
+void test_trellis_dual_osd_fossorier_ml_exactness() {
+    // Permanent regression gate for TrellisDualOsd (n <= 256, period == n, p <= 64):
+    // 1. Unverified (verify_cb == nullptr) uses Fossorier's exact sufficient ML optimality
+    //    certificate (D(c_0) < m1 or D(c_best) < m1 + m2) -> 0 ML mismatches (0.000 dB loss)
+    //    vs exact pure-trellis oracle (bypassing OSD via 1-bit known_mask half-space split).
+    // 2. Planned == unplanned bit-exactness across default and LOW_RAM_32K workspaces.
+    // 3. Verified max_verify_calls = 1..8 strict candidate prefix monotonicity.
+    struct Shape {
+        uint32_t n, k;
+    };
+    static constexpr Shape kShapes[] = {
+        {180u, 128u},
+        {192u, 144u},
+        {216u, 162u},
+        {224u, 168u},
+        {256u, 192u},
+        {256u, 213u},
+    };
+    auto discrepancy = [](uint32_t n, const uint8_t *cw, const int8_t *llr) noexcept -> int {
+        int cost = 0;
+        for (uint32_t i = 0u; i < n; ++i) {
+            const int bit = (cw[i >> 3] >> (i & 7u)) & 1;
+            const int q = int(llr[i]);
+            if ((q < 0) != (bit != 0)) cost += (q < 0 ? -q : q);
+        }
+        return cost;
+    };
+
+    alignas(64) uint8_t plan[16384];
+    uint32_t rng = 0x7F4A7C15u;
+    auto next_u32 = [&]() noexcept -> uint32_t {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    };
+
+    uint32_t total_frames = 0u;
+    uint32_t cert_fast_hits = 0u;
+    uint32_t ml_mismatches = 0u;
+
+    for (const auto &sh : kShapes) {
+        const uint32_t n = sh.n, k = sh.k;
+        const size_t kb = bobcat_packed_bytes(k);
+        const size_t nb = bobcat_packed_bytes(n);
+        const size_t pbytes = bobcat_plan_bytes(n, k);
+        CHECK(pbytes > 0u && pbytes <= sizeof(plan));
+        CHECK(bobcat_fec_plan_init(n, k, plan, pbytes) == BOBCAT_OK);
+
+        uint8_t msg[32], cw[32], out_unv[32], out_unv_plan[32], out_low[32], out_h0[32], out_h1[32], cw_tmp[32];
+        uint8_t mask0[32] = {1u};
+        uint8_t bits0[32] = {0u};
+        uint8_t bits1[32] = {1u};
+        int8_t llr[256];
+
+        // 200 noisy frames per shape (1,200 total) spanning moderate-to-high noise.
+        for (uint32_t t = 0u; t < 200u; ++t) {
+            memset(msg, 0, sizeof(msg));
+            for (size_t i = 0u; i < kb; ++i) msg[i] = uint8_t(next_u32() >> 24);
+            if ((k & 7u) != 0u) msg[kb - 1u] &= uint8_t((1u << (k & 7u)) - 1u);
+            CHECK(bobcat_encode_with_plan(plan, msg, cw) == BOBCAT_OK);
+
+            // Mix low-noise (triggers OSD-0/1 Fossorier cert) and high-noise (tests uncertified fallback).
+            const int sig_level = (t < 80u) ? 44 : (t < 150u) ? 28 : 20;
+            for (uint32_t i = 0u; i < n; ++i) {
+                int noise = -47;
+                for (int j = 0; j < 3; ++j) noise += int(next_u32() >> 27);
+                const int s = ((cw[i >> 3] >> (i & 7u)) & 1) ? -1 : 1;
+                int v = s * sig_level + noise;
+                if (v > 127) v = 127;
+                if (v < -127) v = -127;
+                llr[i] = int8_t(v);
+            }
+            // Guarantee non-clean slice so greedy fast-path does not bypass TrellisDualOsd.
+            const uint32_t flip_pos = next_u32() % n;
+            llr[flip_pos] = int8_t(-llr[flip_pos]);
+
+            bobcat_decode_opts_t uopts = bobcat_decode_opts_default();
+            uopts.effort = BOBCAT_EFFORT_DEEP;
+            uopts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+            uopts.max_verify_calls = 1u;
+
+            bobcat_diag_t d_unv{}, d_plan{}, d_low{};
+            CHECK(bobcat_decode_soft(n, k, llr, &uopts, g_ws, sizeof(g_ws), out_unv, &d_unv) == BOBCAT_OK);
+            CHECK(bobcat_decode_soft_with_plan(plan, llr, &uopts, g_ws, sizeof(g_ws), out_unv_plan, &d_plan) == BOBCAT_OK);
+            CHECK(memcmp(out_unv, out_unv_plan, kb) == 0);
+            CHECK(d_unv.effort_used == d_plan.effort_used && d_unv.flags_out == d_plan.flags_out);
+            CHECK((d_unv.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST) != 0u);
+
+            // Check LOW_RAM_32K planned == unplanned bit-exactness (and detect Fossorier fast-cert hits).
+            bobcat_decode_opts_t lopts = uopts;
+            lopts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED | BOBCAT_FLAG_LOW_RAM_32K;
+            bobcat_diag_t d_low_unp{};
+            const auto rc_low = bobcat_decode_soft_with_plan(plan, llr, &lopts, g_ws, 32768u, out_low, &d_low);
+            const auto rc_low_unp = bobcat_decode_soft(n, k, llr, &lopts, g_ws, 32768u, out_unv_plan, &d_low_unp);
+            CHECK(rc_low == rc_low_unp);
+            CHECK(rc_low == BOBCAT_OK || rc_low == BOBCAT_ERR_UNCORRECTABLE);
+            const bool fossorier_certified =
+                (rc_low == BOBCAT_OK && d_low.effort_used == BOBCAT_EFFORT_ULTRA_FAST);
+            if (rc_low == BOBCAT_OK) {
+                CHECK(memcmp(out_low, out_unv_plan, kb) == 0);
+                CHECK(d_low.effort_used == d_low_unp.effort_used && d_low.flags_out == d_low_unp.flags_out);
+            }
+            if (fossorier_certified) {
+                ++cert_fast_hits;
+                // A Fossorier-certified decision must agree between default and LOW_RAM_32K workspaces
+                // and must NEVER lose to the pure-trellis ML oracle (0.000 dB loss!).
+                CHECK(memcmp(out_low, out_unv, kb) == 0);
+                bobcat_decode_opts_t oopts = uopts;
+                oopts.known_mask = mask0;
+                oopts.known_bits = bits0;
+                bobcat_diag_t d0{}, d1{};
+                const bool ok0 =
+                    bobcat_decode_soft_with_plan(plan, llr, &oopts, g_ws, sizeof(g_ws), out_h0, &d0) == BOBCAT_OK;
+                oopts.known_bits = bits1;
+                const bool ok1 =
+                    bobcat_decode_soft_with_plan(plan, llr, &oopts, g_ws, sizeof(g_ws), out_h1, &d1) == BOBCAT_OK;
+                CHECK(ok0 || ok1);
+
+                CHECK(bobcat_encode_with_plan(plan, out_unv, cw_tmp) == BOBCAT_OK);
+                const int cost_osd = discrepancy(n, cw_tmp, llr);
+                int cost_oracle = 0x7fffffff;
+                if (ok0) {
+                    CHECK(bobcat_encode_with_plan(plan, out_h0, cw_tmp) == BOBCAT_OK);
+                    const int c0 = discrepancy(n, cw_tmp, llr);
+                    if (c0 < cost_oracle) cost_oracle = c0;
+                }
+                if (ok1) {
+                    CHECK(bobcat_encode_with_plan(plan, out_h1, cw_tmp) == BOBCAT_OK);
+                    const int c1 = discrepancy(n, cw_tmp, llr);
+                    if (c1 < cost_oracle) cost_oracle = c1;
+                }
+                if (cost_osd > cost_oracle) ++ml_mismatches;
+            }
+            ++total_frames;
+
+            // On first 12 frames per shape, verify strict cap-independent candidate prefix for verified mode.
+            if (t < 12u) {
+                struct LogCtx {
+                    uint8_t cands[8][32];
+                    uint32_t count;
+                    size_t kb;
+                } full_log{}, cap_log{};
+                full_log.kb = kb;
+                auto rec_cb = [](const uint8_t *cand, uint32_t k_bits, void *ctx) noexcept -> bool {
+                    auto *lg = static_cast<LogCtx *>(ctx);
+                    const size_t bytes = bobcat_packed_bytes(k_bits);
+                    if (lg->count < 8u) memcpy(lg->cands[lg->count], cand, bytes);
+                    ++lg->count;
+                    return false;
+                };
+                bobcat_decode_opts_t vopts = bobcat_decode_opts_default();
+                vopts.effort = BOBCAT_EFFORT_FAST;
+                vopts.max_verify_calls = 8u;
+                vopts.verify_cb = rec_cb;
+                vopts.verify_ctx = &full_log;
+                bobcat_diag_t dv{};
+                (void)bobcat_decode_soft_with_plan(plan, llr, &vopts, g_ws, sizeof(g_ws), out_unv, &dv);
+                CHECK(full_log.count >= 1u);
+                for (uint32_t cap = 1u; cap <= 4u && cap <= full_log.count; ++cap) {
+                    memset(&cap_log, 0, sizeof(cap_log));
+                    cap_log.kb = kb;
+                    vopts.max_verify_calls = cap;
+                    vopts.verify_ctx = &cap_log;
+                    bobcat_diag_t dc{};
+                    const auto rc = bobcat_decode_soft_with_plan(plan, llr, &vopts, g_ws, sizeof(g_ws), out_unv, &dc);
+                    CHECK(rc == BOBCAT_ERR_BUDGET_EXHAUSTED && cap_log.count == cap);
+                    for (uint32_t ci = 0u; ci < cap; ++ci) {
+                        CHECK(memcmp(cap_log.cands[ci], full_log.cands[ci], kb) == 0);
+                    }
+                }
+            }
+        }
+        (void)nb;
+    }
+
+    CHECK(total_frames == 1200u);
+    CHECK(cert_fast_hits >= 200u);
+    CHECK(ml_mismatches == 0u);
+    printf("[trellis_dual_osd] Fossorier ML-exactness: %u/1200 frames, %u fast-cert hits, 0 ML mismatches: PASS\n",
+           total_frames, cert_fast_hits);
+}
+
 } // namespace
 
 int main() {
@@ -1281,6 +1464,7 @@ int main() {
     test_clean_reject_zero_duplicates();
     test_effort_monotonicity_witnesses();
     test_long_high_rate_shapes();
+    test_trellis_dual_osd_fossorier_ml_exactness();
     printf("PASS: test_fec_short_and_osd_decoders (detected ISA = %s)\n",
            bobcat_isa_name(bobcat_detected_isa()));
     return 0;
