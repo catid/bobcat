@@ -1,116 +1,52 @@
-# Bobcat 2.0.0 equations and API index
+# Bobcat 2.0.0 · Equation and implementation index
 
-For a custom frame length, start with [general bit FEC](docs/math/08-general-bit-fec-and-list-search.md). Chapters 1–7 cover the companion. Chapter 8 follows the frame encoder, soft observations and verifier.
+For an arbitrary bit budget start with [chapter 08](docs/math/08-general-bit-fec-and-list-search.md). For an existing standard start with the [acceptance rule](docs/math/01-verification-and-vtc.md) and the chapter for that format.
 
-The [optional batch kernels](docs/math/08-general-bit-fec-and-list-search.md#optional-batch-and-incremental-decoders) use SIMD comparisons to pack CPU inputs. On the GPU, a six-input check reuses its extrinsic values in registers. Both paths preserve the corresponding scalar message representation.
-
-A QR symbol can lead you to three different decoders. Choose by the part of the symbol you have in hand.
-
-For **15 format bits**, start with [the header code](docs/math/02-rs1b-and-qr-headers.md#5-how-are-the-qr-headers-packed). For **one RS block**, start with [the field and roots](docs/math/02-rs1b-and-qr-headers.md#1-which-field-and-roots-should-i-use). For **a sampled grid**, start with [the interleaver](docs/math/07-tpc-and-qr-model2.md#5-how-many-bytes-fit-in-a-qr-symbol).
-
-Use this page to go from a quantity, a wire format or a C function to its definition.
-
-[Chapters](#1-which-chapter-do-i-need) · [Units](#2-what-do-the-numbers-mean) · [Packing](#3-how-are-bits-counted) · [C functions](#4-which-function-implements-it) · [References](#5-where-do-the-methods-come-from)
+[Five-minute overview](math.md) · [Exact dispatch](docs/DISPATCH_TABLE.md) · [Code and memory](code_math.md) · [Vector layouts](simd_details.md)
 
 ## 1. Which chapter do I need?
 
-| Question | Detailed chapter |
-| --- | --- |
-| How can the most likely message still be unsafe to deliver? | [1. Likelihoods, noise, posterior odds and output](docs/math/01-verification-and-vtc.md) |
-| How do I locate a bad byte or solve for erased bits? | [2. Reed–Solomon and QR headers](docs/math/02-rs1b-and-qr-headers.md) |
-| Can I cover a whole codebook, or use its most reliable independent bits? | [3. Short codes and ordered statistics](docs/math/03-short-block-and-osd.md) |
-| Which paths share a state, and which must close a circle? | [4. Viterbi, WAVA and line codes](docs/math/04-viterbi-wava-and-mlse.md) |
-| How do parity checks, pilots and repeat transmissions help? | [5. LDPC, HF combining and wireless adapters](docs/math/05-ldpc-and-harq.md) |
-| Which conclusions depend on a model or an explicit premise? | [6. Scope of the 95 Lean statements](docs/math/06-formal-proofs-map.md) |
-| How do row and column decisions or several RS blocks give one result? | [7. Turbo product codes and QR Model 2](docs/math/07-tpc-and-qr-model2.md) |
-| How do I choose any message and wire sizes? | [8. Bit FEC, tail biting, erasures and sparse checks](docs/math/08-general-bit-fec-and-list-search.md) |
-
-For an introduction, read [a noisy word by hand](codec_details.md) and the [mathematical overview](math.md). For the implementation, follow the [SIMD examples](simd_details.md) and [kernel table map](code_math.md).
-
-For `n > 2048`, `17 ≤ k ≤ 160` and `10k < n` the compact [folded decoder](src/fec/detail/fec_rate_decode.inl) packs 1,024 decisions into 128 bytes per trellis step and reuses the two metric rows for pairs of branch weights and a 256-entry cache, matching the full decoder's merge-excess ordering. The [short receiver](src/fec/detail/fec_tu_body.inl) can certify a single winner after either of its first two complete orders or a bounded check of the remaining triples ([Chapter 8](docs/math/08-general-bit-fec-and-list-search.md)).
-
-The [wire selector](src/fec/detail/fec_block_wire.hpp) uses both frame length and dimension. The memory-12 extended trellis for `641 ≤ n ≤ 2048`, `k ≤ 256` and `3k ≤ n` packs its eight-output branch labels as two nibbles and its four-output labels as one. The low-rate [graph](src/fec/detail/low/graph.hpp) through 2,048 bits uses 32-bit circulants and packs parity immediately after the last message bit. Its [layered updates](src/fec/detail/low/light.hpp) store signed byte contributions and rotate 16-bit beliefs. The half-rate decoder works in permuted byte order and expands punctures before iteration. The short-parity receiver stores one column per circulant orbit in full memory and regenerates columns in small memory. The [decoder](src/fec/detail/fec_block.inl) submits only complete messages to the common verifier.
-
-For soft input above 16,384 bits with 65–127 parity bits, full memory and no known-bit mask, [Chapter 8](docs/math/08-general-bit-fec-and-list-search.md#long-bch-words-with-short-parity) follows the Forney GMD and Chase II trials. It explains when the distance bound certifies the lowest-cost BCH word and how that affects the verifier budget.
+| Chapter | Question | Main calculation |
+| --- | --- | --- |
+| [01 · Verification and calibration](docs/math/01-verification-and-vtc.md) | Is there enough evidence to deliver a word? | Likelihood intervals, rival mass, no-signal test, erasure and calibration |
+| [02 · Reed–Solomon and QR headers](docs/math/02-rs1b-and-qr-headers.md) | Which missing or damaged symbols are recoverable? | Field maps, syndromes, locator and evaluator, soft trials |
+| [03 · Short codes and OSD](docs/math/03-short-block-and-osd.md) | Can we certify the best word without scoring every word? | Turyn comparison, syndrome states, pivot costs and omitted mass |
+| [04 · Viterbi, WAVA and MLSE](docs/math/04-viterbi-wava-and-mlse.md) | Which state sequences fit the signal? | Branch metrics, closure and list traceback |
+| [05 · LDPC and HARQ](docs/math/05-ldpc-and-harq.md) | How can checks and retransmissions share evidence? | Sparse updates, independent columns, HF combining and wireless adapters |
+| [06 · Formal proofs](docs/math/06-formal-proofs-map.md) | Which premises does each claim require? | [95 public theorems in eleven modules](proofs/bobcat_bounds/README.md) |
+| [07 · Product codes and QR Model 2](docs/math/07-tpc-and-qr-model2.md) | How does a two-dimensional input map to codewords? | Component decoding, extrinsic advice, block geometry and interleaving |
+| [08 · General bit FEC](docs/math/08-general-bit-fec-and-list-search.md) | What does a particular bit budget put on the wire? | Boundaries, Walsh correlation, algebraic checks, trellis paths, Rates and High |
 
 ## 2. What do the numbers mean?
 
-The bit API uses Q4 bytes in units of one eighth of a natural log unit. An input of +8 means odds of about 2.72 to 1 for zero. To convert a natural-log reading to bits, divide by the natural logarithm of two before quantizing.
-
-The companion uses base-two logarithms. In a Q-format number with $`q`$ fractional bits, divide the stored integer by $`2^q`$.
-
-For example, a Q3 LLR of −8 and a Q8 LLR of −256 both favor one by 2 to 1. A **positive** LLR favors zero.
-
-| Quantity | Unit | Where it appears |
+| Convention | [Bit FEC](include/bobcat/bobcat.h) | [Classical standards](include/bobcat/soft_decision.h) |
 | --- | --- | --- |
-| Signed 8-bit LLR | Q3 | `bobcat_llr_i8`, `bobcat_llr_finalize_i8` |
-| Signed 16-bit LLR | Q8 | `bobcat_llr_i16` and normalized observations |
-| Signed 16-bit amplitude | Q12 | `samples_q12`, `matched_q12` and pilot residuals |
-| Relative LLR gain | Q16 | `llr_scale_q16 = 65536` means unity |
-| Log mass or log-odds | Q16 bits | `log_mass_lo`, `log_mass_hi`, `omitted_hi`, `reference_lo`, `log_h0_h1_q16`, `log_post_ratio` |
-| Noise variance or signal-to-noise ratio | Q20 | `sigma2_q20` or `es_n0_q20` respectively |
-| HF variance | Q24 | `variance_q24`, `floor_q24`, `nominal_q24` |
-| Internal cell probability bounds | Q48 | [Calibration](src/soft_decision/verify/calibration.cpp) |
-| Decision threshold or reported noise exponent | Whole bits | `fa_bits`, `odds_bits`, `pfa_bound_log2` |
+| Packed chronological bit zero | Mask `0x01` | Mask `0x80` |
+| Signed byte | Q4, $`8\ln(P_0/P_1)`$ | Q3, $`8\log_2(P_0/P_1)`$ |
+| Signed 16-bit word | Q8, $`128\ln(P_0/P_1)`$ | Q8, $`256\log_2(P_0/P_1)`$ |
+| Soft delivery | Application callback, with explicit exceptions | Built-in evidence and verification policy |
 
-**Zero has two meanings.**
-
-An LLR of zero is an uninformative bit. A log-mass of zero is unit weight. Use `BOBCAT_LOG_ZERO` for zero mass and `BOBCAT_NO_INDEX` for a missing index.
-
-The lower and upper subscripts describe the direction of rounding. Giving the winner a lower bound and its alternatives upper bounds makes a marginal comparison more likely to withhold the result. [Chapter 1](docs/math/01-verification-and-vtc.md) gives the exact integer rules.
+Both conventions favor zero for positive samples. The same integer can carry different evidence across the two APIs. Use the specified logarithm and scale when generating a channel. In particular, a core Q8 frame has sixteen times the nominal Q4 scale before [block conversion](docs/math/08-general-bit-fec-and-list-search.md#likelihood-and-quantization).
 
 ## 3. How are bits counted?
 
-**General bit FEC** uses the least significant bit first in each byte. Clear unused high bits. The [source map](CODE_MANIFEST.md) gives the length boundaries and public entry points.
+For general bit FEC, $`n`$ counts transmitted bits, $`k`$ counts input bits and $`p=n-k`$. A Sip40 payload has $`k-40`$ bits. Each array needs $`\lceil b/8\rceil`$ bytes for $`b`$ packed bits. Soft input has one sample per transmitted bit. For RS-1B, $`n`$ and $`k`$ count **bytes**. A batch of $`w`$ full received words has $`8nw`$ bit observations.
 
-**Companion.** For a packed string with $`n`$ bits, use $`\lceil n/8\rceil`$ bytes. Store chronological bit $`i`$ in byte $`\lfloor i/8\rfloor`$, at shift $`7-(i\bmod 8)`$. Clear unused low bits in the last byte.
-
-LLRs have one element per observation, with no byte padding.
-
-| Format | Detail that changes the length or order |
-| --- | --- |
-| RS-1B | Each symbol is a full byte. The first transmitted byte has the highest polynomial degree. |
-| QR headers | Two copies are consecutive **bits**. Two 15-bit fields use 30 readings and two final pad bits. |
-| Custom OSD | Each generator row starts on its own byte boundary. Reduction uses a private limb layout. |
-| Convolutional | Count the retained outputs after puncturing. The low bit of the puncture mask acts first. |
-| HF LDPC | Fixed shortened bits participate in decoding. Only transmitted positions have input LLRs. |
-| BLE | Serialize each PDU octet low bit first. The caller still supplies ordinary PDU bytes. |
-| Product codes | Pack a square in row order. The payload CRC, when enabled, is inside the information square. |
-| QR Model 2 | A grid uses one byte per encoded module or one reading per received module. The other mode uses interleaved codewords. |
-
-<details>
-<summary>Which counts are bounded by the common constants?</summary>
-
-- `BOBCAT_MAX_WORDS = 4096` bounds an RS batch. One word has at most 255 symbols.
-- `BOBCAT_MAX_CANDIDATES = 64` bounds the common verifier list. A search can evaluate far more proposals, including all 4,096 M17 words.
-- `BOBCAT_MAX_OBSERVATIONS = 65536` bounds an individual ordinary observation or reference span. The short batch API streams a longer concatenation of looks in chunks.
-- `BOBCAT_WORKSPACE_ALIGN = 64` is in **bytes**. It applies to workspace, plan storage and HF state.
-
-For array sizes and the minimum number of looks, see [the companion guide](docs/SOFT_DECISION.md).
-
-</details>
+Follow the [packing map](code_math.md#bit-fec-scratch-layout) from input to scratch. The transform splits on high message bits. Trellis lanes hold states. Sparse lanes hold cyclic positions in a lift. The 32 KiB profile can store two four-bit edge messages per byte or reconstruct messages from check packets. For long frames, the [Q8 converter](src/fec/detail/fec_bf_rescale.inl) uses one exponent throughout. The [SPC kernel](src/fec/detail/fec_v2_spc.inl) can merge lists from 2048-sample spans. The [32 KiB Rates kernel](src/fec/detail/fec_rate_packed.inl) can narrow a column before selecting a cyclic residue. These choices leave the [wire](docs/DISPATCH_TABLE.md) unchanged.
 
 ## 4. Which function implements it?
 
-For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**26** exported functions under `@@BOBCAT_2.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
+Both [shared libraries](CMakeLists.txt) use `VERSION 2.0.0 SOVERSION 2`, [`BOBCAT_ABI_VERSION = 0x00020000`](include/bobcat/common.h) and ELF version `BOBCAT_2.0`. The [core map](src/fec/bobcat.map) lists **26 C99 exports**. Read each entry below with the `bobcat_` prefix.
 
-| Bit API group | C functions after `bobcat_` |
-| --- | --- |
-| Runtime and layout | `abi_version`, `version_string`, `detected_isa`, `isa_name`, `status_string`, `workspace_alignment` |
-| Block coding | `params_valid`, `scratch_bytes`, `encode`, `decode_soft`, `decode_hard` |
-| Planning and wire format | `wire_fingerprint`, `plan_bytes`, `fec_plan_init`, `encode_with_plan`, `decode_soft_with_plan` |
-| Channel operations | `boxplus_q4_i8`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4`, `glare_filter_quads224_q4` |
-| Framing | `sip40_seal`, `sip40_open` |
+| Count | Purpose | Functions |
+| ---: | --- | --- |
+| 6 | Runtime | `abi_version`, `version_string`, `detected_isa`, `isa_name`, `status_string`, `workspace_alignment` |
+| 6 | Direct calls | `params_valid`, `scratch_bytes`, `encode`, `decode_soft`, `decode_soft_q8`, `decode_hard` |
+| 7 | Wire and plans | `wire_fingerprint`, `plan_bytes`, `fec_plan_init`, `plan_info`, `encode_with_plan`, `decode_soft_with_plan`, `decode_soft_q8_with_plan` |
+| 5 | Channel | `boxplus_q4_i8`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4`, `glare_filter_quads224_q4` |
+| 2 | Framing | `sip40_seal`, `sip40_open` |
 
-The [shortened graph decoder](docs/math/08-general-bit-fec-and-list-search.md#shortened-graphs-and-erasures) packs 16 table indices at a time on SSSE3, AVX2, NEON and WebAssembly SIMD, combining the low and high bytes of each lookup before accumulating 16-bit costs. The 35-position decoder saves one copy of each active column and edge across progressive retries and restores the mirrored column suffixes to keep rotations contiguous.
-
-For high-rate checks with 4, 8 or 16 lanes, the [sum-product kernel](src/fec/detail/thin/bp.hpp) rotates beliefs into check order and packs the outgoing signs. The [array XOR kernel](src/fec/detail/fec_layer2_kernels.inl) uses six 16-byte threshold rows on 128-bit SIMD targets. The trellis-only AirGap build uses the same scalar rule without the rows.
-
-For the optional companion classical standards suite, the [C99 header](include/bobcat/soft_decision.h), [export list](abi/soft_decision_exports.txt) and [ELF symbol map](src/soft_decision/bobcat_soft_decision.map) describe **67 exported functions** ([`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)). The default ELF symbol suffix is `@@BOBCAT_2.0`.
-
-[The layout file](abi/layout.json) lists 31 public structures on LP64. Plans and HF states use opaque handles.
-
-`bobcat_context_init` is a static inline function that supplies `BOBCAT_ABI_VERSION` to `bobcat_context_init_abi`. It has no extra export. The same applies to helpers such as `bobcat_decoded_bytes` and the [C++20 wrappers](include/bobcat/soft_decision.hpp).
+Use `bobcat_fec_plan_init` for the bit library when including both headers. The [standards map](src/soft_decision/bobcat_soft_decision.map) lists **67 C99 exports** in the groups below. The inline `bobcat_context_init` calls `bobcat_context_init_abi`. [Optional modules](code_math.md#optional-modules) have separate entry points.
 
 ### Setup, plans and shared arithmetic
 
@@ -152,50 +88,87 @@ For the optional companion classical standards suite, the [C99 header](include/b
 
 The suffix `decode` alone does not identify a hard decoder. Look for `bobcat_hard_result_t` or `bobcat_soft_result_t` in the signature. For standalone `bobcat_verify` inspect `accepted` after `BOBCAT_OK`.
 
-## 5. Where do the methods come from?
+## 5. Where does a standards plan store its data?
 
-The [proof ledger](proofs/bobcat_bounds/README.md) gives the exact Lean statements, the [general bit-FEC technical paper](docs/papers/05_cleanroom_general_bit_fec.pdf) ([TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) · [Zenodo `10.5281/zenodo.25764168`](https://doi.org/10.5281/zenodo.25764168)) documents `libbobcat`, and the [wireless radio technical paper](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([Zenodo `10.5281/zenodo.25472467`](https://doi.org/10.5281/zenodo.25472467)) documents `libbobcat_soft_decision`. The December 2026 portfolio addendum ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)) covers rectangular product codes. Jeff Reid shared insights on self-reciprocal CCSDS Reed–Solomon kernels, including constant sharing and register layouts.
+A receiver that decodes the same profile repeatedly can keep the context and plan. It needs a separate workspace for every call in flight.
+
+| Object | Contents | Lifetime |
+| --- | --- | --- |
+| `bobcat_context_t` | ABI marker, selected instruction set and flags | Initialize once. Read only. |
+| `bobcat_plan_t` | Copy of the context, codec parameters, sizes and any cached tables | Keep the backing storage at its original address. Share read-only. |
+| `bobcat_vara_state_t` | Per-session combining state, observations and protocol bookkeeping | Keep in place. Serialize updates. |
+| Workspace | Normalized readings, search state, staged results and optional failure diagnostics | Reuse after the call and any diagnostic read. |
+| Caller output | Committed data and reports | Read after success. |
+
+Use the public size queries in [`soft_decision.h`](include/bobcat/soft_decision.h) (and [`bobcat_scratch_bytes`](include/bobcat/bobcat.h) for `libbobcat`). **Plan storage, combining state and workspace each start at a 64-byte boundary.**
+
+An aligned base does not align an arbitrary offset. If using one allocation, round each area's size up to a multiple of 64 and pass disjoint spans.
+
+### What does a plan save?
+
+[`bobcat_plan_init`](src/soft_decision/core/plan.cpp) validates the description and saves a normalized copy. The handle records its own address, an ABI cookie, the codec and the expected storage size. Copying the raw bytes to another address gives an invalid handle.
+
+- **RS-1B** uses `PlanWithRs1b` to reserve an aligned `Rs1bPlan`. The resolved pointer can also refer to a precomputed plan. The tables include generator coefficients, syndrome roots and position values.
+- **OSD** uses `PlanWithOsd` to store up to 128 rows of eight 64-bit limbs, plus the verification cell description. Initialization checks a custom generator, loads the rows and clears the saved input span. The original generator bytes need only survive initialization.
+- **Other families.** The base plan stores a tagged parameter union and geometry. For instance a zero HF LDPC iteration count becomes 25.
+
+The three plan sizes have compile-time upper bounds of 16 KiB. Query the actual size with `bobcat_plan_storage_bytes`. Workspace is additional.
 
 <details>
-<summary>Hypothesis tests, erasure decisions and confidence intervals</summary>
+<summary>Why do geometry and the decoded length sometimes disagree?</summary>
 
-- J. Neyman and E. S. Pearson, “On the Problem of the Most Efficient Tests of Statistical Hypotheses,” *Philosophical Transactions of the Royal Society A* 231, 289–337 (1933).
-- C. J. Clopper and E. S. Pearson, “The Use of Confidence or Fiducial Limits Illustrated in the Case of the Binomial,” *Biometrika* 26(4), 404–413 (1934).
-- G. D. Forney, Jr., “Exponential Error Bounds for Erasure, List, and Decision Feedback Schemes,” *IEEE Transactions on Information Theory* 14(2), 206–220 (1968).
+`data_bytes` is the encoder's input size. The decoder returns the **whole corrected word** for RS-1B and the **whole frame** for ADS-B. Use `bobcat_decoded_bytes(&geometry)`.
+
+For 64 RS(155,125) words this gives 8,000 input bytes and 9,920 corrected bytes.
+
+For QR grid input, `wire_bits` counts modules and `wire_bytes` also counts modules, one byte per encoded module. The receive span has that many **LLR elements**. A Q8 grid uses twice as many bytes as a Q3 grid.
+
+The [companion API guide](docs/SOFT_DECISION.md) covers other length and packing rules.
 
 </details>
 
-<details>
-<summary>Reed–Solomon, short blocks, ordered statistics and product codes</summary>
+## 6. Where is each operation implemented?
 
-- I. S. Reed and G. Solomon, *Journal of the Society for Industrial and Applied Mathematics* 8(2), 300–304 (1960).
-- G. D. Forney, Jr., *IEEE Transactions on Information Theory* 11(4), 549–557 (1965).
-- E. R. Berlekamp, *Algebraic Coding Theory* (McGraw-Hill, 1968) and *IEEE Transactions on Information Theory* 28(6), 869–874 (1982).
-- J. L. Massey, *IEEE Transactions on Information Theory* 15(1), 122–127 (1969).
-- D. V. Sarwate and N. R. Shanbhag, *IEEE Transactions on VLSI Systems* 9(5), 641–655 (2001).
-- M. J. E. Golay, *Proceedings of the IRE* 37, 657 (1949).
-- R. J. Turyn, AFCRL-67-0365 (1967).
-- D. Chase, *IEEE Transactions on Information Theory* 18(1), 170–182 (1972).
-- B. G. Dorsch, *IEEE Transactions on Information Theory* 20(3), 391–394 (1974).
-- M. P. C. Fossorier and S. Lin, *IEEE Transactions on Information Theory* 41(5), 1379–1396 (1995).
-- P. Elias, *IRE Transactions on Information Theory* 4(4), 29–37 (1954).
-- R. M. Pyndiah, *IEEE Transactions on Communications* 46(8), 1003–1010 (1998).
+The companion’s nine tables contain **48 function pointers**. Together with the five bit-FEC slots this gives **53 slots across ten tables**. Their types describe the boundary between the engine and a kernel. The companion API has [67 functions](#4-which-function-implements-it) and exposes none of these table layouts.
+
+| Table | Slots | Start reading here |
+| --- | ---: | --- |
+| [`FecKernelTable`](src/fec/internal.hpp) | 5 | `decode_frame`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4` and `glare_filter_quads224_q4` |
+| [`KernelTable`](src/soft_decision/kernels/table.hpp) | 4 | [Slot declarations](src/soft_decision/verify/slots.inc), [LLR tools](src/soft_decision/verify/api.cpp) and [posterior scoring](src/soft_decision/verify/posterior.cpp) |
+| [`Rs1bKernelTable`](src/soft_decision/rs1b/kernels.hpp) | 9 | [Block operations](src/soft_decision/rs1b/engine.cpp) and [soft trials](src/soft_decision/rs1b/soft.cpp) |
+| [`GolayKernelTable`](src/soft_decision/golay/kernels.hpp) | 5 | [Turyn](src/soft_decision/golay/turyn.cpp), [syndrome trellises and P25](src/soft_decision/golay/syndrome.cpp), [batch search](src/soft_decision/golay/api.cpp) |
+| [`ViterbiKernelTable`](src/soft_decision/viterbi/kernels.hpp) | 7 | [Trellises](src/soft_decision/viterbi/engine.cpp) and [concatenated RS](src/soft_decision/viterbi/ccsds_rs.cpp) |
+| [`OsdKernelSet`](src/soft_decision/osd/kernels.hpp) | 3 | [Pivoting and proposal scoring](src/soft_decision/osd/engine.cpp) |
+| [`LdpcKernelTable`](src/soft_decision/ldpc/kernels.hpp) | 8 | [Sparse checks and rescue](src/soft_decision/ldpc/engine.cpp) |
+| [`VaraKernelTable`](src/soft_decision/vara_hf/kernels.hpp) | 4 | [HF front end, control and combining](src/soft_decision/vara_hf/engine.cpp) |
+| [`WirelessKernelTable`](src/soft_decision/wireless/kernels.hpp) | 4 | [Wireless adapters](src/soft_decision/wireless/engine.cpp) |
+| [`TpcKernelTable`](src/soft_decision/tpc/kernels.hpp) | 4 | [Product code engine](src/soft_decision/tpc/engine.cpp) |
+
+`OsdKernelSet` starts with a data field, `isa_id`. The count excludes that field and separately dispatched functions such as [`dispatch_tpc_rank_excess6`](src/soft_decision/tpc/dispatch.cpp). [QR Model 2](src/soft_decision/qr_model2/engine.cpp) delegates its blocks to RS-1B.
+
+<details>
+<summary>Which slot should I follow for a particular calculation?</summary>
+
+| Operation | Function pointers |
+| --- | --- |
+| LLR conversion and scoring | `normalize_llr`, `score_terms` |
+| Frame stacking | `llr_accumulate`, `llr_finalize_i8` |
+| RS coordinates and layout | `map_basis`, `transpose_rows_to_b64`, `transpose_b64_to_rows` |
+| One RS word | `encode_1cw_aes`, `syndromes_1cw_aes`, `decode_1cw_aes` |
+| RS word batches or soft trials | `encode_batch64_aes`, `decode_batch64_aes`, `decode_gmd64_from_sgamma_aes` |
+| M17 | `turyn_ml`, `turyn_runner_up`, `turyn_batch_scan` |
+| Other short codes | `syndrome_acs`, `p25_nid_propose` |
+| Trellis input and forward pass | `conv_encode_bytes`, `build_step_bm4_unp`, `conv_acs_forward` |
+| Circular paths | `circular_acs_wava4`, `wava_closed_origins` |
+| Line codes and CCSDS coordinates | `line_acs_forward`, `ccsds_dual_xform` |
+| Standalone OSD | `mrip_reduce`, `encode_uG`, `tep_score_batch64` |
+| LDPC iterations | `init_var_totals_q8`, `bp_layered_sweep`, `slice_and_check_syndrome` |
+| LDPC rescue | `gauss_jordan_rref_256`, `tep_score_batch16`, `osd_prep_gnp_luts`, `osd_feed_prefix`, `pack_le64_to_msb` |
+| HF tones and control | `qrn_scale_tones`, `wava_k9_pass_64` |
+| HF bulk data | `qc_ldpc_row_minsum`, `dot_codeword_llr_q8` |
+| ADS-B and BLE | `adsb_count_valid_sums`, `ble_demap_p4_q8`, `ble_k4_forward_acs_8`, `reverse_bytes_lsb_msb` |
+| Product codes | `encode_rows`, `transpose_bits`, `transpose_i16`, `chase_pyndiah_half_iter` |
 
 </details>
 
-<details>
-<summary>Trellis search, LDPC and robust estimation</summary>
-
-- A. J. Viterbi, [“Error bounds for convolutional codes and an asymptotically optimum decoding algorithm,”](https://doi.org/10.1109/TIT.1967.1054010) *IEEE Transactions on Information Theory* 13(2), 260–269 (1967).
-- L. R. Bahl, J. Cocke, F. Jelinek and J. Raviv, *IEEE Transactions on Information Theory* 20(2), 284–287 (1974).
-- J. K. Wolf, *IEEE Transactions on Information Theory* 24(1), 76–80 (1978).
-- A. Vardy and Y. Be'ery, *IEEE Transactions on Information Theory* 37(3), 667–672 (1991).
-- N. Seshadri and C.-E. W. Sundberg, *IEEE Transactions on Communications* 42(2/3/4), 313–323 (1994).
-- R. Y. Shao, S. Lin and M. P. C. Fossorier, [“Two decoding algorithms for tailbiting codes,”](https://doi.org/10.1109/TCOMM.2003.818084) *IEEE Transactions on Communications* 51(10), 1658–1665 (2003).
-- R. G. Gallager, *IRE Transactions on Information Theory* 8(1), 21–28 (1962).
-- J. Chen and M. P. C. Fossorier, *IEEE Transactions on Communications* 50(3), 406–414 (2002).
-- D. E. Hocevar, *IEEE SiPS*, 107–112 (2004).
-- P. J. Huber, *Annals of Mathematical Statistics* 35(1), 73–101 (1964).
-- K. E. Batcher, *AFIPS Spring Joint Computer Conference* 32, 307–314 (1968).
-
-</details>
+Follow [the working layouts](simd_details.md#8-which-layout-does-each-kernel-expect) from the selected function to the [output checks](code_math.md#what-stops-a-partial-write).

@@ -1,65 +1,84 @@
-# Bobcat 2.0.0 in five minutes
+# Bobcat 2.0.0 · How soft decoding works
 
-A weak negative reading and a strong negative reading both look like a one after slicing. If a parity check fails, which one would you change? Bobcat keeps the strengths so a decoder can answer that question.
+Suppose the receiver reads `+12, −2, +9` for a word with even parity. The signs say `010`, which fails the check. Changing the middle bit costs 2. Changing either neighbor costs at least 9. The best explanation is `000`. Whether to deliver it is a separate decision.
 
-[General bit FEC](docs/math/08-general-bit-fec-and-list-search.md) · [Companion codecs](math_details.md) · [Verification](docs/math/01-verification-and-vtc.md) · [Proofs](docs/math/06-formal-proofs-map.md)
-
-## A distance measured in evidence
-
-For `libbobcat`, define $`L_i=\ln(P_i(0)/P_i(1))`$ and $`q_i=\mathrm{clip}(\mathrm{round}(8L_i),-127,127)`$. The API calls the signed byte format Q4. Slice $`h_i=\mathbf{1}[q_i\lt0]`$. A zero contributes no evidence.
-
-```math
-D(c)=\sum_{i:c_i\ne h_i}\lvert q_i\rvert .
-```
-
-Under independent observations and equal priors, taking the less likely bit costs the magnitude of its log-likelihood ratio. Subtracting the hard slice's common cost leaves this sum. Two disagreements of weights 1 and 2 cost less than one of weight 9.
-
-Before clipping, rounding changes a reading by at most half a unit, or **1/16 nat**. Between two candidate words at Hamming distance $`d`$, equal positions cancel, so the error in their log-likelihood difference is at most $`d/16`$ nats. Clipping and the search kernels' additional metric limits require separate accounting.
+[Dispatch by frame size](docs/DISPATCH_TABLE.md) · [Derivations](math_details.md) · [Code map](code_math.md) · [Worked examples](codec_details.md)
 
 ## One API, several codes
 
-| Dimensions in bits | Transmitted code |
-| --- | --- |
-| `k = n`, `k = 1` or `k = n − 1` at any length | Identity, repetition or single parity. Single parity uses short search through 32 bits and Wagner search above 32. |
-| Other shapes through 96 | Algebraically generated extended BCH or a small simplex, balanced-check or systematic construction |
-| 97–640 | Tail-biting convolutional code with memory 7, 9, 10, 11 or 12 |
-| 641–2,048 with `k ≤ 256` and `3k ≤ n` | Memory-12 extended tail-biting code with four or eight outputs per step |
-| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | Folded linear code through 16 message bits, then a terminated memory-10 trellis |
-| Mid-block routes and fixed profiles | Lift-32 low rate, shortened half rate, high rate or fixed short parity. 2,048/1,024 uses lift 64. |
-| Remaining `ldpc::tight` shapes | Polynomial checks including BCH, or 16-layer high-rate QC-LDPC |
-| Other 641–65,536 | Lifted QC-LDPC including five-hub girth-eight graphs, native nine-hub half rate and multi-rate graphs, with partitioning as fallback |
+Choose the number of transmitted bits $`n`$ and information bits $`k`$, with $`1\le k\le n\le65{,}536`$ in a full build. The redundancy is $`p=n-k`$. The [encoder](src/fec/detail/fec_encoder.inl) and decoder agree on the wire from these two integers alone. A cached plan, CPU selection or smaller receiver workspace leaves every transmitted bit unchanged.
 
-Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::tight`. The [block selection rules](CODE_MANIFEST.md#block-selection) give the exceptions and exact high-rate tests.
+Read the following rows from the top. The [selector](src/fec/detail/fec_wire_v2.hpp) gives the three boundary codes engine ID 0. The search descriptions assume ordinary soft decoding without pins.
 
-Consider a 512-bit frame carrying 256 message bits. The convolutional encoder closes the register by using the end of the input as its initial state. At 1,024 bits and 512 message bits the receiver passes reliability information between variables and sparse parity checks. At 1,792 bits and 534 message bits one lifted graph spans the frame, so each candidate contains all 534 bits. In all three cases, one successful callback releases the entire message.
+| First applicable condition | Family | What the receiver computes |
+| --- | --- | --- |
+| $`k=n`$ | Identity | Read each sign directly |
+| $`k=1`$ | Repetition | Sum all readings, choosing zero on a tie |
+| $`p=1`$ | Spc | Track the best even and odd partial choices |
+| $`k\le16`$ | 1 · Fwht | Score every message by a Walsh transform |
+| $`n\le96`$ or $`p\lt p_{\rm alg}(n)`$ | 2 · Algebraic | Solve binary parity equations on selected coordinates |
+| $`n\le640`$ or both $`k\le256`$ and $`3k\le n`$ | 3 · Trellis | Compare paths through a shift register |
+| Remaining dimensions | 4 · High or Rates | Exchange information along sparse parity checks |
 
-The [optional batch decoders](docs/math/08-general-bit-fec-and-list-search.md#optional-batch-and-incremental-decoders) quantize the observations before decoding. The incremental decoder can also pass evidence between two codes that protect the same information bits.
+The exclusive algebraic thresholds are **41, 65, 80, 96, 112** through lengths **640, 3072, 8192, 32768, 65536**, respectively. Engine 4 uses High when $`5p\le n+4`$ through 1024, $`p\lt\lfloor n/8\rfloor`$ from 1025 through 2048, or $`16p\le n+7`$ thereafter. Rates covers the rest.
 
-## What changes for a radio or optical standard?
+At length 1024 a payload of 512 bits gets a Rates graph. With 900 bits it gets High. With 960 bits only 64 checks remain, so the algebraic rule wins.
 
-The optional `libbobcat_soft_decision` library uses MSB-first chronological bit strings. Its signed Q3 and Q8 values represent **base-two** likelihood ratios with 8 and 256 units per bit of evidence. The appropriate search depends on the structure already present in the frame.
+## What does a reading mean?
 
-| Structure | How it limits the choices |
-| --- | --- |
-| [RS symbols](docs/math/02-rs1b-and-qr-headers.md) | Syndrome equations locate unknown errors and exploit known erasures. |
-| [Golay and ordered statistics](docs/math/03-short-block-and-osd.md) | Factor a small codebook or solve for reliable independent coordinates. |
-| [Viterbi and WAVA](docs/math/04-viterbi-wava-and-mlse.md) | Merge common prefixes by state and test closure on a circular trellis. |
-| [LDPC and HF combining](docs/math/05-ldpc-and-harq.md) | Exchange parity messages and accumulate independent observations at shared coordinates. |
-| [Product codes and QR](docs/math/07-tpc-and-qr-model2.md) | Share readings across rows and columns or deinterleave modules into RS blocks. |
+Let $`L_j=\ln(P(b_j=0)/P(b_j=1))`$. The [bit API](include/bobcat/bobcat.h) takes signed Q4 bytes in units of $`8L_j`$ or signed Q8 words in units of $`128L_j`$. Round to integers. Zero means an erasure. Packed arrays use the **least significant bit first**, so bit zero of `05` is one. Soft arrays have one entry per transmitted bit.
 
-## When is the best answer good enough?
-
-A companion soft decoder re-encodes the candidate before delivery. Let $`A_w`$ be a lower bound on the winner's prior-weighted log-mass, $`R`$ a lower bound on independent reference evidence and $`J=\lceil\log_2 L\rceil`$ for $`L`$ opportunities to accept. The sign-model noise test requires $`R+A_w\ge F+J`$, where $`F`$ is `fa_bits`.
-
-For a single alignment, let $`h`$ be the prior log-odds of noise, $`U`$ the omitted log-mass bound and $`A_j^+`$ upper bounds for credible rivals. The Forney test requires
+Use $`h_j=\mathbf1\{q_j\lt0\}`$. For independent observations on a common scale, the cost of codeword $`c`$ is the evidence against it.
 
 ```math
-A_w-\log_2\left(2^{h-R}+\sum_{j\ne w}2^{A_j^+}+2^U\right)
-\ge \mathrm{odds\_bits}.
+D(c)=\sum_{j:c_j\ne h_j}\lvert q_j\rvert,\qquad
+\sum_j q_j(-1)^{c_j}=\sum_j\lvert q_j\rvert-2D(c).
 ```
 
-If a rival and noise each have one millionth of the winner's weight, their combined weight is twice as large as either alone. Ignoring either would overstate confidence by one bit. An unresolved tie also prevents delivery.
+This identity lets one decoder maximize correlation while another minimizes cost. Repeated observations of one bit can be added before comparison.
 
-The [decision chapter](docs/math/01-verification-and-vtc.md) explains fixed-point bounds, reference-only tests and calibration. The [95 public Lean statements](proofs/bobcat_bounds/README.md) specify exactly which mathematical claims have proofs and which assumptions the receiver supplies.
+**Block-floating Q8.** Identity and repetition keep the full input precision. For the other families, ordinary Q8 search chooses one exponent from the frame peak $`M=\max_j\lvert x_j\rvert`$. At zero use $`s=4`$. For a positive peak,
 
-For the bit-FEC constructions, see Paper 5 ([TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575)). The portfolio addendum ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)) covers the companion’s rectangular product codes.
+```math
+s=\max\{4,\min\{10,\lfloor\log_2(30720/M)\rfloor\}\},
+\qquad q_j=\mathrm{clip}_{[-127,127]}
+ \bigl(\mathrm{round}(x_j2^{s-8})\bigr).
+```
+
+Normalize the negative rail to −32767 before narrowing and round halves away from zero. At peak 200 the exponent is 7 and the peak becomes 100. Greedy Q8 uses exponent 8 to preserve every nonzero sign. The [converter](src/fec/detail/fec_bf_rescale.inl) uses the same exponent across all spans. Long single-parity frames can [merge local lists](simd_details.md#from-samples-to-sign-bits), and the 32 KiB Rates decoder can [convert one column at a time](code_math.md#low-memory-check-storage).
+
+## How do the searches differ?
+
+### Fast 2-State SPC
+
+After enforcing known information bits, each free coordinate can keep its hard decision or pay its magnitude to change parity. For each of the two parities, merge the unchanged list with the opposite list plus this price. To find the best $`L\le64`$ results, only the $`L`$ cheapest free coordinates matter. A more expensive choice is matched or beaten by $`L`$ singletons for odd parity, or by the empty choice and $`L-1`$ pairs sharing the cheapest coordinate for even parity.
+
+### 1 · Transform
+
+Each transmitted bit is a binary inner product of the message with a generator column. Group readings with the same column. Repeated sum-and-difference operations give every correlation in the equation above. Fixing the high message bits lets the decoder reuse **4096 bins** even for 65,536 messages. At `(24,12)` the short parent supplies Golay columns and the transform scores the words.
+
+### 2 · Algebraic checks
+
+With check matrix $`H`$, a legal word satisfies $`Hc=0`$ over the binary field. Choose independent check columns as pivots. Once the other coordinates have values, solving for the pivots completes a word. Ordered-statistics decoding (OSD) concentrates work around uncertain readings. The short construction includes table parents, balanced columns and shortened or extended BCH checks. Long words use polynomial remainders with a systematic data prefix.
+
+### 3 · Trellis
+
+A memory of $`v`$ bits gives $`2^v`$ states. Each step adds the cost of the observed outputs and compares incoming paths. Circular paths must return to the starting state. Terminated paths start at zero and drain the register with zeros. The wire uses memory 10 or 12. Puncturing leaves some outputs unobserved, and repetition gives others several readings. The small-memory circular search can recompute survivors between checkpoints.
+
+### 4 · Sparse checks
+
+Rates lifts a small graph by replacing connections with cyclic shifts. High uses a sparse data matrix and a triangular parity recurrence. In both, a check combines the signs and reliabilities of **other** variables to advise each neighbor. Subtracting the old message first prevents the check from counting its own advice twice. A valid syndrome can finish an iteration. A bounded search can also propose alternatives when the first word fails verification.
+
+## What reaches the caller?
+
+`known_mask` and `known_bits` restrict the message. The requested effort is a ceiling from `ULTRA_FAST` through `FAST` and `BALANCED` to the default `DEEP`. The default verification budget is 64. A rejected proposal consumes a call and the shared search remembers it across effort levels. Exhaustion or rejection leaves `msg_out` untouched.
+
+Except for uncoded identity, provide `verify_cb` or explicitly select `ALLOW_UNVERIFIED`. A parity check alone cannot distinguish two legal messages. Allocate 64-byte-aligned scratch with [`bobcat_scratch_bytes`](code_math.md#bit-fec-scratch-layout). The normal ceiling is 512 KiB, the low-memory ceiling 32 KiB and the greedy requirement 8 KiB.
+
+## Where do the other interfaces fit?
+
+**Layer 2** is optional. Box-plus estimates the XOR of uncertain bits. A known partner lets the receiver sign-correct an XOR observation and add it to the target. Two glare filters condition optical samples. Sip40 uses 40 of the $`k`$ bits for a tag and whitens the frame. [Framing and sample rules](code_math.md#layer-2) stay outside the classifier.
+
+**Classical standards** use [`libbobcat_soft_decision`](docs/SOFT_DECISION.md), with chronological bits packed most significant first and base-two likelihoods. Here the soft receiver checks code membership and tests the winner against competing mass, omitted possibilities and a no-signal hypothesis. [Chapters 01–07](math_details.md) cover verification, Reed–Solomon, short codes, sequence estimation, sparse graphs, product codes and QR. The [95 Lean theorems](docs/math/06-formal-proofs-map.md) state precisely which mathematical models they cover.
+
+[Continue to the bit-FEC derivations](docs/math/08-general-bit-fec-and-list-search.md) · [See how the lanes are arranged](simd_details.md)

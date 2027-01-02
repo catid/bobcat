@@ -1,15 +1,10 @@
 # Bobcat 2.0.0 for Go
 
-Choose a Go package by the format you receive. Both packages use cgo and provide reusable native scratch.
+The `bobcat` package wraps the 26 core C functions. Its `softdecision` subpackage wraps the optional 67-function standards library. Both use cgo.
 
-| Import path | Native API | Use it for |
-| --- | --- | --- |
-| `github.com/catid/bobcat/bindings/go/bobcat` | `BOBCAT_2.0`, 26 C99 exports | Bit frames with 1 ≤ k ≤ n ≤ 65,536, channel helpers and Sip40 |
-| `github.com/catid/bobcat/bindings/go/bobcat/softdecision` | `BOBCAT_2.0`, 67 C99 exports | Standard formats such as Reed–Solomon, Golay, QR and HF radio |
+## Build locally
 
-## Building the native archives
-
-Start at the repository root. You need Go 1.22 or newer with cgo enabled, Bash, CMake 3.22 or newer, a C compiler and a C++20 compiler.
+From the repository root, use Go 1.22 or newer with cgo enabled, Bash, CMake 3.22+, a C compiler and a C++20 compiler.
 
 ```sh
 cd bindings/go
@@ -17,81 +12,71 @@ go generate ./...
 go run ./cmd/demo
 ```
 
-`build_native.sh` compiles static `native/libbobcat.a` and `native/libbobcat_soft_decision.a` with full per-TU SIMD isolation (`-fno-exceptions -fno-rtti -fno-lto`).
+[build_native.sh](build_native.sh) builds `native/libbobcat.a` and `native/libbobcat_soft_decision.a`. Generate the archives for the machine and toolchain that will link the Go program. Repeat generation when the native sources change.
 
-## Quick Start
+## Decode with a reusable plan
 
-This receiver uses a 512-bit frame, a 40-bit tag and one erased reading. Use application keys outside this test. Keep the scratch open until the decode finishes.
+Save the example outside the package directories and run it with `go run` from the module. Here the verifier knows the transmitted bytes for a loopback test. A receiver should check its packet’s CRC or tag.
 
 ```go
 package main
 
 import (
-	"bytes"
-	"fmt"
+    "bytes"
+    "fmt"
 
-	"github.com/catid/bobcat/bindings/go/bobcat"
+    "github.com/catid/bobcat/bindings/go/bobcat"
 )
 
 func main() {
-	const nBits, kBits uint32 = 512, 256
-	macKey, whtKey := [16]byte{1}, [16]byte{2} // test keys
-	payload := make([]byte, 27) // 216 bits = 256 - 40-bit Sip40 tag
-	copy(payload, "Hello from Bobcat")
-	framed := make([]byte, bobcat.PackedBytes(kBits))
-	if err := bobcat.Sip40Seal(nBits, kBits, 1, macKey, whtKey, payload, framed); err != nil {
-		panic(err)
-	}
+    const n, k = 24, 12
+    plan, err := bobcat.NewPlan(n, k)
+    if err != nil { panic(err) }
+    msg := []byte{0x65, 0x0b}
+    wire := make([]byte, bobcat.PackedBytes(n))
+    if err := plan.Encode(msg, wire); err != nil { panic(err) }
 
-	cw := make([]byte, bobcat.PackedBytes(nBits))
-	if err := bobcat.Encode(nBits, kBits, framed, cw); err != nil {
-		panic(err)
-	}
-
-	llr := make([]int8, nBits)
-	for i := uint32(0); i < nBits; i++ {
-		if ((cw[i>>3] >> (i & 7)) & 1) != 0 {
-			llr[i] = -22
-		} else {
-			llr[i] = 22
-		}
-	}
-	llr[7] = -llr[7]
-	llr[129] = 0 // erasure
-
-	scratch, err := bobcat.NewScratchL2()
-	if err != nil {
-		panic(err)
-	}
-	defer scratch.Close()
-
-	opts := bobcat.NewDecodeOpts()
-	opts.Sip40 = &bobcat.Sip40Params{NBits: nBits, FrameID: 1, MacKey: macKey, WhitenKey: whtKey}
-	decFramed := make([]byte, bobcat.PackedBytes(kBits))
-	diag, err := bobcat.DecodeSoft(nBits, kBits, llr, &opts, scratch, decFramed)
-	if err != nil {
-		panic(err)
-	}
-
-	decPayload := make([]byte, bobcat.PackedBytes(kBits-bobcat.Sip40TagBits))
-	if err := bobcat.Sip40Open(nBits, kBits, 1, macKey, whtKey, decFramed, decPayload); err != nil {
-		panic(err)
-	}
-	if !bytes.Equal(decPayload, payload) || !diag.Verified() {
-		panic("mismatch")
-	}
-	fmt.Println("Decoded cleanly on ISA:", bobcat.ISAName(diag.ISAUsed))
+    samples := make([]int16, n)
+    for i := range samples {
+        samples[i] = 384
+        if wire[i >> 3] & (1 << (i & 7)) != 0 { samples[i] = -384 }
+    }
+    samples[7] = 0
+    opt := bobcat.NewDecodeOpts()
+    opt.Verify = func(candidate []byte, bits uint32) bool {
+        return bits == k && bytes.Equal(candidate, msg)
+    }
+    scratch, err := bobcat.NewScratchForParams(n, k, opt.Effort, opt.Flags)
+    if err != nil { panic(err) }
+    defer scratch.Close()
+    out := make([]byte, bobcat.PackedBytes(k))
+    diag, err := plan.DecodeSoftQ8(samples, &opt, scratch, out)
+    if err != nil { panic(err) }
+    fmt.Printf("%x verified=%t\n", out, diag.Verified())
 }
 ```
 
-For repeated frames call `bobcat.WireFingerprint(nBits, kBits)` to check compatibility and `bobcat.NewPlan(nBits, kBits)` to prepare the wire. Reuse `plan.Encode` and `plan.DecodeSoft` with independent scratch for concurrent decodes.
+Expect `650b verified=true`. `plan.Info()` returns the selected engine, wire ID, storage sizes and fingerprint. Compare its `WireFingerprint` field with `bobcat.WireFingerprint(n, k)`. Share a plan with independent scratch and output buffers for concurrent calls. The decoder holds the scratch lock during verification. Reusing or closing that scratch in the callback would deadlock.
 
-For application-defined CRC, MAC, or header checks, leave `opts.Sip40` nil and set `opts.Verify = func(candidate []byte, kBits uint32) bool { ... }`. Set `opts.Flags |= bobcat.FlagLowRAM32K` for a 32 KiB limit or `bobcat.FlagGreedyOnly` for an 8 KiB clean-link zero-disagreement pre-pass. Layer-2 channel helpers (`BoxplusQ4I8`, `BoxplusQ4Array`, `CombineXORQ4`, `GlareFilterQ4`, `GlareFilterQuads224Q4`, `Sip40Seal`, `Sip40Open`, `Sip40Verify`) are exported directly on `bobcat`. On any error or rejection, `msgOut` is guaranteed untouched.
+| Channel data | Direct call | Plan method |
+| --- | --- | --- |
+| `[]int8` Q4, 8 × natural log odds | `bobcat.DecodeSoft` | `plan.DecodeSoft` |
+| `[]int16` Q8, 128 × natural log odds | `bobcat.DecodeSoftQ8` | `plan.DecodeSoftQ8` |
+| Packed low-bit-first `[]byte` | `bobcat.DecodeHard` | Use the direct function |
 
-## Running all checks
+Positive samples favor zero and zero is an erasure. `bobcat.NewDecodeOpts()` selects DEEP, automatic dispatch and 64 checks. `FlagLowRAM32K` pairs with `NewScratchL1` and `FlagGreedyOnly` restricts work to a hard decision. Use `KnownMask` and `KnownBits` together to fix message positions.
+
+For a keyed check, reserve 40 of the `k` bits, call `Sip40Seal` before encoding and set `opt.Sip40` to a `*bobcat.Sip40Params` with `NBits`, `FrameID`, `MacKey` and `WhitenKey`. Leave `Verify` nil in that case. Open the accepted frame with `Sip40Open`. A failed decode preserves the output slice. Check the error before reading it.
+
+See the [bit guide](../../docs/USAGE.md) for channel helpers such as `BoxplusQ4`, `CombineXorQ4` and `GlareFilterQuads224Q4`.
+
+## Standard formats
+
+Import `github.com/catid/bobcat/bindings/go/bobcat/softdecision`. Start with `NewContext` and `NewVerifyPolicy`. Use `LLRInt8` for base-two Q3 and `LLRInt16` for base-two Q8. Chronological bit strings are high bit first. A hard RS result includes the parity bytes.
+
+Use the [standards guide](../../docs/SOFT_DECISION.md) for geometry and verification limits. Keep mutable workspaces separate per goroutine. Close native resources after the last call.
 
 ```sh
-cd bindings/go
 go vet ./...
 go test -race -count=1 ./...
 GOEXPERIMENT=cgocheck2 go test -count=1 ./...

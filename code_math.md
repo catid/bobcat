@@ -1,244 +1,138 @@
-# Bobcat 2.0.0 · Memory and kernel map
+# Bobcat 2.0.0 · Code, equations and storage
+
+Use the [dimension table](docs/DISPATCH_TABLE.md) to identify a wire. Use this page to trace its construction, the receiver’s working representation and the write to the caller. [Chapter 08](docs/math/08-general-bit-fec-and-list-search.md) derives the equations. [SIMD details](simd_details.md) follows individual lanes.
 
 ## Bit FEC scratch layout
 
-The [public size query](src/fec/api.cpp) returns zero on invalid arguments. Align the scratch address to 64 bytes. Identity, repetition, single parity and greedy-only calls take precedence at 8 KiB. Short codes and low-memory calls then take 32 KiB. Other calls take 512 KiB except for these [native half-rate profiles](tests/fec/scratch_expectation.hpp). All entries are bytes, excluding plan storage, the call stack and caller buffers.
+The [C99 core](include/bobcat/bobcat.h) exports [26 functions](src/fec/bobcat.map) and the [standards API](include/bobcat/soft_decision.h) exports [67](src/soft_decision/bobcat_soft_decision.map). The two sets are disjoint. Both libraries use [`BOBCAT_ABI_VERSION = 0x00020000`](include/bobcat/common.h), [`VERSION 2.0.0 SOVERSION 2`](CMakeLists.txt) and ELF symbol version `BOBCAT_2.0`.
 
-| Wire / message bits | ULTRA_FAST | FAST | BALANCED | DEEP |
-| --- | ---: | ---: | ---: | ---: |
-| 16,384 / 8,192 | 89,344 | 90,368 | 91,392 | 176,640 |
-| 32,768 / 16,384 | 178,688 | 180,736 | 182,784 | 353,280 |
-| 65,536 / 32,768 | 357,376 | 361,472 | 365,568 | 482,688 |
+[`decode_common_entry`](src/fec/api.cpp) validates dimensions, alignment, input type, options and disjoint writable buffers before decoding. Each bit array needs `(bits+7) >> 3` bytes. Read bit `i` with `(a[i >> 3] >> (i & 7)) & 1`. Input padding is ignored. Output padding is zero. A naturally aligned Q8 array holds `n` signed 16-bit elements.
 
-At 8,192/4,096 in low memory without a known-bit mask or greedy mode, [`low8192`](src/fec/detail/fec_ldpc_compact.inl) tests the hard slice, then uses a compact check representation. The exact candidate history starts at byte offset 24,576. DEEP can retry twice with fresh scaling. The [general decoder](src/fec/detail/fec_ldpc.inl) also has a packed path with two four-bit messages per byte. See the [wire selection rules](CODE_MANIFEST.md#block-selection).
+| First matching scratch rule | Bytes from `bobcat_scratch_bytes` |
+| --- | ---: |
+| Invalid dimensions, effort or flags | 0 |
+| Greedy, identity, repetition or single parity | 8192 |
+| `LOW_RAM_32K` or `n ≤ 96` | 32768 |
+| All other cases | 524288 |
 
-## Companion plans and kernels
+The caller aligns each arena to 64 bytes. These counts exclude call frames, immutable plans, channel samples and output. Planned and direct calls have the same scratch requirements. Core encoding, decoding and channel conversion perform **zero hot-path heap allocations**.
 
-Suppose the input is 64 Reed–Solomon words, each 155 bytes long. At byte position 10, the first two words contribute bytes at offsets 10 and 165. The decoder wants those two bytes **next to each other**.
+[`PlanHeader`](src/fec/detail/fec_encoder.inl) reserves the first 64 bytes for the tag, dimensions, size and wire fingerprint. Round the payload size up to a multiple of 64. Fwht, short Algebraic and Trellis cache their wire plans. Rates caches `Layout` and `Offsets`. The other cases need only the header. Use `bobcat_plan_info` to read the family, engine, fingerprint and three scratch sizes. Share a plan read-only with separate scratch per call.
 
-The [RS engine](src/soft_decision/rs1b/engine.cpp) transposes the words into scratch. Now `rx_T[10][0]` and `rx_T[10][1]` are neighbors.
+`fingerprint` feeds FNV-1a eight little-endian bytes per integer, starting with wire version, `n`, `k` and family, then the family-specific fields. It excludes pointers, padding, ISA and effort. A computed zero becomes one. Use it for wire agreement. It conveys no evidence of message authenticity.
 
-A kernel can update the same syndrome for the whole row. Only after all the words succeed does the caller get 64 corrected words, each in the original order.
+## One frame through the decoder
 
-This is a guide to following one call through the source. For the reason behind each algorithm, start with the [scalar examples](codec_details.md) or [equations](math.md). For an introduction to vector arithmetic, see [How Bobcat uses SIMD](simd_details.md).
+[`fec_wire_v2.hpp`](src/fec/detail/fec_wire_v2.hpp) defines `classify`, `mode`, `use_short` and `engine_id`. The three boundary families have engine ID 0 and distinct wire IDs 1–3. Identity and repetition stay in `api.cpp`. All other cases enter the selected `FecKernelTable::decode_frame` and [`search_frame`](src/fec/detail/fec_unified.inl).
 
-[Memory](#1-what-lives-where) · [Dispatch](#2-which-instructions-are-allowed) · [Function tables](#3-where-is-each-operation-implemented) · [Working layouts](#4-which-layout-does-each-kernel-expect) · [Commit](#5-what-stops-a-partial-write) · [Checks](#6-how-can-i-check-a-build)
-
-## 1. What lives where?
-
-A receiver that decodes the same profile repeatedly can keep the context and plan. It needs a separate workspace for every call in flight.
-
-| Object | Contents | Lifetime |
+| Stage | Source operation | Representation |
 | --- | --- | --- |
-| `bobcat_context_t` | ABI marker, selected instruction set and flags | Initialize once. Read only. |
-| `bobcat_plan_t` | Copy of the context, codec parameters, sizes and any cached tables | Keep the backing storage at its original address. Share read-only. |
-| `bobcat_vara_state_t` | Per-session combining state, observations and protocol bookkeeping | Keep in place. Serialize updates. |
-| Workspace | Normalized readings, search state, staged results and optional failure diagnostics | Reuse after the call and any diagnostic read. |
-| Caller output | Committed data and reports | Read after success. |
+| Q4 or hard input | [`Channel::raw`](src/fec/detail/fec_channel.inl) | Clamp −128 to −127, or map packed zero/one to +32/−32 |
+| Q8 input | `decode_q8` → `bf::select_scale` → `bf::convert` or `bf::narrow` | One exponent for the block, signed byte samples |
+| Hard slice | `Channel::pack` | Pack the predicate `q < 0`, earliest sign in bit zero |
+| Proposal | Family-specific search | Packed `k`-bit message with cleared high padding |
+| Delivery | `Gate::offer` | Mask check, duplicate suppression, callback, then copy |
 
-Use the public size queries in [`soft_decision.h`](include/bobcat/soft_decision.h) (and [`bobcat_scratch_bytes`](include/bobcat/bobcat.h) for `libbobcat`). **Plan storage, combining state and workspace each start at a 64-byte boundary.**
+Read the dataflow `Q8_WRAP → BF_RESCALE` as [`decode_q8`](src/fec/detail/fec_unified.inl) calling the [`bf` routines](src/fec/detail/fec_bf_rescale.inl). For peak `M` in 1…30720, the integer rule is `s = clamp(31 − clz32(floor(30720/M)), 4, 10)`. Use 4 for the other peaks. [The threshold table](docs/math/08-general-bit-fec-and-list-search.md#likelihood-and-quantization) avoids division. Narrow `x·2^(s−8)` with symmetric rounding and clipping. Greedy fixes `s = 8`. Identity and repetition bypass narrowing.
 
-An aligned base does not align an arbitrary offset. If using one allocation, round each area's size up to a multiple of 64 and pass disjoint spans.
+Through `min(2048, BOBCAT_MAX_BLOCK)` samples, conversion uses a local byte array. A longer non-greedy default Fwht frame can start the converted array at scratch offset 32768. Other long cases convert on demand. `Channel::to_q4` rounds a value down in precision by `s−4` bits. Rates can instead rescale a repeated sum with its gain in [`scale_observation`](src/fec/detail/fec_rate_basis.inl).
 
-### What does a plan save?
+A non-greedy fully known message can go straight to `offer`. Otherwise pins constrain the search, and the gate checks `((candidate ^ known_bits) & known_mask) == 0` over valid bits. With verification, two 64-bit digest components per rejection persist across effort levels. A true return from `offer` can also mean stop at the call limit. `accepted` distinguishes a committed result. Missing verification requires uncoded identity or explicit `BOBCAT_FLAG_ALLOW_UNVERIFIED`.
 
-[`bobcat_plan_init`](src/soft_decision/core/plan.cpp) validates the description and saves a normalized copy. The handle records its own address, an ABI cookie, the codec and the expected storage size. Copying the raw bytes to another address gives an invalid handle.
+## Boundary codes and the short builder
 
-- **RS-1B** uses `PlanWithRs1b` to reserve an aligned `Rs1bPlan`. The resolved pointer can also refer to a precomputed plan. The tables include generator coefficients, syndrome roots and position values.
-- **OSD** uses `PlanWithOsd` to store up to 128 rows of eight 64-bit limbs, plus the verification cell description. Initialization checks a custom generator, loads the rows and clears the saved input span. The original generator bytes need only survive initialization.
-- **Other families.** The base plan stores a tagged parameter union and geometry. For instance a zero HF LDPC iteration count becomes 25.
+The [wire builder](src/fec/detail/fec_v2_short_wire.inl) covers Spc, Fwht, short Algebraic and **all** Trellis lengths. The [short entry](src/fec/detail/fec_v2_short.inl) dispatches them by family.
 
-The three plan sizes have compile-time upper bounds of 16 KiB. Query the actual size with `bobcat_plan_storage_bytes`. Workspace is additional.
+* Identity keeps the six weakest unpinned positions for optional verified alternatives. Repetition accumulates a signed 64-bit sum, tries its sign first and may try the complement.
+* [Fast 2-State SPC](src/fec/detail/fec_v2_spc.inl) uses the coprime stride to separate logical and physical order. After the first offer, collect up to 64 weakest free positions by `(magnitude << 16) + wire_index`. The direct path maps back by the modular inverse. For unmasked Q8 above 2048 bits, vector builds merge the local lists of [2048-sample spans](simd_details.md#from-samples-to-sign-bits) in wire order. Scalar and masked searches read individual positions. Two alternating buffers each hold even and odd lists of `{uint16_t cost, uint64_t mask}`. A parity-only change has no payload bit to toggle.
+* **Engine 1.** [`fwht::ranker`](src/fec/detail/fec_v2_fwht.inl) sums repeats into `acc[2048]`. For high message offset `hi`, negate the sum when `parity(hi & column)` is one. Add it to bin `column & (b−1)` with `b = min(4096,2^k)`. The butterfly on `v[4096]` produces signed 32-bit correlations. Use minus the correlation as cost. Insert messages in increasing cost order, honoring pins. The generator at `(24,12)` comes from the Golay parent. Short BCH parents use the same transposition.
+* **Engine 2.** [`AlgPlan`](src/fec/detail/fec_v2_short.hpp) holds the low 64 check bits per coordinate and another 16 for the first 96. Only lengths through 96 need more than 40 short check bits. Table parents, balanced columns and BCH or eBCH rows all expose `sys_perm`. [`DualOsd`](src/fec/detail/fec_v2_alg.inl) builds weak pivots, transforms the syndrome and prices the forced pivot bits using `value[10][256]`. It undoes each provisional change before the next proposal.
+* **Long Algebraic.** Above 640, `high::BCH` writes parity after the systematic prefix. [`direct` and `small`](src/fec/detail/fec_high_rate.inl) use the polynomial checks, including supplementary rows. For `p > 64` and `n ≥ 12288`, `long_parity` processes bytes from the end, upper nibble first. This is an evaluation order within the register. Output parity still starts at bit `k` with the low coefficient.
 
-<details>
-<summary>Why do geometry and the decoded length sometimes disagree?</summary>
+## Trellis
 
-`data_bytes` is the encoder's input size. The decoder returns the **whole corrected word** for RS-1B and the **whole frame** for ADS-B. Use `bobcat_decoded_bytes(&geometry)`.
+**Engine 3.** [`build_trellis_plan`](src/fec/detail/fec_v2_short_wire.inl) constructs `col` for extra checks, `legs` for surviving outputs, `base` for tick offsets and `seam` for circular inversion. Use `v = 12` for `k ≥ 80`. Smaller payloads use `v = 10` with termination only above length 256. The [tap and puncture rules](docs/DISPATCH_TABLE.md#state-and-output) apply to cached and direct calls.
 
-In the opening example `k = 125` would give 8,000 input bytes and 9,920 corrected bytes.
+[`trellis::sweep`](src/fec/detail/fec_v2_trellis.inl) processes two halves of the `2^v` states. Forward, pair indices `j` and `j + 2^(v−1)`. Backward, pair `2j` and `2j+1`. `Branch::tab` and `upper` hold 16 costs each for low and high label nibbles. Survivor planes use one bit per state. Alternative events carry the gap, tick, check change and path links. The full graph’s nominal verified list limits are 8, 20, 40 and 64 in effort order.
 
-For QR grid input, `wire_bits` counts modules and `wire_bytes` also counts modules, one byte per encoded module. The receive span has that many **LLR elements**. A Q8 grid uses twice as many bytes as a Q3 grid.
+In 32 KiB, memory 10 uses reduced graph storage. Circular memory 12 through length 256 uses `compact_run`. For longer memory-12 rings, the receiver calls [`trellis::dualcut`](src/fec/detail/fec_v2_dualcut.inl). First scatter the signed 16-bit sums into `m·t` leg slots, zeroing punctures. `fast_wava_survivor` reserves two 4096-byte metric rows and three checkpoint rows at ticks 0, `floor(t/3)` and `floor(2t/3)`. Each remaining traceback plane consumes 512 bytes. Replay from the nearest checkpoint. `BiSplitEngine::run_single_cut` shifts the seam search window by zero and, when eligible, `floor(t/2)` with work limits 96000 and 64000.
 
-The [companion API guide](docs/SOFT_DECISION.md) covers other length and packing rules.
+## Rates
 
-</details>
+**Engine 4.** [`rates::select`](src/fec/detail/fec_rate_wire.hpp) chooses the base and lift. [`prepare`](src/fec/detail/fec_rate_wire.hpp) sets rotations and root exponents. `encode_into` solves the cyclic root, parity chain and extension. [`Input`](src/fec/detail/fec_rate_decode.inl) maps available observations back into this geometry. The half-rate choices illustrate what the base counts mean.
 
-## 2. Which instructions are allowed?
+| Base | Data K | Parity P | Auxiliary H | Base lift Z | Total columns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `half_16` | 16 | 16 | 2 | 64 | 34 |
+| `half` | 64 | 64 | 9 | 128 | 137 |
+| `half_kplus2` | 66 | 64 | 9 | 128 | 139 |
 
-The [baseline build](cmake/BobcatISA.cmake) compiles the core and scalar code separately from each vector implementation. The C++20 objects use hidden internals, no exceptions, no RTTI and no link-time optimization. The public header also works in a C99 translation unit.
+Let `C` count all columns and `S` count sockets. Reserve the first `ceil(k/8)` bytes rounded up to 64 for a message. A byte belief column is duplicated at pitch `2z`. For a rolling update, the source address is `2cz + (rotation + z − cut[c]) mod z`, the destination `2cz`. Update the cut after each socket and refresh the second copy after the row. A nonrotating 16-bit belief column has pitch `z+32` elements. Rotating word columns use `2z`. Edge messages occupy `Sz` bytes and the fit test adds 2048 work bytes.
 
-These are the distinguishing GCC and Clang options. See [an example set of object rules](src/soft_decision/rs1b/simd.cmake) for the complete exclusions.
+[`BP::row`](src/fec/detail/fec_ldpc.inl) processes one check lane per element. Subtract the old contribution, track the three minima and XOR signs, then damp and write back. Byte state stores the actual change after saturation. The shortened sentinel is −128. [Specialized sweeps](src/fec/detail/fec_rate_sweeps.inl) and [basis completion](src/fec/detail/fec_rate_basis.inl) share the prepared graph.
 
-| Selector | Value | Target or selection rule |
-| --- | ---: | --- |
-| `BOBCAT_ISA_AUTO` | 0 | Resolve a supported implementation at context initialization |
-| `BOBCAT_ISA_SCALAR` | 1 | General registers on native targets, no SIMD on wasm32 |
-| `BOBCAT_ISA_SSSE3` | 2 | `-mssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx` |
-| `BOBCAT_ISA_AVX2` | 3 | `-mavx2 -mno-avx512f -mno-gfni -mno-fma -mno-f16c` |
-| `BOBCAT_ISA_AVX2_GFNI` | 4 | Same AVX2 restrictions with `-mgfni` in place of `-mno-gfni` |
-| `BOBCAT_ISA_AVX512` | 5 | `-mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mno-gfni` |
-| `BOBCAT_ISA_AVX512_GFNI` | 6 | Same AVX-512 restrictions with `-mgfni` in place of `-mno-gfni` |
-| `BOBCAT_ISA_NEON` | 7 | `-march=armv8-a+simd+nocrypto` for the base implementation |
-| `BOBCAT_ISA_WASM_SIMD128` | 8 | `-msimd128 -mno-relaxed-simd` by default |
+### Low-memory check storage
 
-[Dispatch](src/soft_decision/core/dispatch.cpp) intersects compiled code with available features. Explicit selection of an unavailable instruction set fails. Auto can always fall back to Scalar.
+The [fit tests](docs/DISPATCH_TABLE.md#decoder-and-workspace) decide whether ordinary state fits first. [`packed::decode_rows`](src/fec/detail/fec_rate_packed.inl) chooses the following forms when it does not.
 
-<details>
-<summary>What does the runtime test?</summary>
+| Form | Header or address | Remaining state |
+| --- | --- | --- |
+| `CheckPackets::P2_16B` | Two byte planes per check. First holds two four-bit levels. Second holds a five-bit minimum index and signs 0–2. | One bit plane per additional sign |
+| `CheckPackets::P1_8B_D8` | One byte. Bits 0–2 index the minimum, 3–4 encode the base, 5–6 the increment and 7 the first sign. | One bit plane per additional sign, maximum degree eight |
+| `Nibbles` | Socket `e` at lane `l` uses byte `(e >> 1)·span + l`. Even sockets take the low half. | Magnitudes `0,5,10,17,28,44,72,144` and a sign bit |
 
-**x86-64.** The baseline disables MMX, SSE and AVX. The SSSE3 test includes the preceding SSE features.
+Packets cover a full lift through 384 lanes when eligible. The nibble path holds one residue class of `span = z/parts` lanes plus shared-column contributions and any hard-decision tail beyond 8512 local bytes. Rates and High use different four-bit levels.
 
-To enable AVX2 the code checks through SSE4.2, CPU AVX support, OS support for saving the registers and the AVX2 feature bit. XCR0 must contain mask `0x06`.
+For long Q8 input, [`stream_column`](src/fec/detail/fec_rate_packed.inl) stages one complete, directly mapped column of `z ≤ 1536` bytes at exponent 4. It requires a null known mask and no repeated period. A data column must lie wholly inside the message. A parity column requires `p = Pz`. Packet decoding uses the whole tile. For split nibbles, select lanes `g·l + rc` for residue `rc`, rotating by one lane when the edge wraps. Other cases use the general observation map.
 
-AVX-512 also requires mask `0xe6` and the F, BW and VL features. GFNI has a separate feature bit.
+## High
 
-**ARM64.** The core uses `-march=armv8-a+nosimd+nocrypto -mgeneral-regs-only`. Advanced SIMD enables the base NEON functions. Optional Linux AArch64 SVE2 kernels run inside the NEON path when `BOBCAT_SVE2=ON` and the [hardware checks](src/bobcat_sve2.hpp) pass.
+[`high::Matrix`](src/fec/detail/fec_high_rate_wire.hpp) and [the PEG arc tables](src/fec/detail/fec_high_rate_tables.inl) implement the other engine-4 family. The `L=12, z=16` tables at 5120, 6144 and 65535 use 192 checks. The `z=8` tables use 14, 24 and 16 layers at 3584, 8192 and 16384. These apply only at the [listed parity counts](docs/DISPATCH_TABLE.md#high-matrices). Generated graphs use 16 layers, with `four=0` forced for `n > 32768` and `p < 128`.
 
-The next implementation requires both AES and PMULL support. The next also requires DotProd and the highest also requires SHA3.
+[`Beliefs::init`](src/fec/detail/fec_high_rate.inl) stores a pair of 16-bit indices per arc, a signed 16-bit belief per variable, a signed byte per actual edge and four working vectors of the widest layer. `Packed::run` can keep an exact compressed schedule or store signed four-bit levels with magnitudes `0,2,4,8,12,20,32,56`. The precise layout stores 16-bit beliefs throughout. Only the nibble layout uses 16-bit half-sums for hub data and bytes elsewhere. The reduced-state path recomputes contributions when ordinary layers cannot fit.
 
-Each subsystem selects from the implementations it builds. Baseline polynomial **byte** multiplication works without the 64-bit PMULL extension.
+`layered` can pass accumulated beliefs to `refine`. [Search paths](src/fec/detail/fec_high_rate_search.inl) condition variable assignments. For graph calls with nonzero `pass` through length 6144, `Reencode::dominated` prunes a basis using the best possible pivot cost and four largest information savings. High takes the hard signs before rounding costs to Q4. With a verifier and cap above one, an unpinned data match costing strictly more than the two weakest unpinned Q4 magnitudes combined can wait until all graph trials fail. Parity positions count toward that sum. The DEEP retry rebuilds the hard slice, changes the remembered coordinate, clears padding and reuses the same gate history.
 
-**WebAssembly.** The core uses `-mno-simd128`. Building SIMD functions makes SIMD128 a requirement for loading the module.
+## Layer 2
 
-`BOBCAT_WASM_SIMD128=OFF` gives a scalar module. `BOBCAT_WASM_RELAXED_SIMD` is a separate opt-in build option.
+[Public wrappers](src/fec/api.cpp) check overlaps before calling the [channel kernels](src/fec/detail/fec_layer2_kernels.inl). These helpers are opt-in. No helper modifies the classifier.
 
-</details>
+* **Box-plus.** For `x = min(abs(a),abs(b))` and `d = abs(abs(a)−abs(b))`, subtract [`exact_boxplus_reduction_q4(x,d)`](src/fec/internal.hpp) from `x`, then negate if the signs differ. The six threshold tests give no reduction for `x = 0` or `d ≥ 22`. Examples include `(8,8) → 3` and `(−128,−128) → 122`.
+* **Known partner.** `combine_xor_q4` clamps both inputs to ±127 and adds the XOR observation with sign chosen by the partner bit. A null target contributes zero. For peak `P > 60` return each sum scaled by `60/P` and rounded to nearest, halves away from zero. Otherwise keep the sums. Exact in-place output with either sample array is supported here and for array box-plus. Partial overlap and overlap with the packed partner are rejected.
+* **Glare.** `glare_filter_q4` erases a flagged sample or magnitude above 192. Through 96 keep the signed value. Otherwise use magnitude `96 − floor((abs(raw)−96)/2)` with the original sign. `glare_filter_quads224_q4` takes multiples of four from 4 through 224, cyclically filling a 224-symbol tile including mask bits. The 14-by-8 order statistics set the scale and thresholds. Nine tail readings, four extreme readings or any saturation activate glare handling. Return the valid prefix only. Both filters require disjoint output.
+* **Sip40.** For `k > 40` clear padding on the first `k−40` payload bits. [`sip40_compute_tag40`](src/fec/api.cpp#L475) takes the low 40 bits of SipHash-2-4 over the following prefix and padded payload bytes. Append tag bits from low to high without a byte gap.
 
-## 3. Where is each operation implemented?
-
-The companion’s nine tables contain **48 function pointers**. Together with the six bit-FEC slots this gives **54 slots across ten tables**. Their types describe the boundary between the engine and a kernel. The companion API has [67 functions](math_details.md) and exposes none of these table layouts.
-
-| Table | Slots | Start reading here |
-| --- | ---: | --- |
-| [`FecKernelTable`](src/fec/internal.hpp) | 6 | `decode_single_block`, `decode_frame`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4` and `glare_filter_quads224_q4` |
-| [`KernelTable`](src/soft_decision/kernels/table.hpp) | 4 | [Slot declarations](src/soft_decision/verify/slots.inc), [LLR tools](src/soft_decision/verify/api.cpp) and [posterior scoring](src/soft_decision/verify/posterior.cpp) |
-| [`Rs1bKernelTable`](src/soft_decision/rs1b/kernels.hpp) | 9 | [Block operations](src/soft_decision/rs1b/engine.cpp) and [soft trials](src/soft_decision/rs1b/soft.cpp) |
-| [`GolayKernelTable`](src/soft_decision/golay/kernels.hpp) | 5 | [Turyn](src/soft_decision/golay/turyn.cpp), [syndrome trellises and P25](src/soft_decision/golay/syndrome.cpp), [batch search](src/soft_decision/golay/api.cpp) |
-| [`ViterbiKernelTable`](src/soft_decision/viterbi/kernels.hpp) | 7 | [Trellises](src/soft_decision/viterbi/engine.cpp) and [concatenated RS](src/soft_decision/viterbi/ccsds_rs.cpp) |
-| [`OsdKernelSet`](src/soft_decision/osd/kernels.hpp) | 3 | [Pivoting and proposal scoring](src/soft_decision/osd/engine.cpp) |
-| [`LdpcKernelTable`](src/soft_decision/ldpc/kernels.hpp) | 8 | [Sparse checks and rescue](src/soft_decision/ldpc/engine.cpp) |
-| [`VaraKernelTable`](src/soft_decision/vara_hf/kernels.hpp) | 4 | [HF front end, control and combining](src/soft_decision/vara_hf/engine.cpp) |
-| [`WirelessKernelTable`](src/soft_decision/wireless/kernels.hpp) | 4 | [Wireless adapters](src/soft_decision/wireless/engine.cpp) |
-| [`TpcKernelTable`](src/soft_decision/tpc/kernels.hpp) | 4 | [Product code engine](src/soft_decision/tpc/engine.cpp) |
-
-`OsdKernelSet` starts with a data field, `isa_id`. The count excludes that field and separately dispatched functions such as [`dispatch_tpc_rank_excess6`](src/soft_decision/tpc/dispatch.cpp). [QR Model 2](src/soft_decision/qr_model2/engine.cpp) delegates its blocks to RS-1B.
-
-<details>
-<summary>Which slot should I follow for a particular calculation?</summary>
-
-| Operation | Function pointers |
+| Prefix offsets | Contents |
 | --- | --- |
-| LLR conversion and scoring | `normalize_llr`, `score_terms` |
-| Frame stacking | `llr_accumulate`, `llr_finalize_i8` |
-| RS coordinates and layout | `map_basis`, `transpose_rows_to_b64`, `transpose_b64_to_rows` |
-| One RS word | `encode_1cw_aes`, `syndromes_1cw_aes`, `decode_1cw_aes` |
-| RS word batches or soft trials | `encode_batch64_aes`, `decode_batch64_aes`, `decode_gmd64_from_sgamma_aes` |
-| M17 | `turyn_ml`, `turyn_runner_up`, `turyn_batch_scan` |
-| Other short codes | `syndrome_acs`, `p25_nid_propose` |
-| Trellis input and forward pass | `conv_encode_bytes`, `build_step_bm4_unp`, `conv_acs_forward` |
-| Circular paths | `circular_acs_wava4`, `wava_closed_origins` |
-| Line codes and CCSDS coordinates | `line_acs_forward`, `ccsds_dual_xform` |
-| Standalone OSD | `mrip_reduce`, `encode_uG`, `tep_score_batch64` |
-| LDPC iterations | `init_var_totals_q8`, `bp_layered_sweep`, `slice_and_check_syndrome` |
-| LDPC rescue | `gauss_jordan_rref_256`, `tep_score_batch16`, `osd_prep_gnp_luts`, `osd_feed_prefix`, `pack_le64_to_msb` |
-| HF tones and control | `qrn_scale_tones`, `wava_k9_pass_64` |
-| HF bulk data | `qc_ldpc_row_minsum`, `dot_codeword_llr_q8` |
-| ADS-B and BLE | `adsb_count_valid_sums`, `ble_demap_p4_q8`, `ble_k4_forward_acs_8`, `reverse_bytes_lsb_msb` |
-| Product codes | `encode_rows`, `transpose_bits`, `transpose_i16`, `chase_pyndiah_half_iter` |
+| 0–3 | ASCII `AG4M` |
+| 4–7 | Hex `10 04 00 00` |
+| 8, 9 | Bits 16–23 of `n` and `k` |
+| 10–11 | Low 16 bits of `n`, little-endian |
+| 12–15 | Low byte of `k`, two zeros, then bits 8–15 of `k` |
+| 16–19 | Little-endian frame identifier |
 
-</details>
+[Whitening](src/fec/api.cpp#L406) uses a second 16-byte key. Its input is `AG4W`, the low 16 bits each of `n` and `k`, the 32-bit frame identifier and a zero-based counter. Use little-endian fields and a one-byte counter below 256, four bytes thereafter. XOR each eight-byte result into the frame and clear padding. `bobcat_sip40_open` verifies before writing. A null payload pointer requests verification alone.
 
-## 4. Which layout does each kernel expect?
+## Optional modules
 
-### Reed–Solomon
+The [optional build targets](companions/CMakeLists.txt) have separate storage contracts. [`Wire`](companions/wire.cpp) translates the core descriptors for the batch, GPU and incremental paths. Their plans own storage. The core’s no-allocation guarantee applies to its own calls.
 
-The `_aes` suffix is a field convention. Bytes represent elements modulo `0x11b`.
+| Module | Dataflow and acceptance |
+| --- | --- |
+| [CPU batch](companions/batch.cpp) | One plan per thread, exactly 64 frames. Design Es/N0 selects a four-bit quantizer. [The kernel](companions/batch_kernel.inl) unpacks low nibble first and transposes to position-major groups of 16, 32 or 64 frames within a 5 MiB BP workspace cap. Accepted status 1 means batch success, 2 a CPU DEEP retry and 0 an unchanged payload slot. |
+| [CUDA](companions/cuda/engine.cu) | [Host API](companions/include/bobcat/bobcat_cuda.h) uses synchronous calls and capacity up to 8192. The sealed path with `k > 40` checks Sip40 before commit. Short messages use a callback. List methods 8–10 use four-lap trellis search on trellis frames. Packed methods 9–11 disable CPU retry. Method 11 requires a nontrellis wire. |
+| [KVRS](companions/kvrs/kv.hpp) | With `5 ≤ k ≤ n−5` and `n ≤ 512`, use a byte field through 256 and a 16-bit tower thereafter, subject to the field fit test. A row holds 1–16 distinct hypotheses. Assign multiplicity by maximum `probability/(m+1)`, charging `m+1` to increment `m`. Interpolate and extract roots. [The host call](companions/kvrs/codec.cpp) commits a verified `n`-symbol word. [CUDA KVRS](companions/include/bobcat/bobcat_kvrs_cuda.h) specializes RS(64,32) at cost 64 with a CRC in bytes 28–31. |
+| [IR-HARQ](companions/ir_harq.cpp) | Require byte-aligned `648 ≤ n ≤ 21840`, `256 < k < n−1`, supported `k+3n` and a systematic mother with accessible base information. RV0 calls `bobcat_encode`. For RV 1–3 transmit mother bit `k+3j+rv−1` at position `j`. On a multi-round call, try the base first, then the punctured mother, then a retry if base check feedback changed the observations. Every verifier call receives the original `k` bits. |
 
-A wire polynomial or dual-basis conversion changes the coordinates. A transpose changes the addresses. They are separate operations.
+## Standards plans and kernels
 
-For a **single word** with up to 32 parity symbols, the vector backends put the evaluator at offset 0 of `v_ribm` and the locator at offset 32. At most 17 locator coefficients survive the radius test.
+In a batch of 64 RS(155,125) words, byte 10 of the first two words occurs at offsets 10 and 165. The [RS engine](src/soft_decision/rs1b/engine.cpp) maps those symbols to the working field and places them side by side at `rx_T[10][0]` and `rx_T[10][1]`. A kernel can update the same syndrome across the row. The decoder returns corrected words in their original order only after the whole batch succeeds.
 
-With 33–128 parity symbols, the [AVX-512 GFNI recurrence](src/soft_decision/rs1b/rs1b_kernels_avx512_gfni.cpp) uses two 64-byte vectors for the evaluator, a separate vector for the locator and a byte for coefficient 64.
+Follow a call through the [plan and workspace](math_details.md#5-where-does-a-standards-plan-store-its-data), [instruction selection](simd_details.md#7-which-instructions-are-allowed), [function tables](math_details.md#6-where-is-each-operation-implemented) and [working layouts](simd_details.md#8-which-layout-does-each-kernel-expect).
 
-For **64 lanes**, `rx_T`, `syn_T` and `sgam_T` each reserve 256 rows of 64 bytes. `active_mask` marks the lanes in use.
+## What stops a partial write?
 
-A lane can represent a different received word, or a different modified syndrome in a soft search. See [how the trials are constructed](docs/math/02-rs1b-and-qr-headers.md).
-
-<details>
-<summary>When does the batch solver use a Cantor transform?</summary>
-
-In [`compute_batch64_syndromes` and `chien_forney_batch64_phase`](src/soft_decision/rs1b/kernels/engine_common.inl), let `n` be the word length, `r = n − k` and `d` the maximum locator degree for the batch. These tests select the [additive transform](src/soft_decision/rs1b/cantor11b.hpp) independently. Below the thresholds the code uses direct evaluation.
-
-| Vector width and field instructions | Syndromes | Chien search |
-| --- | --- | --- |
-| 32 or 64 bytes with GFNI | r ≥ 20 and n ≥ 128 | d ≥ 15 and dn ≥ 2,200 |
-| 16 or 32 bytes without GFNI | rn ≥ 3,600 | d ≥ 8 and dn ≥ 1,500 |
-| 64 bytes without GFNI | rn ≥ 3,600 | d ≥ 15 and dn ≥ 2,200 |
-| Scalar | Direct | Direct |
-
-For RS(155,125), rn = 4,650. All vector paths qualify for the syndrome transform.
-
-At degree 10, dn = 1,550, so only the 16- and 32-byte non-GFNI paths qualify for the Chien transform. A clean batch can finish before any root search.
-
-</details>
-
-<details>
-<summary>How can a variable product use four-bit tables?</summary>
-
-The [composite field](src/soft_decision/rs1b/tower16_11b.hpp) uses GF(16) with `t⁴ + t + 1 = 0`. Represent a byte as `a + bu` where `u² = u + t³`. For a second byte `c + du` form three products in GF(16).
-
-```text
-p = ac       q = bd       s = (a ⊕ b)(c ⊕ d)
-constant part = p ⊕ t³q
-coefficient of u = s ⊕ p
-```
-
-Expanding the last line gives `ad ⊕ bc ⊕ bd`, exactly the coefficient after reducing `u²`. The tables include coordinate transforms and four-bit logarithms. [The SIMD guide](simd_details.md) covers direct GFNI arithmetic and NEON byte products.
-
-</details>
-
-### Short words and ordered statistics
-
-`turyn_ml` writes three 64-entry Walsh arrays. The winner and its triple index go in `out_summary_u32` and the best correlation in `out_metrics_s32`. A separate runner-up scan lets the verifier distinguish equal scores.
-
-For a [batch of looks](docs/math/03-short-block-and-osd.md), the M17 scan can accumulate competing weights without keeping the readings from every look.
-
-Standalone OSD reduces rows of **ten 64-bit limbs**. Eight hold the generator row and two hold the row operation applied to the identity. This keeps the transformation back to message coordinates available when a proposal wins.
-
-`tile_bytes` holds proposal rows. `byte_T` holds the same parity bytes transposed.
-
-Three tables `b0`, `b1` and `b2` hold successive bytes of the cost of each four-bit pattern. Four maximum magnitudes sum to 131,068, so two bytes would sometimes truncate the cost. `has_b2` tells the scorer whether the high byte is needed.
-
-### Trellises, sparse checks and wireless adapters
-
-| Search | What stays together? | What must survive for verification? |
-| --- | --- | --- |
-| [Viterbi and WAVA](docs/math/04-viterbi-wava-and-mlse.md) | Four possible branch costs per step, state metrics, survivor and tie bits, optional list deltas | Original Q8 readings, recovered paths and evidence for unseen paths |
-| [HF LDPC](docs/math/05-ldpc-and-harq.md) | Signed 16-bit variable totals and a signed byte per edge | Original channel values for rescoring, including transmitted positions only |
-| HF combining | Three rotated blocks for a cyclic check, each with room for 256 entries | Combined values, the reference evidence and round metadata |
-| BLE | Four chips per coded bit in the eight-chip mode, combined as `L₀ + L₁ − L₂ − L₃` | The original chips for the final score |
-| ADS-B | Q12 pair sums for the signal check | A separate set of 112 soft bit readings plus reference evidence |
-
-An implementation can compress the search metrics without changing the verification scale. See [the metric width examples](simd_details.md#when-can-bobcat-use-fewer-bits) for the exact thresholds.
-
-### Product codes
-
-The [half-iteration](src/soft_decision/tpc/kernels_common.hpp) generates 16 lanes of syndrome data in Gray order. With three Chase bits only the first eight trials participate. With four, all 16 participate.
-
-[`as_solve16`](src/soft_decision/tpc/tpc_kernels_avx512_gfni.cpp) uses one binary affine map on those 16 inputs. The low result bit is the trace test.
-
-For a solvable input, the other bits give the root whose low bit is zero. The second root differs by one.
-
-| Line length | [Field polynomial](src/soft_decision/tpc/tables.hpp) | GFNI matrix |
-| ---: | --- | --- |
-| 128 | `0x89` | `0x015c586016684800` |
-| 256 | `0x11d` | `0x2015591e815e9717` |
-
-This uses GFNI as a **binary matrix** operation. The polynomial implicit in the byte multiply instruction has no role here. See [the derivation](docs/math/07-tpc-and-qr-model2.md).
-
-## 5. What stops a partial write?
-
-The decoder stages the bytes and the report privately. A [`VerifiedTicket`](src/soft_decision/core/commit.cpp) binds a successful decision to the staged address, byte count, winner, profile tag and generation. Issuing one requires a valid winner, no tie, a `log_post_ratio` other than `BOBCAT_LOG_ZERO` and all five required flags.
+The soft decoder stages the bytes and the report privately. A [`VerifiedTicket`](src/soft_decision/core/commit.cpp) binds a successful decision to the staged address, byte count, winner, profile tag and generation. Issuing one requires a valid winner, no tie, a `log_post_ratio` other than `BOBCAT_LOG_ZERO` and all five required flags.
 
 | Flag | Condition recorded |
 | --- | --- |
@@ -248,7 +142,7 @@ The decoder stages the bytes and the report privately. A [`VerifiedTicket`](src/
 | `BOBCAT_V_CHECKS_PASS` | The required checks passed |
 | `BOBCAT_V_TAIL_BOUND` | Omitted mass was accounted for |
 
-The [soft RS batch](src/soft_decision/rs1b/soft.cpp) validates every ticket before the first payload copy. The [hard batch](src/soft_decision/rs1b/engine.cpp) stages corrected words and reports until every word has passed the algebraic checks.
+The [soft RS batch](src/soft_decision/rs1b/soft.cpp) validates every ticket before the first payload copy. The [hard batch](src/soft_decision/rs1b/engine.cpp) checks all words before publishing any result. Through 64 words it writes the corrected words and builds reports directly in caller storage after success. Larger batches stage both across tiles.
 
 This is an all-or-nothing **call result**. Applications still need synchronization around shared mutable memory.
 
@@ -263,9 +157,9 @@ An early argument or workspace error can leave a stale tag intact. The presence 
 
 </details>
 
-## 6. How can I check a build?
+## How can I check a build?
 
-Build [both libraries in Release mode](README.md) with test hooks disabled. Run these commands at the repository root.
+Build [both libraries in Release mode](docs/USAGE.md#build-and-link) with test hooks disabled. Run these commands at the repository root.
 
 ```sh
 ctest --test-dir build --output-on-failure

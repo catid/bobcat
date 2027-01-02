@@ -1,72 +1,286 @@
-# Bobcat 2.0.0 code manifest
+# Bobcat 2.0.0 source inventory
 
-## C99 interfaces
+The [build definition](CMakeLists.txt) selects the core, optional standards library and independent companion targets. The inventory below lists **569 tracked files** across the build, implementation, bindings, tests, benchmarks, tools and proof sources. It includes checked-in generated code, manifests and calibration inputs. Documentation, benchmark records in `results/`, research controls, artwork and build outputs are outside the source count.
 
-[Bit-FEC](include/bobcat/bobcat.h) has 26 entries under `BOBCAT_2.0`. The optional [standards library](include/bobcat/soft_decision.h) has 67 under `BOBCAT_2.0`. The [Bit-FEC inventory](abi/exports.txt) and [standards inventory](abi/soft_decision_exports.txt) list every linker name. Both libraries use the [common types](include/bobcat/common.h). Applications can link both archives into a single C99 or C++20 executable.
+## Find the implementation
 
-The default build accepts every integer pair with `1 <= k <= n <= 65536`. Pack messages and codewords least significant bit first. A positive Q4 observation favors zero, a negative observation favors one and zero denotes an erasure. The decoder treats −128 and −127 identically. Identity, repetition and single parity have specialized paths.
-
-### Storage and verification
-
-The caller owns plan storage and decode scratch. Both require `BOBCAT_WORKSPACE_ALIGN` alignment. Use `bobcat_scratch_bytes` for a particular call or the following limits for fixed arrays.
-
-| Mode | Macro | Bytes |
-| --- | --- | ---: |
-| Greedy | `BOBCAT_SCRATCH_MAX_GREEDY_BYTES` | 8,192 |
-| Low memory | `BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES` | 32,768 |
-| Default | `BOBCAT_SCRATCH_MAX_DEFAULT_BYTES` | 524,288 |
-
-A verifier accepts a whole message. The decoder checks pinned bits before calling it, suppresses duplicate proposals, and commits the output only after acceptance. Rejected frames leave the output untouched. Unverified decoding requires explicit opt-in except for uncoded identity. The maximum verification budget is 64 proposals per frame. See the [entry points](src/fec/api.cpp) and [candidate admission logic](src/fec/detail/fec_unified.inl).
-
-### Wire identity and reusable plans
-
-1. Check `bobcat_params_valid`. Invalid or disabled shapes return zero from both `bobcat_wire_fingerprint` and `bobcat_plan_bytes`. The fingerprint identifies the wire format and provides no authentication.
-2. Reserve the returned plan size and call `bobcat_fec_plan_init(n, k, storage, bytes)`. Bit-FEC-only callers can also spell this `bobcat_plan_init`. The standards library owns the linker symbol `bobcat_plan_init` with a different signature. Use the explicit Bit-FEC name in translation units that include both headers.
-3. Pass the initialized storage to `bobcat_encode_with_plan` or `bobcat_decode_soft_with_plan`. Keep its contents immutable and disjoint from writable arguments. Concurrent readers each provide separate scratch and outputs. Treat the plan as local to the build that initialized it.
-
-The [plan implementation](src/fec/detail/fec_encoder.inl) caches generator or schedule data. The [plan tests](tests/fec/test_fec_plans.cpp) cover alignment, capacity, corruption of the header, concurrent access, disabled regimes, wire vectors, erasure completion and single-attempt verification. The [downstream regressions](tests/fec/test_fec_downstream_regressions.cpp) replay AirGap noise and Caracal camera occlusions, compare candidate sequences and diagnostics, and exercise rejection, scratch reuse and shared plans.
-
-## Coding regimes
-
-Link `bobcat::bobcat` for Bit FEC. Each regime switch below defaults to `ON`. [`bobcat_params_valid`](src/fec/api.cpp) checks the length cap and the regime switch even for boundary shapes. At valid lengths, `k = n` copies the message, `k = 1` repeats its bit and `k = n − 1` adds a single parity check. For single parity the [public decoder](src/fec/api.cpp) uses the short search through 32 bits and Wagner search above 32. The Wagner decoder can use the [bit-plane shortcut](simd_details.md#bit-fec-kernels) for its first proposal on unmasked, non-greedy soft input at power-of-two lengths of 4,096 or more.
-
-| Wire length and message size in bits | CMake switch | Code and search |
+| Contract | Start here | Follow the call |
 | --- | --- | --- |
-| 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Algebraic eBCH synthesis](src/fec/fec_short_wire.hpp) without a table of per-shape generators, plus small special constructions. [Exact ML](src/fec/detail/fec_short32_ml.inl), [ordered statistics and order-four Box-and-Match](src/fec/detail/fec_ebch_bma.inl) depend on the number of free bits. |
-| 97–640 | `BOBCAT_ENABLE_REGIME_TBCC` | [Tail-biting convolutional code](src/fec/detail/fec_tbcc_wire.hpp) with memory 7, 9, 10, 11 or 12 and [bidirectional wrap-around Viterbi list search or reliability-ordered OSD on high-rate parity-list shapes](src/fec/detail/fec_tbcc.inl) |
-| 641–2,048 with `k ≤ 256` and `3k ≤ n` | `BOBCAT_ENABLE_REGIME_TBCC` | [Memory-12 extended trellis](src/fec/detail/fec_tbcc_long_wire.hpp) with four or eight outputs per step and [circular search](src/fec/detail/fec_tbcc_long.inl) |
-| Other 641–2,048 | `BOBCAT_ENABLE_REGIME_LDPC` | [Mid-block graphs and short parity](src/fec/detail/fec_block_wire.hpp), including [lift 64 at 2,048/1,024](src/fec/detail/fec_half_z64.inl), or the general routes below |
-| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | `BOBCAT_ENABLE_REGIME_LDPC` | [Folded linear code](src/fec/detail/fec_rate_wire.hpp) through 16 message bits, then a terminated memory-10 trellis with [folded observations](src/fec/detail/fec_rate_decode.inl) |
-| Other 2,049–65,536 | `BOBCAT_ENABLE_REGIME_LDPC` | Short parity, high-rate algebraic or sparse checks, fixed or multi-rate lifted QC-LDPC, or systematic partitions |
+| Bit frames | [C99](include/bobcat/bobcat.h) and [C++20](include/bobcat/bobcat.hpp) | [Validation, plans and dispatch](src/fec/api.cpp) → [wire classification](src/fec/detail/fec_wire_v2.hpp) → [kernel bodies](src/fec/detail/fec_tu_body.inl) |
+| Short messages and trellises | [Shape selection](src/fec/detail/fec_v2_short.hpp) | [Short decoder](src/fec/detail/fec_v2_short.inl) and the transform, algebraic, parity and trellis files beside it |
+| Long blocks | [Wire descriptors](src/fec/detail/fec_ldpc_wire.hpp) | [Rates](src/fec/detail/fec_rate_decode.inl) and [High](src/fec/detail/fec_high_rate.inl) |
+| Verification and channel processing | [Candidate handling](src/fec/detail/fec_unified.inl) | [Q8 scaling](src/fec/detail/fec_bf_rescale.inl), [channel readings](src/fec/detail/fec_channel.inl) and [channel kernels](src/fec/detail/fec_layer2_kernels.inl) |
+| Standard formats | [C99](include/bobcat/soft_decision.h) and [C++20](include/bobcat/soft_decision.hpp) | [Plan setup](src/soft_decision/core/plan.cpp), [verification](src/soft_decision/verify) and [output commit](src/soft_decision/core/commit.cpp) |
+| Batch, retransmission and GPU | [Public headers](companions/include/bobcat) | [Shared host wire descriptions](companions/wire.cpp), [CUDA](companions/cuda) and [outer RS](companions/kvrs) |
 
-### Block selection
+[Common types](include/bobcat/common.h) define the statuses, selectors and workspace alignment. Both libraries use `BOBCAT_ABI_VERSION = 0x00020000`, ELF node `BOBCAT_2.0` and `VERSION 2.0.0 SOVERSION 2`. The [core symbol list](abi/exports.txt) contains 26 functions and the [standards list](abi/soft_decision_exports.txt) contains 67. Compare these lists with the [core map](src/fec/bobcat.map) and [standards map](src/soft_decision/bobcat_soft_decision.map). Inline C helpers and C++ methods add no C exports.
 
-Let `p = n − k`. Follow the [decoder](src/fec/detail/fec_unified.inl) and [encoder](src/fec/detail/fec_encoder.inl) after the boundary and trellis cases. The folded shapes above are disjoint from the fixed graphs and high-rate tests.
+## Files by directory
 
-1. **Mid-block and fixed short parity.** The 2,048/1,024 wire has its own graph. The [nine short-parity profiles](src/fec/detail/thin/design.inc) use `p = 16, 32, 64` at 1,024 bits, `32, 64, 128` at 2,048 and `64, 128, 256` at 4,096. These profiles take precedence over the rate tests.
-2. **Other lengths through 2,048.** The [lift-32 graph](src/fec/detail/low/graph.hpp) requires `k > 256` and either `3k ≤ n` or `k = 257 and n ≥ 768`. Next comes the high-rate graph for `floor(2n/3) ≤ k ≤ min(1792, ceil(9n/10))` and `p > 64`. Then the shortened half-rate family accepts `max(k, p) ≤ 1024` and `3k < 2n`. The 1,024/552 case has lift 35. Its [erasure solver](src/fec/detail/half/erasures.hpp) includes punctures and auxiliary positions.
-3. **Native half rate.** The [nine-hub design](src/fec/detail/fec_ldpc_native_graphs.inl) (`p9_s16`) uses 64 information and 64 parity columns at lifts 128, 256 and 512 for exactly 16,384/8,192, 32,768/16,384 and 65,536/32,768.
-4. **Very high rates.** [`ldpc::tight`](src/fec/detail/fec_ldpc_wire.hpp) tests `p < max(65, floor(n/8))` through 2,048 bits and `16p ≤ n + 7` above that. Within this route, [`high::algebraic`](src/fec/detail/fec_high_rate_wire.hpp) selects polynomial checks for `p ≤ 64` if `n ≤ 2048 and 16p > n + 7`. Otherwise it requires `p < 128` and either `p < 80` or `n > 64p + 32`. The remaining tight shapes use 16-layer high-rate QC-LDPC. For example, at 1,536/1,466 the 70 check bits satisfy `16p ≤ n + 7` and `p < 80`, so the algebraic route applies. For `n > 16384` and `65 ≤ p ≤ 127`, full-memory soft decoding without a known-bit mask can use [Forney GMD, Chase II and an ML certificate](docs/math/08-general-bit-fec-and-list-search.md#long-bch-words-with-short-parity). Verification still controls delivery.
-5. **Other lifted graphs.** [`half_length`](src/fec/detail/fec_ldpc_wire.hpp) uses `n` for `k = floor(n/2)` through 8,192 bits. Nearby rates require `8k > 3n`, `16k ≤ 9n` and `2 max(k, p) ≤ 8192`. The [graph bank](src/fec/detail/fec_graphs.inl) includes five-hub, girth-eight graphs at 4,096/2,048 and 8,192/4,096. The [multi-rate selector](src/fec/detail/fec_rate_wire.hpp) uses base rates 1/8, 1/6, 1/4, 1/2, 5/8, 3/4, 5/6, 7/8 and 10/11, with lifts through 1,536. Residue classes can split the work for 32 KiB scratch. The [decoder](src/fec/detail/fec_rate_sweeps.inl) updates the lifted checks. If no graph fits, [partition decoding](src/fec/detail/fec_ldpc.inl) uses `bank[4]` with at most 2,048 bits per side of a stripe and assembles a complete message for verification.
+Read each unindented path from the repository root. The indented names belong directly to that directory. To reproduce the inventory, run
 
-For memory choices see the [scratch layouts](code_math.md#bit-fec-scratch-layout). The optional standards library builds by default. Set `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit it. The following [CMake switches](CMakeLists.txt) default to `OFF`.
+```sh
+git ls-files -- .github CMakeLists.txt Package.swift abi bench bindings cmake companions data fuzz include proofs scripts src tests tools | grep -v '\.md\>'
+```
 
-| Switch | Enables |
-| --- | --- |
-| `BOBCAT_SVE2` | Selected ARMv9 SVE2 operations on Linux AArch64 |
-| `BOBCAT_WASM_RELAXED_SIMD` | WebAssembly Relaxed SIMD kernels |
-| `BOBCAT_ENABLE_BATCH` | Batch operations |
-| `BOBCAT_ENABLE_IR_HARQ` | Incremental redundancy |
-| `BOBCAT_ENABLE_KVRS` | Outer Reed–Solomon coding |
-| `BOBCAT_ENABLE_CUDA` | CUDA support |
-| `BOBCAT_ENABLE_COMPANION_MODULES` | The three CPU companions together |
+### Interface and build · 20 files
 
-See the [module guide](docs/CUDA_AND_COMPANIONS.md) for dependencies. The [AirGap SIMD128 WebAssembly profile](simd_details.md#webassembly-builds) limits the trellis to 256 bits and omits the short and LDPC regimes. With Clang/LLD 20.1.8, Brotli quality 11 gives **38,746 bytes** at `-O3` or **32,495 bytes** at `-Oz`. Both modules have zero imports.
+```text
+.github/workflows/
+  ci.yml
+./
+  CMakeLists.txt Package.swift
+abi/
+  exports.txt layout.json soft_decision_exports.txt
+cmake/
+  BobcatConfig.cmake.in BobcatFuzz.cmake BobcatISA.cmake BobcatTests.cmake
+  bobcat.pc.in bobcat_soft_decision.pc.in ios.toolchain.cmake wasm32.toolchain.cmake
+include/bobcat/
+  bobcat.h bobcat.hpp common.h soft_decision.h soft_decision.hpp
+include/
+  module.modulemap
+```
 
-## Verification
+### Bit frames and standards · 283 files
 
-The release build uses isolated scalar, SSSE3, AVX2, AVX-512F+BW+VL, ARMv8.0-A NEON and WebAssembly SIMD128 kernels. A scalar WebAssembly build exercises independent baseline dispatch. [ISA and export checks](scripts/audit_isa.py) inspect generated objects and final binaries. [Source checks](scripts/verify_perf_gates.py) validate the ABI inventories and production dispatch paths.
+```text
+src/
+  bobcat_sve2.cpp bobcat_sve2.hpp
+src/fec/
+  api.cpp bobcat.exports bobcat.map bobcat_fec_avx2.cpp bobcat_fec_avx512.cpp
+  bobcat_fec_neon_v80.cpp bobcat_fec_scalar.cpp bobcat_fec_ssse3.cpp
+  bobcat_fec_wasm_simd128.inl internal.hpp simd.cmake sources.cmake
+src/fec/detail/
+  fec_bf_rescale.inl fec_channel.inl fec_encoder.inl fec_freestanding.hpp fec_graph_store.hpp
+  fec_high_rate.inl fec_high_rate_gmd.inl fec_high_rate_search.inl
+  fec_high_rate_tables.inl fec_high_rate_wire.hpp fec_layer2_kernels.inl fec_ldpc.inl
+  fec_ldpc_wire.hpp fec_platform.hpp fec_rate_basis.inl fec_rate_decode.inl
+  fec_rate_graphs.inl fec_rate_lifts.inl fec_rate_packed.inl fec_rate_sweeps.inl
+  fec_rate_wire.hpp fec_simd.inl fec_tu_body.inl fec_unified.inl fec_v2_alg.inl
+  fec_v2_dualcut.inl fec_v2_fwht.inl fec_v2_short.hpp fec_v2_short.inl
+  fec_v2_short_wire.inl fec_v2_spc.inl fec_v2_trellis.inl fec_wasm_memory.inl
+  fec_wire_v2.hpp
+src/soft_decision/
+  bobcat_soft_decision.exports bobcat_soft_decision.map
+src/soft_decision/core/
+  api.cpp arena.hpp bitspan.hpp checked.hpp commit.cpp commit.hpp dispatch.cpp
+  dispatch.hpp metrics.hpp plan.cpp private.hpp simd_defaults.hpp
+src/soft_decision/core/deferred/
+  adsb.cpp ble.cpp common_deferred.hpp golay_short.cpp ldpc_hf.cpp mlse.cpp osd.cpp
+  qr_model2.cpp rfid.cpp rs1b.cpp tpc.cpp vara_hf.cpp viterbi_wava.cpp
+src/soft_decision/generated/
+  cell_bounds.inc ebch_d22_powers.inc logadd.inc short_codes.inc
+src/soft_decision/golay/
+  api.cpp dispatch.cpp golay_kernels_avx2.cpp golay_kernels_avx2_gfni.cpp
+  golay_kernels_avx512.cpp golay_kernels_avx512_gfni.cpp golay_kernels_neon_pmull.cpp
+  golay_kernels_neon_sha3.cpp golay_kernels_neon_v80.cpp golay_kernels_scalar.cpp
+  golay_kernels_ssse3.cpp golay_kernels_wasm_simd128.inl internal.hpp kernels.hpp
+  simd.cmake sources.cmake syndrome.cpp tests.cmake turyn.cpp
+src/soft_decision/golay/kernels/
+  avx2_common.hpp avx512_common.hpp common.hpp neon_v80.inl ssse3.inl wasm_simd128.inl
+src/soft_decision/kernels/
+  bobcat_kernels_avx2.cpp bobcat_kernels_avx2_gfni.cpp bobcat_kernels_avx512.cpp
+  bobcat_kernels_avx512_gfni.cpp bobcat_kernels_neon_dotprod.cpp
+  bobcat_kernels_neon_sha3.cpp bobcat_kernels_neon_v80.cpp bobcat_kernels_scalar.cpp
+  bobcat_kernels_ssse3.cpp bobcat_kernels_wasm_simd128.inl table.hpp
+src/soft_decision/ldpc/
+  avx2_common.inl avx512_gauss.inl crc.cpp dispatch.cpp engine.cpp graphs.cpp
+  graphs_data.inc internal.hpp kernels.hpp kernels_common.hpp ldpc_kernels_avx2.cpp
+  ldpc_kernels_avx2_gfni.cpp ldpc_kernels_avx512.cpp ldpc_kernels_avx512_gfni.cpp
+  ldpc_kernels_neon_dotprod.cpp ldpc_kernels_neon_pmull.cpp ldpc_kernels_neon_sha3.cpp
+  ldpc_kernels_neon_v80.cpp ldpc_kernels_scalar.cpp ldpc_kernels_ssse3.cpp
+  ldpc_kernels_wasm_simd128.inl simd.cmake sources.cmake tests.cmake
+src/soft_decision/osd/
+  dispatch.cpp engine.cpp internal.hpp kernels.hpp omitted.hpp osd_kernels_avx2.cpp
+  osd_kernels_avx2_gfni.cpp osd_kernels_avx512.cpp osd_kernels_avx512_gfni.cpp
+  osd_kernels_neon_dotprod.cpp osd_kernels_neon_pmull.cpp osd_kernels_neon_sha3.cpp
+  osd_kernels_neon_v80.cpp osd_kernels_scalar.cpp osd_kernels_ssse3.cpp
+  osd_kernels_wasm_simd128.inl presets.cpp presets.hpp simd.cmake sources.cmake
+  tests.cmake
+src/soft_decision/osd/kernels/
+  avx2_backend.inl osd_common.inl
+src/soft_decision/qr_model2/
+  engine.cpp internal.hpp sources.cmake tests.cmake
+src/soft_decision/rs1b/
+  cantor11b.hpp dispatch.cpp engine.cpp field.cpp field.hpp internal.hpp kernels.hpp
+  rs1b_kernels_avx2.cpp rs1b_kernels_avx2_gfni.cpp rs1b_kernels_avx512.cpp
+  rs1b_kernels_avx512_gfni.cpp rs1b_kernels_neon_pmull.cpp rs1b_kernels_neon_sha3.cpp
+  rs1b_kernels_neon_v80.cpp rs1b_kernels_scalar.cpp rs1b_kernels_ssse3.cpp
+  rs1b_kernels_wasm_simd128.inl simd.cmake soft.cpp sources.cmake tests.cmake
+  tower16_11b.hpp
+src/soft_decision/rs1b/kernels/
+  engine_common.inl
+src/soft_decision/tpc/
+  dispatch.cpp engine.cpp internal.hpp kernels.hpp kernels_common.hpp neon_common.hpp
+  simd.cmake sources.cmake tables.hpp tests.cmake tpc_kernels_avx2.cpp
+  tpc_kernels_avx2_gfni.cpp tpc_kernels_avx512.cpp tpc_kernels_avx512_gfni.cpp
+  tpc_kernels_neon_pmull.cpp tpc_kernels_neon_sha3.cpp tpc_kernels_neon_v80.cpp
+  tpc_kernels_scalar.cpp tpc_kernels_ssse3.cpp tpc_kernels_wasm_simd128.inl
+  x86_common.hpp
+src/soft_decision/vara_hf/
+  dispatch.cpp engine.cpp internal.hpp kernels.hpp kernels_common.hpp simd.cmake
+  sources.cmake tests.cmake vara_kernels_avx2.cpp vara_kernels_avx2_gfni.cpp
+  vara_kernels_avx512.cpp vara_kernels_avx512_gfni.cpp vara_kernels_neon_dotprod.cpp
+  vara_kernels_neon_sha3.cpp vara_kernels_neon_v80.cpp vara_kernels_scalar.cpp
+  vara_kernels_ssse3.cpp vara_kernels_wasm_simd128.inl
+src/soft_decision/verify/
+  api.cpp calibration.cpp cell_registry.hpp internal.hpp posterior.cpp slots.inc
+src/soft_decision/verify/kernels/
+  avx2.inl avx2_common.hpp avx2_gfni.inl avx512.inl avx512_common.hpp avx512_gfni.inl
+  common.hpp neon_v80.inl scalar.inl ssse3.inl wasm_simd128.inl
+src/soft_decision/viterbi/
+  avx2_common.hpp avx512_common.hpp ccsds_chien_simd.hpp ccsds_rs.cpp dispatch.cpp
+  engine.cpp internal.hpp kernels.hpp kernels_common.hpp simd.cmake sources.cmake
+  tests.cmake viterbi_kernels_avx2.cpp viterbi_kernels_avx2_gfni.cpp
+  viterbi_kernels_avx512.cpp viterbi_kernels_avx512_gfni.cpp
+  viterbi_kernels_neon_sha3.cpp viterbi_kernels_neon_v80.cpp
+  viterbi_kernels_scalar.cpp viterbi_kernels_ssse3.cpp
+  viterbi_kernels_wasm_simd128.inl
+src/soft_decision/wireless/
+  dispatch.cpp engine.cpp internal.hpp kernels.hpp kernels_common.hpp simd.cmake
+  sources.cmake tests.cmake wireless_kernels_avx2.cpp wireless_kernels_avx2_gfni.cpp
+  wireless_kernels_avx512.cpp wireless_kernels_avx512_gfni.cpp
+  wireless_kernels_neon_dotprod.cpp wireless_kernels_neon_v80.cpp
+  wireless_kernels_scalar.cpp wireless_kernels_ssse3.cpp
+  wireless_kernels_wasm_simd128.inl
+```
 
-The [platform results](results/verified_platforms.csv) record median and p99 public decode times for 18 shapes using DEEP with 64 verifier calls on Zen 5, Grace and WebAssembly SIMD128. The [benchmark guide](BENCHMARKS.md#bit-fec-across-platforms) explains the channel settings. The [folded search results](results/folded_search.csv) compare 32 KiB and full memory on eight sets of 50,000 frames each. The two modes have identical loss counts and loss digests in each set. This comparison covers the folded trellis only.
+### Batch and device libraries · 32 files
 
-[Optional SVE2 and WebAssembly Relaxed SIMD](simd_details.md#bit-fec-kernels) extend selected kernels. The [proof ledger](proofs/bobcat_bounds/README.md) describes the scope of the 95 public Lean theorems.
+```text
+companions/
+  CMakeLists.txt batch.cpp batch_avx2.cpp batch_avx512.cpp batch_impl.hpp
+  batch_kernel.inl batch_ssse3.cpp ir_harq.cpp wire.cpp wire.hpp
+companions/cuda/
+  engine.cu gallager.cuh phi.cuh ring.cuh sip.cuh
+companions/include/bobcat/
+  bobcat_batch.h bobcat_cuda.h bobcat_ir_harq.h bobcat_kvrs.h bobcat_kvrs_cuda.h
+companions/kvrs/
+  axpy.cpp batch.cu codec.cpp kv.hpp matrix.hpp
+companions/tests/
+  axpy.cpp batch.c cuda.c ir_harq.c kvrs.c kvrs_cuda.c phi.cu
+```
+
+### Language bindings · 54 files
+
+```text
+bindings/go/
+  .gitignore build_native.sh go.mod
+bindings/go/bobcat/
+  bobcat.go bobcat_test.go fec_bridge.c fec_bridge.h
+bindings/go/bobcat/softdecision/
+  bobcat.go bobcat_internal_test.go bobcat_test.go bridge.h extended_test.go golay.go
+  m3.go osd.go plan.go product_codes.go rs1b.go slice_overflow_test.go viterbi.go
+bindings/go/cmd/demo/
+  main.go
+bindings/python/
+  LICENSE MANIFEST.in bobcat_ctypes.py build_native.py demo.py pyproject.toml setup.py
+bindings/python/bobcat/
+  __init__.py _ffi.py _libbobcat_ext.c codec.py fec.py soft_decision.py
+bindings/python/tests/
+  test_bobcat.py test_ctypes.py
+bindings/rust/
+  Cargo.toml stage_csrc.sh
+bindings/rust/bobcat-sys/
+  Cargo.toml build.rs
+bindings/rust/bobcat-sys/src/
+  lib.rs
+bindings/rust/bobcat/
+  Cargo.toml
+bindings/rust/bobcat/examples/
+  demo.rs
+bindings/rust/bobcat/src/
+  lib.rs soft_decision.rs
+bindings/rust/bobcat/tests/
+  companion_zero_alloc.rs fec_api.rs integration.rs zero_alloc.rs
+bindings/rust/bobcat/tests/support/
+  allocation_counter.rs
+bindings/wasm/
+  bobcat.d.mts bobcat.d.ts bobcat.mjs test_node.mjs
+```
+
+### Tests and fuzzing · 98 files
+
+```text
+fuzz/
+  fuzz_bobcat_c_api.cpp
+tests/fec/
+  awgn_probe.cpp channel_latency.cpp channel_latency.js frame_probe.cpp frame_probe.js
+  freestanding_probe.js high_rate_awgn.cpp high_rate_controls.cpp
+  high_rate_distance.cpp scratch_expectation.hpp test_fec_6isa_parity.cpp
+  test_fec_c99_abi.c test_fec_contracts_security.cpp test_fec_cxx20_alloc.cpp
+  test_fec_dogfood_regressions.cpp test_fec_domain_linearity.cpp
+  test_fec_downstream_regressions.cpp test_fec_high_rate.cpp test_fec_lifts.cpp
+  test_fec_multirate.cpp test_fec_native.cpp test_fec_plans.cpp test_fec_q8.cpp
+  test_fec_short_and_osd_decoders.cpp test_fec_short_fast.cpp test_fec_staged.cpp
+  test_fec_trellis_order.cpp test_fec_unified.cpp test_fec_wrap_alloc.cpp
+  test_tbcc_rank.cpp test_v2_2billion_dispatch.cpp verified_probe.cpp
+  verified_probe.js verified_sweep.cpp
+tests/golay/
+  differential.cpp fuzz.cpp kat.cpp noise.cpp optical_batch.cpp perf_smoke.cpp
+  reference.cpp
+tests/ldpc/
+  differential.cpp kat.cpp noise.cpp perf_smoke.cpp reference.cpp
+tests/osd/
+  differential.cpp ebch_d22_optin.cpp kat.cpp noise.cpp perf_smoke.cpp reference.cpp
+  report_probe.cpp
+tests/qr_model2/
+  kat.cpp
+tests/rs1b/
+  differential.cpp kat.cpp noise.cpp perf_smoke.cpp reference.cpp
+tests/
+  test_adversarial.cpp test_alloc.cpp test_c99_abi.c test_coexistence_c99.c
+  test_coexistence_cxx20.cpp test_companion_bounds.cpp test_companion_validation.cpp
+  test_cross_isa.cpp test_decoder_contracts.cpp test_dispatch.cpp test_guard.cpp
+  test_layout.cpp test_threads.cpp
+tests/tpc/
+  differential.cpp kat.cpp noise.cpp
+tests/vara_hf/
+  differential.cpp kat.cpp noise.cpp perf_smoke.cpp reference.cpp
+tests/verify/
+  differential.cpp kat.cpp noise.cpp prng_sha256.hpp reference.cpp
+tests/viterbi/
+  differential.cpp k7_witness_avx512.cpp k7_witness_main.cpp kat.cpp noise.cpp
+  perf_smoke.cpp reference.cpp
+tests/wireless/
+  differential.cpp kat.cpp noise.cpp perf_smoke.cpp reference.cpp
+```
+
+### Benchmarks and tooling · 59 files
+
+```text
+bench/
+  CMakeLists.txt bench_alloc.h bench_bobcat.cpp multirate_floor.cpp tbcc_offrate.cpp
+bench/competitors/
+  adapter_aff3ct.cpp adapter_bobcat.cpp adapter_codec2.c adapter_dump1090.c
+  adapter_ft8_lib.c adapter_ka9q.c adapter_libcorrect.c adapter_libdmtx.c
+  adapter_libm17.c adapter_quirc.c adapter_zxing.cpp bench_common.h
+bench/scripts/
+  composite_bobcat_fec_hud.py composite_bobcat_hud.py fetch_and_build_competitors.sh
+  high_rate_bound.py plot_bobcat_benchmarks.py render_bobcat_blender.py
+  render_bobcat_fec_blender.py run_oss_shootout.py verify_github_math.py
+data/
+  calibration.json
+scripts/
+  anchor.json audit_isa.py build_android.sh build_channel_latency.sh
+  build_frame_probe.sh build_freestanding.sh build_ios_xcframework.sh
+  build_verified_probe.sh build_wasm.sh channel_latency.py check_frames.py
+  check_freestanding.py index_codec.py patent_policy.json plot_companion_throughput.py
+  plot_verified.py quiet_frames.py reachability.json sample_channel.sh
+  scan_gcc_spills.py scan_vector_stack.py summarize_verified.py verified_latency.py
+  verified_panel.py verify_github_math.py verify_patent_clean.py verify_perf_gates.py
+tools/
+  calibrate_cells_runner.cpp gen_cells.py gen_ebch_d22_powers.py gen_logadd.py
+  gen_short_codes.py
+```
+
+### Formal verification · 23 files
+
+```text
+proofs/bobcat_bounds/
+  .gitignore AxiomAudit.lean BobcatBounds.lean Challenge.lean Solution.lean
+  comparator.json formalization.yaml lake-manifest.json lakefile.toml lean-toolchain
+proofs/bobcat_bounds/BobcatBounds/
+  ADSB.lean Commit.lean CyclicRS.lean Defs.lean Fixtures.lean GF8.lean Golay.lean
+  HF.lean OSD.lean TPC.lean Trellis.lean Unified.lean Verify.lean
+```

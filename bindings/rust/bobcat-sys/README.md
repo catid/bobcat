@@ -1,23 +1,46 @@
-# `purrfec-bobcat-sys` — Raw C99 FFI Bindings for Bobcat 2.0.0
+# purrfec-bobcat-sys · C99 bindings for Bobcat 2.0.0
 
-Use this crate to call the two C99 interfaces of [Bobcat 2.0.0](https://github.com/catid/bobcat) from Rust. It declares the native records, constants and functions.
+This crate exposes native records, constants, callbacks and unsafe functions. For checked Rust slices and owned workspace use [purrfec-bobcat](../bobcat/README.md).
 
-| Header | Availability | C99 symbols | Entry points |
-| --- | --- | ---: | --- |
-| `bobcat/bobcat.h` | Always enabled | 26 · `BOBCAT_2.0` | `bobcat_encode`, `bobcat_decode_soft`, `bobcat_decode_hard`, scratch sizing and framing |
-| `bobcat/soft_decision.h` | Default feature `soft-decision` | 67 · `BOBCAT_2.0` | Contexts, plans, standard codecs and `bobcat_verify` |
+| C header | Rust feature | Native functions |
+| --- | --- | ---: |
+| [bobcat.h](../../../include/bobcat/bobcat.h) | Always built | [26](../../../abi/exports.txt) |
+| [soft_decision.h](../../../include/bobcat/soft_decision.h) | `soft-decision`, enabled by default | [67](../../../abi/soft_decision_exports.txt) |
 
-For safe borrowed slices, 64-byte-aligned `FecScratch` / `Workspace`, and `Result` wrappers, use [`purrfec-bobcat`](../bobcat/README.md).
+## Check the core at startup
 
-## Native build modes (`build.rs`)
+```rust
+use purrfec_bobcat_sys as ffi;
 
-| Configuration | Behavior |
-| --- | --- |
-| Source checkout / bundled `_csrc` | Parses `CMakeLists.txt`, `cmake/BobcatISA.cmake`, `src/fec/simd.cmake`, and `src/soft_decision/*/simd.cmake` to compile each SIMD translation unit with strict ISA isolation (`-fno-exceptions -fno-rtti -fno-lto`). |
-| `BOBCAT_LIB_DIR` set | Links against prebuilt `libbobcat` (and `libbobcat_soft_decision` when `soft-decision` is enabled) in `BOBCAT_LIB_DIR`. Set `BOBCAT_STATIC=1` to require static archives (`libbobcat_static.a` / `libbobcat_soft_decision_static.a`). |
+fn main() {
+    // These queries take no pointers and retain no caller state.
+    unsafe {
+        assert_eq!(ffi::bobcat_abi_version(), ffi::BOBCAT_ABI_VERSION);
+        assert_eq!(ffi::bobcat_workspace_alignment(), 64);
+        assert!(ffi::bobcat_params_valid(24, 12));
+        assert_ne!(ffi::bobcat_wire_fingerprint(24, 12), 0);
+    }
+}
+```
 
-## Calling the C ABI
+The two libraries share the ABI constant `0x00020000`. With the standards feature enabled, `bobcat_sd_abi_version()` also returns this value. Use `bobcat_fec_plan_init` to prepare bit frames. The `bobcat_plan_init` symbol prepares a standards plan.
 
-Use 64-byte-aligned storage for scratch, plans and session state. Keep borrowed buffers alive and disjoint throughout each call. A callback must return normally across the C boundary.
+## Use a native build
 
-The bit API packs the low bit first and uses signed Q4 readings. The companion packs chronological bits high bit first and uses base-two Q3 or Q8 readings. Check decoder status before reading outputs and inspect `accepted` separately for standalone `bobcat_verify`.
+[build.rs](build.rs) can compile from the checkout or the package’s `_csrc` directory. It reads the CMake source lists and per-ISA settings directly. Use a C++20 compiler and a Rust toolchain supporting `offset_of!`.
+
+Set `BOBCAT_LIB_DIR` to the directory containing matching prebuilt libraries to skip native compilation. This path is required for MSVC. Set `BOBCAT_STATIC=1` to select static archives. For example, from `bindings/rust` substitute your absolute Linux CMake build path and run
+
+```sh
+BOBCAT_LIB_DIR=/absolute/path/to/build BOBCAT_STATIC=1 \
+  cargo test --offline -p purrfec-bobcat-sys
+```
+
+The default feature set needs both `libbobcat_static.a` and `libbobcat_soft_decision_static.a` for this example. Use `--no-default-features` for just the core. For dynamic linking ensure the system loader finds the same libraries the build script checked.
+
+## Maintain the C contracts
+
+- Size and align storage using the native queries. A byte vector alone does not guarantee 64-byte alignment. Keep plan and session storage at a fixed address until all borrows end.
+- Keep writable ranges disjoint and supply one scratch region per active call. Callbacks must return normally across the C boundary. Copy a candidate before retaining it.
+- [Bit frames](../../../docs/USAGE.md) use low-bit-first packing. `bobcat_decode_soft_q8_with_plan` requires naturally aligned `i16` input. A failed decode leaves the message untouched.
+- [Standard formats](../../../docs/SOFT_DECISION.md) use high-bit-first chronological bits and base-two likelihoods. Pass record counts, byte counts and sample counts in their declared units. Check `accepted` separately after a successful standalone `bobcat_verify`.

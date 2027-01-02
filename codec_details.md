@@ -1,76 +1,64 @@
 # Bobcat 2.0.0 · Decoder architecture and worked examples
 
+[Bit-FEC dispatch](docs/DISPATCH_TABLE.md) · [Equations](math.md) · [Code map](code_math.md) · [SIMD](simd_details.md) · [Classical standards examples](#decoding-a-standard-format)
+
 ## Choosing the wire
 
-| Dimensions in bits | Transmitted code |
-| --- | --- |
-| `k = n`, `k = 1` or `k = n − 1` at any length | Identity, repetition or single parity. Single parity uses short search through 32 bits and Wagner search above 32. |
-| Other shapes through 96 | Algebraically generated extended BCH or a small simplex, balanced-check or systematic construction |
-| 97–640 | Tail-biting convolutional code with memory 7, 9, 10, 11 or 12 |
-| 641–2,048 with `k ≤ 256` and `3k ≤ n` | Memory-12 extended tail-biting code with four or eight outputs per step |
-| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | Folded linear code through 16 message bits, then a terminated memory-10 trellis |
-| Mid-block routes and fixed profiles | Lift-32 low rate, shortened half rate, high rate or fixed short parity. 2,048/1,024 uses lift 64. |
-| Remaining `ldpc::tight` shapes | Polynomial checks including BCH, or 16-layer high-rate QC-LDPC |
-| Other 641–65,536 | Lifted QC-LDPC including five-hub girth-eight graphs, native nine-hub half rate and multi-rate graphs, with partitioning as fallback |
+How many bits can you send, and how many must you recover? Give [`bobcat_encode`](include/bobcat/bobcat.h) those counts as `n` and `k`. The [classifier](src/fec/detail/fec_wire_v2.hpp) makes a deterministic choice for every valid pair through the build cap. The receiver needs the same dimensions. It can choose its own processor, effort and scratch profile.
 
-Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::tight`. The [block selection rules](CODE_MANIFEST.md#block-selection) give the exceptions and exact high-rate tests.
+| Example `(n,k)` | Wire | What drives the choice |
+| --- | --- | --- |
+| `(1,1)` | Identity | Equality wins first |
+| `(2,1)` | Repetition | A single payload bit takes priority over single parity |
+| `(5,4)` | Spc | One parity bit |
+| `(24,12)` | Fwht | Engine 1 scores all 4096 messages of a Golay parent |
+| `(96,32)` | Algebraic | Engine 2 covers the remaining short dimensions through 96 |
+| `(512,256)` | Trellis | Engine 3 uses a circular memory-12 register |
+| `(4096,256)` | Trellis | The payload fits 256 bits and at most one third of the wire |
+| `(4096,257)` | Rates | Engine 4 uses a lifted graph |
+| `(6144,5952)` | High | Engine 4 uses 12 layers with 16 checks each |
+| `(6144,6080)` | Algebraic | Only 64 checks remain, below the exclusive cutoff of 80 |
 
-The [encoder](src/fec/detail/fec_encoder.inl) selects the route once per word. For the two shortest dimensions that coincide, a one-bit identity and a one-bit repetition are equivalent. The [receiver](src/fec/api.cpp) uses the same dimensions and keeps verification state local to one call. See [the implementation index](CODE_MANIFEST.md) for source locations and test coverage.
+[`bobcat_plan_info`](src/fec/api.cpp) reports both the family and engine ID. The three boundaries share engine ID 0. Rates and High share ID 4. Long Algebraic has ID 2 even though it uses routines in the High receiver.
+
+## Follow one byte through the bit API
+
+Bit zero is the low bit. For `(4,2)`, the [generator columns](src/fec/detail/fec_v2_short_wire.inl) are `1,2,3,2`. In chronological order the four transmitted bits are the first message bit, the second, their XOR, then the second again.
+
+| Input byte | Transmitted bits in time order | Packed output | Cost for `−9,+4,−7,−2` |
+| --- | --- | --- | ---: |
+| `00` | 0 0 0 0 | `00` | 18 |
+| `01` | 1 0 1 0 | `05` | 2 |
+| `02` | 0 1 1 1 | `0e` | 13 |
+| `03` | 1 1 0 1 | `0b` | 11 |
+
+The signs give `1 0 1 1`. The second and fourth readings disagree about the same bit. Their sum is +2, favoring zero. The [Walsh search](src/fec/detail/fec_v2_fwht.inl) offers `01` first. If the application rejects it and the budget allows another call, `03` is next. Pinning the second message bit to one leaves only `02` and `03`.
+
+The check position can move. For `(5,4)` the stride is three. Logical positions 0 through 4 map to wire positions `0,3,1,4,2`. Message `05` sets positions 0 and 1 on the wire, the check is zero and the packed codeword is `03`. The [Fast 2-State SPC decoder](src/fec/detail/fec_v2_spc.inl) maintains lists for even and odd parity. It maps the selected wire positions back into message order before calling the verifier.
+
+## How the larger searches work
+
+**Algebraic.** Encode `01 00` at `(24,12)` in the bit API to get `01 70 c6`. Here the short algebraic builder supplies the parent for the transform. In the Algebraic family itself, the [short decoder](src/fec/detail/fec_v2_alg.inl) solves for independent weak coordinates. Longer systematic BCH words use [polynomial checks](src/fec/detail/fec_high_rate_wire.hpp). A nonzero syndrome identifies a constraint the hard slice violates. Solving the constraint produces a candidate for verification.
+
+**Trellis.** At `(512,256)` append four checks. There are 260 ticks and two possible outputs per tick. Puncture eight second outputs to send exactly 512 bits. The decoder knows which eight positions have no observation. It must close the ring and satisfy the four checks. At `(4096,256)` the same tick count gives eight legs, a 2080-bit period and a partial repeat. [The tail rule](docs/DISPATCH_TABLE.md#state-and-output) specifies which readings add together. In 32 KiB the receiver can replay paths from checkpoints and search across two cuts.
+
+**Rates.** At `(16384,8192)`, 64 data columns of 128 bits account for all 8192 input bits. Another 64 columns supply transmitted parity. Nine auxiliary columns participate in the graph. They do not consume wire bits. The receiver updates a group of checks by cyclically aligning their neighbors. When the initial proposal fails in 32 KiB, this shape uses `P2_16B` check packets. At exponent 4, unmasked Q8 can feed the checks [128 readings at a time](code_math.md#low-memory-check-storage). Each of 73 degree-six rows needs two header bytes per lane and three extra sign planes. At 128 lanes the packets occupy `73 × (2 × 128 + 3 × 16) = 22,192` bytes. [Other dimensions](docs/DISPATCH_TABLE.md#decoder-and-workspace) can store four-bit messages by residue class.
+
+**High.** At `(6144,5952)` there are 372 data blocks of 16 bits. The first 67 are hubs of degree 12. The remaining 305 have degree three. The [fixed graph](src/fec/detail/fec_high_rate_wire.hpp) has no lag term. Parity is the running XOR of the data contributions read across layers. The receiver can defer a strong isolated sign error until DEEP when its syndrome identifies a bit but two weak signs could cost less.
+
+## Delivering a candidate
+
+[`bobcat_decode_soft` and `bobcat_decode_soft_q8`](src/fec/api.cpp) take one signed sample per wire bit. Positive favors zero. The core uses natural-log evidence scaled by 8 or 128. [Block conversion](docs/math/08-general-bit-fec-and-list-search.md#likelihood-and-quantization) retains one scale per Q8 frame in search. Packed hard input enters through `bobcat_decode_hard`.
+
+A plan retains wire data across calls. Allocate separate 64-byte-aligned scratch for each simultaneous decode. [Query the size](code_math.md#bit-fec-scratch-layout) with the effort and flags you intend to use. Greedy needs 8 KiB and tests only the hard decision. `LOW_RAM_32K` limits scratch to 32 KiB. The default ceiling is 512 KiB. Core hot paths make zero heap allocations.
+
+For coded data, supply a callback unless you opt into unverified delivery. A callback can reject a perfectly legal codeword. The default DEEP search permits at most 64 verifier calls, counting the whole frame. Read `verify_calls`, `effort_used` and `flags_out` from the diagnostics. A rejected frame or exhausted budget leaves the caller’s message unchanged.
 
 ### Channel helpers and Sip40 framing
 
-- **Layer-2 Q4 Soft-Algebra & Optical Conditioning (`libbobcat`, [`api.cpp#L1312-L1590`](src/fec/api.cpp#L1312-L1590), [`fec_layer2_kernels.inl`](src/fec/detail/fec_layer2_kernels.inl#L1-L1932)):**
-  - **Exact integer Jacobian box-plus (`bobcat_boxplus_q4_i8`, `bobcat_boxplus_q4_array`, [`fec_layer2_kernels.inl#L200-L325`](src/fec/detail/fec_layer2_kernels.inl#L200-L325)):** The [scalar rule](src/fec/internal.hpp#L112-L142) subtracts a correction from the smaller magnitude and applies the sign of the product. For example, `(8, 8)` gives `3` and `(-8, 8)` gives `-3`. The 128-bit shuffle implementation uses six 16-byte rows. The minimal AirGap build uses the same scalar rule without those rows.
-  - **Partner-known XOR soft combining (`bobcat_combine_xor_q4`, [`fec_layer2_kernels.inl#L327-L362`](src/fec/detail/fec_layer2_kernels.inl#L327-L362)):** For each bit, add the XOR observation to the target observation when the known partner bit is zero and subtract it when the bit is one. If the largest absolute sum exceeds 60, rescale the entire array to a peak of 60, rounding each result to the nearest integer.
-  - **Optical glare filters.** [`bobcat_glare_filter_q4`](src/fec/detail/fec_layer2_kernels.inl#L10-L198) converts Q3 samples and a saturation mask into Q4 readings. [`bobcat_glare_filter_quads224_q4`](src/fec/detail/fec_layer2_kernels.inl#L365-L1930) accepts 1 to 56 complete 2×2 quads. For shorter inputs it repeats the samples and saturation flags cyclically to fill 224 positions, then returns only the requested readings.
-  - **`Sip40` Authenticated Whitening (`bobcat_sip40_seal`, `bobcat_sip40_open`, [`api.cpp#L491-L636`](src/fec/api.cpp#L491-L636), [`#L1397-L1590`](src/fec/api.cpp#L1397-L1590)):** The encoder appends a 40-bit `SipHash-2-4` tag using the `AG4M` prefix, then XORs all `k_bits` with the `AG4W` counter stream. Pass `payload_out == NULL` to verify a frame without copying the payload. Otherwise the output may overlap the frame in either direction. A rejected frame leaves the output unchanged.
+Use box-plus to infer an XOR from two uncertain bits. For a **known** partner, `bobcat_combine_xor_q4` instead changes the sign of the XOR reading when that partner bit is one, adds the target and limits the peak to 60 by common scaling. The two glare filters handle individual Q3 samples or complete groups of four.
 
-### Optional standards library
-
-When a sender already specifies a standard, [`libbobcat_soft_decision`](docs/SOFT_DECISION.md) supplies separate codecs and verification. Soft decisions use the original observations to compare a re-encoded candidate with listed rivals, omitted mass and the no-signal hypothesis. Hard bounded-distance correction has its own acceptance rules.
-
-The [kernel map](code_math.md#3-where-is-each-operation-implemented) lists the nine companion tables and 48 slots. For example, M17 uses a Turyn search over the 24-bit Golay code. POCSAG, Bluetooth and TC63 use syndrome trellises, while P25 uses a coset Walsh search. QR Model 2 delegates its data blocks to Reed–Solomon. The [equations](math.md) and [SIMD examples](simd_details.md) explain how the searches share work.
-
----
-
-## Choose your own frame size
-
-With [`libbobcat`](docs/USAGE.md), start with the number of message bits and the number of available wire positions. The encoder has no profile negotiation or implicit packet header. The receiver supplies the same lengths and a verifier.
-
-### A six-bit message in thirteen positions
-
-Encode `n = 13` and `k = 6` with message byte `35` in hex. Its chronological bits are `1 0 1 0 1 1`. The compiled [encoder](src/fec/api.cpp#L1261-L1278) produces **`f5 08`**, whose chronological bits are `1 0 1 0 1 1 1 1 0 0 0 1 0`. The top three bits of the last byte are padding.
-
-For these dimensions the [generator](src/fec/fec_short_wire.hpp#L860-L911) is systematic. The low six bits carry the message. The set bits at positions 0, 2, 4 and 5 select four [parity rows](src/fec/fec_short_wire.hpp#L938-L953). In hexadecimal their XOR is `2e ^ 65 ^ 1a ^ 72 = 23`. Packing those seven parity bits above the message gives `(0x23 << 6) | 0x35 = 0x08f5`.
-
-For a clean hard slice, [short decoding](src/fec/detail/fec_short32_ml.inl#L1696-L1740) can test the check equations immediately. Six free bits also permit a complete 64-word search. Larger short codes use a reliable basis and Box-and-Match. The receiver still needs a way to tell the right message from other valid words.
-
-### A punctured 512-bit frame
-
-For `(512, 256)` the register has memory 12. Four additional input bits constrain a 260-step circular path. Two output legs would produce 520 bits. The puncture accumulator removes eight outputs. A coprime stride places the remaining 512 bits on the wire.
-
-### A 2,049-bit frame
-
-For `(2049, 1024)`, the encoder sends the message and 1,025 parity bits. The decoder maps the observations to a lifted graph, fixes shortened message positions and assigns zero reliability to the punctured positions.
-
-### Optional Sip40 framing
-
-The [framing helpers](src/fec/api.cpp#L1397-L1590) use two 16-byte keys and a 32-bit frame identifier. For k message bits, pack k − 40 payload bits and clear unused high bits before computing the tag. Append the low 40 bits of the result, least significant bit first, and whiten the complete message. This applies even when the payload ends in the middle of a byte.
-
-For interoperability, the [tag prefix](src/fec/api.cpp#L560-L636) is 20 bytes initialized to zero. All multibyte integers below are little-endian.
-
-| Byte offsets | Value |
-| --- | --- |
-| 0–3 | ASCII `AG4M` |
-| 4–5 | Hex `10 04` |
-| 8, 9 | Bits 16–23 of n and k respectively |
-| 10–11 | Low 16 bits of n |
-| 12, 15 | Low and next byte of k respectively |
-| 16–19 | Frame ID |
-
-SipHash-2-4 processes that prefix and the padded payload. [Whitening](src/fec/api.cpp#L491-L558) uses `AG4W`, the low 16 bits each of n and k, the frame ID and a zero-based word counter. Encode counters below 256 in one byte, larger ones in four bytes. XOR each successive eight-byte result into the message and clear the final padding.
-
-The [C99 example](docs/USAGE.md#c99-quick-start) uses a null output pointer to check candidates first. Open the accepted frame again to recover the payload.
+At `(224,104)`, sealing reserves 40 of the 104 input bits, leaving an eight-byte payload. Seal into 13 bytes, encode into 28, then decode using `bobcat_sip40_open` with a null payload destination as a verification check. Open the accepted frame with a destination to recover the eight bytes. The [exact byte layout](code_math.md#layer-2) also covers payloads ending inside a byte.
 
 ## Decoding a standard format
 
@@ -124,7 +112,7 @@ Use signed 8-bit inputs, the default verification policy with `odds_bits = 6`, a
 | None | `BOBCAT_ERR_REJECTED_UNVERIFIED` | Unchanged |
 | All 16 | `BOBCAT_OK`, five corrected bits | `00 10` |
 
-The [C++ example](README.md) runs this case. The [C example](docs/USAGE.md) shows how to keep the buffers and inspect a rejection.
+Run the [M17 C99 example](docs/SOFT_DECISION.md#m17-golay-in-c99) with the sync readings. For the rejection case, replace the reference span with `bobcat_llr_empty()` and check that both output bytes remain `0xaa`.
 
 In a receiver, measure the sync bits independently. Never fill a missing reference with invented readings.
 
@@ -143,7 +131,7 @@ The verifier also counts the other 4,094 words and the no-signal possibility. Wi
 
 ## 2. What does one reading mean?
 
-A **log-likelihood ratio** (LLR) compares how well a zero and a one explain the same observation. Bobcat uses base two.
+A **log-likelihood ratio** (LLR) compares how well a zero and a one explain the same observation. The standards API uses base two.
 
 An LLR of +3 means the observation is eight times as likely under zero. An LLR of −3 favors one by the same factor. Zero gives neither bit an advantage.
 
@@ -163,7 +151,7 @@ A **syndrome** records the results of the parity checks. A zero syndrome means t
 
 A cyclic redundancy check (CRC) can narrow the choices further. As the zero word showed, membership alone cannot identify the message.
 
-Bobcat re-encodes a proposed message and scores it in transmission order. To deliver a soft result, Bobcat requires a clear winner that passes the profile checks and answers two questions about the evidence.
+Bobcat checks the candidate against the code and scores its bits in transmission order. To deliver a soft result, Bobcat requires a clear winner that passes the profile checks and answers two questions about the evidence.
 
 ### Could noise explain this?
 
@@ -177,7 +165,7 @@ Bobcat compares the winner against the combined weight of other messages and no 
 
 A **look** is another opportunity to accept, such as testing another frame alignment. Four looks add two bits to the noise threshold. Comparing 4,096 messages inside one Golay decision already pays the codebook cost.
 
-See [verification](docs/math/01-verification-and-vtc.md) for the assumptions and [usage](docs/USAGE.md) for the required counts.
+See [verification](docs/math/01-verification-and-vtc.md) for the assumptions and [standards policy](docs/SOFT_DECISION.md#decide-when-to-deliver) for the required counts.
 
 ## 3. How can Bobcat search all the messages?
 
@@ -297,7 +285,7 @@ We can stop looking for a cheaper word. The [four-bit example](docs/math/03-shor
 
 On QR version 1 at level H, there are 72 pivots. Order two tries at most 1 + 72 + 72 × 71 / 2 = **2,629** words.
 
-Higher orders can rescue more errors but cost more. Unless the decoder proves that every unvisited word costs more, the best word on the list is only a list winner.
+Higher orders can rescue more errors but cost more. A visited minimum at or below the lower bound on unseen costs is globally optimal. To certify a unique optimum this way, it must beat the bound strictly and have no visited tie.
 
 ## 6. What if the encoder has memory?
 

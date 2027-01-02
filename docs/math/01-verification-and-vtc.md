@@ -109,7 +109,7 @@ At zero this is zero. A strong match approaches **one bit** against noise. A str
 
 This explains why a word can beat a rival by dozens of bits and still fail the noise test.
 
-For $`M`$ equiprobable messages, re-encode each candidate in transmission order. Let $`A(c)`$ include its prior.
+For $`M`$ equiprobable messages, score the candidate codeword in transmission order. Let $`A(c)`$ include its prior.
 
 Sign-align each independently observed reference against the known sequence, so agreement is positive. The reference has just one possible template.
 
@@ -170,11 +170,11 @@ The looks can be dependent. The assumptions **within** a look still matter.
 
 The default bound of about 0.000000954 concerns pure noise under this model. It does not bound every wrong delivery when a signal is present.
 
-An RS batch needs at least one look per word, even though each soft word can try many hypotheses. A short-code batch takes the maximum of the declared count and the actual number of alignments times the polarity count. See [the policy table](../SOFT_DECISION.md) for LDPC, HF sessions and QR symbols.
+An RS batch needs at least one look per word, even though each soft word can try many hypotheses. Short codes take the larger of the declared count and the number of alignments times the polarity count. This includes a single word with two polarities. See [the policy table](../SOFT_DECISION.md) for LDPC, HF sessions and QR symbols.
 
 ## 5. When is erasure cheaper than choosing?
 
-Let $`h`$ be `log_h0_h1_q16` divided by 65,536 (0–32), $`b`$ be `odds_bits` (0–30), and $`U`$ an upper log-bound on the total prior-weighted mass outside the retained list. Let $`\Delta`$ be the shift for competing alignments, zero for an ordinary single word. In bits the log-weight of all alternatives is
+Let $`h`$ be `log_h0_h1_q16` divided by 65,536 (0–32), $`b`$ be `odds_bits` (0–30), and $`U`$ an upper log-bound on the total prior-weighted mass outside the retained list. Let $`\Delta`$ be the shift for competing alignments, zero for a single fixed orientation. In bits the log-weight of all alternatives is
 
 ```math
 B=\log_2\left(2^{h+\Delta-R_{\rm lo}}+
@@ -183,7 +183,7 @@ B=\log_2\left(2^{h+\Delta-R_{\rm lo}}+
 
 Forney's erasure decision requires $`Q=A_{\rm lo}(w)-B\ge b`$. With valid bounds and model, the alternative posterior probability is at most $`1/(1+2^b)`$ on acceptance. Increasing `odds_bits` can turn a plausible decode into an erasure without changing the winner.
 
-For a short-code batch with $`N`$ alignments, the null shift $`\Delta`$ is $`\log_2 N`$, rounded upward in Q16. If both polarities are searched on a code whose complements are **not** already in its codebook, use $`\log_2(2N)`$. This prior adjustment is separate from the whole-bit noise penalty.
+For short codes with $`N`$ alignments (one for a direct call), the null shift $`\Delta`$ is $`\log_2 N`$, rounded upward in Q16. If both polarities are searched on a code whose complements are **not** already in its codebook, use $`\log_2(2N)`$. This prior adjustment is separate from the whole-bit noise penalty.
 
 ### What belongs in a standalone candidate list?
 
@@ -191,8 +191,8 @@ For a short-code batch with $`N`$ alignments, the null shift $`\Delta`$ is $`\lo
 
 Each interval must be ordered, with finite endpoints in ±2⁴⁵ Q16 units. The same finite range applies to the reference and finite tail.
 
-1. The first candidate passing all required checks, including re-encoding, with no failed check is the provisional winner. Failed checks must have been performed.
-2. A later admissible upper bound reaching the winner's lower bound sets `BOBCAT_V_TIE`. A tie blocks delivery even if a deterministic ordering picked a winner.
+1. The first candidate passing all required checks, including `BOBCAT_CHECK_REENCODE`, with no failed check is the provisional winner. Failed checks must have been performed.
+2. A later admissible upper bound reaching the winner's lower bound sets `BOBCAT_V_TIE`. A tie blocks delivery even if a deterministic ordering picked a winner. The same veto applies when the supplied evidence already carries `BOBCAT_V_TIE`.
 3. Failed syndrome, CRC, parity, syntax, session or re-encoding checks exclude a rival from the sum. Failing just sync or track keeps its weight in the denominator.
 4. In analytic mode supply a finite `omitted_hi` unless the list is complete. With `BOBCAT_LOG_ZERO` and no `BOBCAT_V_COMPLETE`, the verifier withholds tail coverage. It cannot infer completeness from the list length.
 

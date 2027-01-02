@@ -1,2 +1,0 @@
-n,k,effort,cpu,sibling,sibling_busy_ticks,sibling_idle_ticks,scalar_ns,avx2_ns,minimum_speedup,passed
-512,256,ULTRA_FAST,18,82,0,133,2774,2664,2,0

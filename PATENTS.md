@@ -1,4 +1,14 @@
-# Bobcat 2.0.0 patent grant and non-assertion pledge
+# Bobcat 2.0.0 · Provenance and patent grant
+
+The [BSD-3-Clause license](LICENSE) governs use and redistribution of the source. The author’s patent grant below covers the claims specified in the pledge, including implementations of the published specifications. It provides no warranty about third-party rights.
+
+## Clean-room design
+
+Bobcat’s design policy limits the underlying error-correction constructions to those available by 31 December 2005. The [bit-code dispatch table](docs/DISPATCH_TABLE.md) identifies the transform, algebraic, trellis and sparse parity-check families. The [standards guide](docs/SOFT_DECISION.md) separates those building blocks from protocol framing.
+
+The [source auditor](scripts/verify_patent_clean.py) checks for excluded constructions and aliases. The [lexical policy](scripts/patent_policy.json) pins specific research mentions and disambiguates ordinary words. A source scan can check that policy. It cannot establish freedom to operate.
+
+## Patent license and non-assertion pledge
 
 Copyright (c) 2026 Christopher A. Taylor (`catid`, `<mrcatid@gmail.com>`).
 
@@ -6,7 +16,7 @@ The source code in this repository is licensed under the **BSD-3-Clause** licens
 
 1. **Irrevocable Patent License:** Subject to the defensive termination condition below, Christopher A. Taylor hereby grants to every recipient and user of this software and its accompanying technical whitepapers and wire-format specifications a **perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license** to make, have made, use, offer to sell, sell, import, and otherwise transfer or implement any software, hardware, or derivative work that practices any patent claims owned or licensable by Christopher A. Taylor that are necessarily infringed by using or implementing this repository or its published specifications.
 2. **Defensive Prior-Art & Filing Waiver:** All original algorithms, finite-field constructions, wire formats, and engineering methods originated by Christopher A. Taylor in this repository and its accompanying defensive whitepapers are intentionally published as public prior art. Christopher A. Taylor waives any intention or right to file patent applications claiming those newly disclosed constructions (including during any statutory inventor grace period such as 35 U.S.C. § 102(b)(1)) and pledges never to assert any such patent claim against any user or independent implementer. The newly disclosed constructions in this repository are archived as public defensive prior art in:
-   - **Paper 5 (General Bit-Level FEC):** *"Clean-Room General-Purpose Bit Error Correction with Scoped Checks, Checkpointed Trellises and Verified List Decoding"* — [TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) (MS `#16001`) and [Zenodo DOI 10.5281/zenodo.25764168](https://doi.org/10.5281/zenodo.25764168) (concept DOI `10.5281/zenodo.25764167`; repository PDF [`docs/papers/05_cleanroom_general_bit_fec.pdf`](docs/papers/05_cleanroom_general_bit_fec.pdf)).
+   - **Paper 5 (General Bit-Level FEC):** *"Clean-Room General-Purpose Bit Error Correction with Scoped Checks, Checkpointed Trellises and Verified List Decoding"* — [TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) (MS `#16001`) and [Zenodo DOI 10.5281/zenodo.25764168](https://doi.org/10.5281/zenodo.25764168) (concept DOI `10.5281/zenodo.25764167`, repository PDF [`docs/papers/05_cleanroom_general_bit_fec.pdf`](docs/papers/05_cleanroom_general_bit_fec.pdf)).
    - **Paper 4 (Companion Wireless Radio FEC):** *"Clean-Room Narrow-Width Trellis Decoding, Impulse-Robust Pilot Normalization, Bayesian Verify-Then-Commit Calibration, and Tie-Safe Vectorized Wireless Radio FEC"* — [TDCommons #14144](https://www.tdcommons.org/dpubs_series/14144) (MS `#15651`) and [Zenodo DOI 10.5281/zenodo.25472467](https://doi.org/10.5281/zenodo.25472467) (repository PDF [`docs/papers/04_cleanroom_wireless_radio_fec.pdf`](docs/papers/04_cleanroom_wireless_radio_fec.pdf)).
    - **Delta Addendum D1 (December 2026 Soft-Decision Extensions):** *"PurrFEC Portfolio Delta Addendum (December 2026)"* — [TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576) (MS `#16002`) and [Zenodo DOI 10.5281/zenodo.25765389](https://doi.org/10.5281/zenodo.25765389) (concept DOI `10.5281/zenodo.25765388`).
 3. **Defensive Termination:** If any entity institutes patent litigation (including a cross-claim or counterclaim in a lawsuit) alleging that this software, its wire formats, or a contribution incorporated herein constitutes direct or contributory patent infringement, then any patent licenses granted to that entity under this pledge shall terminate as of the date such litigation is filed.

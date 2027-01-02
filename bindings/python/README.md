@@ -1,48 +1,74 @@
 # Bobcat 2.0.0 for Python
 
-For a standalone Bit-FEC build, set `BOBCAT_LIB_PATH` to the installed shared library and add `bindings/python` to `PYTHONPATH`. Use `from bobcat_ctypes import FecPlan` for reusable Bit-FEC plans. The full Python package also exports `bobcat.FecPlan` and `bobcat.wire_fingerprint`. The plan’s `decode_unverified` allocates scratch per call and returns a candidate that the application must verify.
+Use `bobcat` to send any number of bits through a noisy link. Use `bobcat.soft_decision` when a standard determines which bits to send. The distribution name is `purrfec-bobcat`.
 
-Use Python 3.9 or newer. Import `bobcat` for bit frames and channel helpers (`BOBCAT_2.0`, 26 C99 exports). Import `bobcat.soft_decision` for standard formats (`BOBCAT_2.0`, 67 C99 exports).
+## Build from this checkout
+
+Run from the repository root in an activated CPython 3.9+ environment with Python development headers, CMake 3.22+, a C compiler and a C++20 compiler.
 
 ```sh
-python3 -m pip install purrfec-bobcat
+python3 -m pip install ./bindings/python
 ```
 
-## Send a bit frame with a keyed check
+For local development, build the extension in place and run the tests from `bindings/python`. Setting `BOBCAT_LIB_PATH` to an absolute path to the core shared library also enables the standalone ctypes tests.
 
-Choose 1 ≤ k_bits ≤ n_bits ≤ 65,536 and pack bytes low bit first. Supply one signed Q4 reading per wire bit. Positive values favor zero, negative values favor one and zero marks an erasure.
+```sh
+cd bindings/python
+python3 -m pip install setuptools wheel pytest
+python3 -B setup.py build_ext --inplace
+python3 -B -m pytest -q
+python3 -B demo.py
+```
 
-The example verifies candidates with `sip40=(frame_id, mac_key, whiten_key)`. For an application check, omit `sip40` and pass a callable with signature `verify_cb(cand_bytes, k_bits) -> bool`.
+## Send a checked packet
+
+A 128-bit message holds 11 bytes of application data and a five-byte Sip40 tag. This loopback uses fixed test keys, one erased sample and a reusable plan. The candidate check happens inside decoding. Open the recovered message to extract the payload.
 
 ```python
 from array import array
 import bobcat
 
-mac_key = bytes(range(16))
-whiten_key = bytes(range(16, 32))
-payload = b"Hello from Bobcat"  # 136 bits -> k_bits = 176 (136 + 40-bit SipHash tag)
-n_bits, k_bits = 352, 176
-
-framed = bobcat.sip40_seal(n_bits, k_bits, 42, mac_key, whiten_key, payload)
-cw = bobcat.encode(n_bits, k_bits, framed)
-llr_q4 = array("b", (-24 if ((cw[i >> 3] >> (i & 7)) & 1) else 24 for i in range(n_bits)))
-for flip in (11, 89, 203, 311):
-    llr_q4[flip] = -(llr_q4[flip] // 3)
-
-rec_framed, diag = bobcat.decode_soft(n_bits, k_bits, llr_q4, sip40=(42, mac_key, whiten_key))
+n, k = 256, 128
+keys = (7, bytes(range(16)), bytes(range(16, 32)))
+payload = b"Hello radio"
+plan = bobcat.FecPlan(n, k)
+assert plan.info.wire_fingerprint_u64 == bobcat.wire_fingerprint(n, k)
+framed = bobcat.sip40_seal(n, k, *keys, payload)
+wire = plan.encode(framed)
+q4 = array("b", (-24 if wire[i >> 3] & (1 << (i & 7)) else 24
+                 for i in range(n)))
+q4[11] = 0
+received, diag = plan.decode_soft(q4, sip40=keys)
 assert diag.verified
-assert bobcat.sip40_open(n_bits, k_bits, 42, mac_key, whiten_key, rec_framed) == payload
+assert bobcat.sip40_open(n, k, *keys, received) == payload
+
+q8 = array("h", (16 * v for v in q4))
+out = bytearray(bobcat.packed_bytes(k))
+scratch = bobcat.new_scratch(n, k)
+report = bobcat.FecDiag()
+plan.decode_soft_q8_into(q8, scratch, out, report, sip40=keys)
+assert report.verified and out == framed
 ```
 
-To reuse buffers, allocate `scratch = bobcat.new_scratch(n_bits, k_bits)`, a writable `bytearray` for the packed output and `diag = bobcat.FecDiag()`. Pass a prebuilt `bobcat.Sip40Verifier(frame_id, mac_key, whiten_key)` through `sip40` to `decode_soft_into` or `try_decode_soft_into`. A Python callback needs the GIL and can allocate. The fixed keys in the example are for tests only.
+Pack low bit first. A positive reading favors zero, a negative reading favors one and zero is unknown. Q4 uses 8 times the natural log odds. Q8 uses 128 times the natural log odds. Use the original high-resolution readings when available.
 
-Layer-2 helpers (`boxplus_q4_i8`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4`, `glare_filter_quads224_q4`, `sip40_seal`, `sip40_open`) and decode flags (`DecodeFlag.LOW_RAM_32K`, `DecodeFlag.ALLOW_UNVERIFIED`, `DecodeFlag.GREEDY_ONLY`) are exported directly on `bobcat`.
+| Need | Python entry point |
+| --- | --- |
+| Single frame | `encode`, `decode_soft`, `decode_soft_q8`, `decode_hard` |
+| Fixed dimensions | `FecPlan(n, k)`, its `info` property and the methods above for soft input |
+| Reuse buffers | `encode_into` and the `decode_*_into` functions with writable output and independent scratch per worker |
+| Inspect status directly | `try_decode_soft_into`, `try_decode_soft_q8_into` or `try_decode_hard_into` and `Status.OK` |
+| Custom packet check | `verify_cb(candidate_bytes, k_bits) -> bool` in place of `sip40` |
+| Reuse a keyed check | `Sip40Verifier(frame_id, mac_key, whiten_key)` |
+| Known message positions | Supply both `known_mask` and `known_bits` as packed message-length buffers |
 
-## Correct a Reed–Solomon word with `bobcat.soft_decision`
+`Effort.DEEP` and 64 checks are the defaults. `DecodeFlag.LOW_RAM_32K` limits scratch and `DecodeFlag.GREEDY_ONLY` checks a hard decision. The default coded decode requires a verifier. `DecodeFlag.ALLOW_UNVERIFIED` explicitly permits a candidate without one.
 
-The companion provides a codec object for each supported family. Use a `Context` to select an implementation and share it across calls.
+On rejection the destination stays intact. Raising calls distinguish `BobcatRejectedError`, `BobcatUncorrectableError` and `BobcatBudgetExhaustedError`. Invalid buffers can raise even with a `try_` function. Python callbacks enter the interpreter and can allocate.
 
-Encode `01 02 03`, change `03` to `07` and decode. The two parity bytes let this Reed–Solomon code correct one unknown byte error.
+The [bit guide](../../docs/USAGE.md) covers `boxplus_q4_array`, `combine_xor_q4` and the glare filters. For a standalone shared library, put this directory on `PYTHONPATH`, set `BOBCAT_LIB_PATH` and import `FecPlan` from [bobcat_ctypes](bobcat_ctypes.py). Its `decode_unverified` and `decode_unverified_q8` allocate per call. Verify the estimate before delivery.
+
+## Correct a Reed–Solomon word
 
 ```python
 import bobcat.soft_decision as sd
@@ -54,132 +80,14 @@ with sd.Context() as ctx:
     corrected, report = rs.decode(wire)
     assert corrected == bytes.fromhex("01 02 03 04 04")
     assert report.corrected == 1
-    print(corrected[:3].hex(" "))
-```
-
-This prints `01 02 03`. The default field polynomial is `0x11D`, with first root zero and step one.
-
-`decode` returns all **five** bytes plus a `HardResult`. A hard correction has no posterior confidence guarantee.
-
-## What if the receiver knows how uncertain each bit is?
-
-Give Bobcat one signed log-likelihood ratio (LLR) per transmitted bit. A positive value favors zero, a negative value favors one and zero means no preference. A value of +8 in Q3 or +256 in Q8 represents odds of 2 to 1 for zero.
-
-Here the default `GolayShort` profile is M17. Five weak signs are wrong. Bobcat finds a preferred message, but without independent reference evidence this fixture fails the no-signal test.
-
-```python
-from array import array
-import bobcat.soft_decision as sd
-
-with sd.Context() as ctx:
-    code = sd.GolayShort(ctx, policy=sd.VerifyPolicy(odds_bits=6))
-    llrs = array("b", [64] * 24)
-    for i in (11, 12, 16, 17, 18):
-        llrs[i] = 1
-    for i in (20, 22, 23):
-        llrs[i] = -64
-
-    out = bytearray.fromhex("aa aa")
-    report = sd.SoftResult()
-    with code.new_workspace() as ws:
-        status = code.try_decode_soft_into(llrs, ws, out, report, llr_width=8)
-        assert status == sd.Status.ERR_REJECTED_UNVERIFIED
-        assert out == bytes.fromhex("aa aa")
-        diag = ws.soft_diag()
-        assert (diag.corrected, diag.best_metric, diag.second_metric) == (5, 160, 6144)
-```
-
-`diag.corrected` describes the proposed word. The output and ordinary report remain untouched. The [worked example](../../codec_details.md) shows where 160 and 6,144 come from and why the same readings can pass with measured sync.
-
-| Need | Use |
-| --- | --- |
-| New output and result objects | `encode`, `decode` or `decode_soft` where provided |
-| Reuse output and report storage | The matching `*_into` method and `new_workspace()` |
-| Handle ordinary rejection without an exception | A `try_*_into` method where available. Compare its integer to `Status.OK`, `Status.ERR_REJECTED_UNVERIFIED` or `Status.ERR_UNCORRECTABLE`. |
-| Inspect a failed attempt | Read `ws.soft_diag()` or `ws.hard_diag()` immediately. Missing records can raise `BobcatStateError`. |
-
-The raising methods use `BobcatRejectedError` and `BobcatUncorrectableError` for those two decode failures. Invalid arguments, buffer errors and other call failures can raise even in a `try_` method.
-
-## How do I reuse a decoder?
-
-For fixed parameters, compile a plan once and keep a separate workspace, writable output and report for each worker.
-
-```python
-import bobcat.soft_decision as sd
-
-with sd.Context() as ctx:
-    rs = sd.Rs1b(ctx, n=5, k=3)
     with rs.compile_plan() as plan, plan.new_workspace() as ws:
-        out = bytearray(plan.decoded_bytes)
-        report = sd.HardResult()
-        wire = bytes.fromhex("01 02 07 04 04")
-        plan.decode_into(wire, ws, out, report)
-        assert out.hex() == "0102030404"
+        result = bytearray(plan.decoded_bytes)
+        plan.decode_into(wire, ws, result, sd.HardResult())
+        assert result == corrected
 ```
 
-Convenience calls allocate Python objects and may create a temporary workspace. For a prepared loop use contiguous buffers, such as `bytearray` for output, `array("b")` for Q3 or `array("h")` for native signed Q8 samples.
+RS returns the entire word including parity. Hard correction alone gives no posterior confidence measure. For soft decoding, chronological bits start at the high bit. Pass signed base-two Q3 with `llr_width=8` or Q8 with the default width 16. Use `ref_width` for independent reference samples.
 
-The default LLR width is 16. Set `llr_width=8` and, when appropriate, `ref_width=8` for byte samples.
+For `rs.compile_plan(batch=words)` supply one report per word. A custom `sd.VerifyPolicy(looks=words)` must cover the batch and any additional acceptance opportunities. Check `plan.min_looks`. For competing windows on one short word use `GolayShort.decode_batch`.
 
-For a soft RS batch, use `rs.compile_plan(batch=words)` or the direct `words=` parameter. Supply a distinct report object per word for calls that take reports. With no explicit policy, Python budgets one look per word. A policy you supply to the codec, plan or call must cover the **whole batch**. For example, use `sd.VerifyPolicy(looks=64)` for 64 words, or increase `looks` for a wider search. A plan exposes the minimum as `plan.min_looks`.
-
-Python shares one policy across words. The native API requires all policy fields to agree except `llr_scale_q16` and `es_n0_q20`, which it validates for each word. For competing alignments of **one** short codeword, use `GolayShort.decode_batch` instead.
-
-<details>
-<summary>Which object owns what?</summary>
-
-A codec constructed from a `Context` uses that context for direct calls. A compiled `Plan` owns a native parameter snapshot.
-
-Constructors copy a supplied verification policy. Supply an explicit per-call policy when the method supports it and the receiver needs a different budget.
-
-A workspace owns aligned scratch. The extension releases the GIL around native decoding and serializes access to a workspace.
-
-Avoid changing a participating array until the call finishes. After a fork, create fresh handles in the child.
-
-</details>
-
-## Which interface matches my data?
-
-| Data | Python object |
-| --- | --- |
-| Byte codewords, short words or individual QR strips | `Rs1b`, `GolayShort`, `QrHeader` |
-| Convolutional code or line-code levels | `ViterbiWava`, `Mlse` |
-| Binary block, sparse graph or product code | `Osd`, `LdpcHf`, `Tpc` |
-| HF control and repeated transmissions | `VaraHf` with a persistent `VaraState` |
-| Radio packets | `Ble`, `Rfid`, experimental `Adsb` with both opt-ins |
-| Complete QR data codewords or sampled modules | `QrModel2` with explicit geometry, or `QrModel2.auto_grid(ctx)` for a self-describing grid |
-
-`QrModel2(ctx)` defaults to inferred version and fixed format M, mask zero. `auto_grid` infers both. For one unknown grid, 83 looks cover up to 81 RS blocks plus the format and version headers. The native decoder raises the effective count as needed. This example sets the full budget explicitly and decodes a synthetic V5-Q grid.
-
-```python
-import bobcat.soft_decision as sd
-
-with sd.Context() as ctx:
-    example = sd.QrModel2(ctx, version=5, ec_level=sd.QrEcLevel.Q)
-    grid = example.encode(bytes(range(62)))
-    grid_llrs = [-96 if bit else 96 for bit in grid]
-
-    qr = sd.QrModel2.auto_grid(ctx, policy=sd.VerifyPolicy(looks=83))
-    data, report = qr.decode_soft(grid_llrs, llr_width=8)
-    version, level, mask = sd.qr_unpack_winner(report.verify.winner)
-    assert (version, level, mask) == (5, sd.QrEcLevel.Q, 0)
-    assert data == bytes(range(62))
-```
-
-For a real scan, replace `grid_llrs` with one signed Q3 reading per module in row order, without the quiet zone. Positive favors light.
-
-Only fixed geometry supports encoding and plan creation. The returned data codewords still contain the QR bitstream framing.
-
-## How do I run the source tests?
-
-Use the [Bobcat checkout](https://github.com/catid/bobcat), CPython development headers, a C11 compiler, a C++20 compiler and CMake 3.22 or newer. In an activated virtual environment, run the following from the repository root.
-
-```sh
-cd bindings/python
-python3 -m pip install "setuptools>=77" "packaging>=24.2" wheel pytest
-python3 -B setup.py build_ext --inplace
-python3 -B -m pytest -q
-python3 -B demo.py
-```
-
-See the [Python methods](bobcat/soft_decision.py), [demo](demo.py) and [companion guide](../../docs/SOFT_DECISION.md) for the per-codec calls. See [PurrFEC](https://purrfec.com) for related libraries.
+Read `ws.soft_diag()` or `ws.hard_diag()` immediately after rejection. The [standards guide](../../docs/SOFT_DECISION.md) explains the acceptance tests and the [Python API](bobcat/soft_decision.py) lists the supported codecs.

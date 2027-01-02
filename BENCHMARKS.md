@@ -1,264 +1,299 @@
 # Bobcat 2.0.0 benchmarks
 
-A receiver needs to know how quickly clean frames finish, how long difficult frames can take, and how often a frame is actually recovered. The tables below keep those questions separate. The comparison below gives the fitted thresholds. The fixed-signal sweeps and companion tables link to their recorded inputs.
+Choose a measurement that matches your receiver. A single packet arriving at a deadline, a queue of 8,192 frames and a word already resident in a decoder kernel have different costs.
 
-[Bit FEC](#bit-fec) · [Open-source comparisons](#open-source-comparisons) · [Heatmaps](#coverage-by-frame-shape) · [Companion](#companion-latency) · [Noise trials](#noise-and-integrity) · [Reproduction](#reproduce-the-checks)
+| Question | Measurements |
+| --- | --- |
+| How strong must the signal be? | [Bit-frame sensitivity](#bit-frame-sensitivity) and [fixed-signal checks](#fixed-signal-checks) |
+| Can one frame meet a deadline? | [CPU and WebAssembly latency](#cpu-and-webassembly-latency) |
+| How quickly can I drain a queue? | [Batch and GPU throughput](#batch-and-gpu-throughput) |
+| What does a standard codec cost? | [Standards latency](#standards-latency) and [integrity checks](#quality-and-integrity) |
+| How do I repeat a run? | [Build and replay](#build-and-replay) |
 
-## Bit FEC
+## Reading the measurements
 
-### Open-source comparisons
+- `n/k` gives transmitted bits and message bits. In Sip40 runs, 40 of the message bits are check bits. A 1,024-bit message carries 984 application bits.
+- BLER is the fraction of attempted frames lost. Count rejections and wrong deliveries as losses. Report wrong deliveries separately. A verifier can prevent delivery of a bad candidate while still costing one lost frame.
+- Sensitivity is the Es/N₀ in dB at 1% BLER under BPSK with additive white Gaussian noise. Lower is better. At code rate `k/n`, convert to Eb/N₀ by adding `10 log₁₀(n/k)` dB for message bits.
+- Throughput in decimal information Gbps is `batch × k / (1,000 × elapsed_us)`. For coded throughput substitute `n`. For delivered application throughput count only accepted correct payload bits. Include queueing delay separately in a latency budget.
+- p50 is the median, p99 is the 99th percentile. A p99 from a few hundred frames has only a few observations in the upper tail. Keep the trial count, operating point, verification limit, scratch profile and effort with every result.
 
-At **128/64**, Bobcat DEEP reached 1% block loss at **−1.786 dB** with a **4.677 µs** median decode. AFF3CT SCL-32 reached it at −1.483 dB with a 35.243 µs median. Both reserve 16 of the 64 message bits for a check. At **64/32**, srsRAN SSC finishes faster and needs a stronger signal. The choice depends on the time and signal budgets.
+## Bit-frame sensitivity
 
-![Required signal relative to a list-size reference and latency for 25 frame shapes](docs/charts/bobcat_competitor_comparison.png)
+The full build accepts **2,147,516,416** integer shapes. The [grid maps](README.md#how-much-signal-and-time-do-you-need) cover **3,295 measured shapes** from 2 to 65,536 transmitted bits. The 12,181 Zen 5 jobs varied shape, candidate cap and effort. We observed **zero hard failures** and no error floors. Dots mark measurements. Color between dots is interpolated.
 
-**Reading the figure.** The upper panel subtracts an estimated Polyanskiy–Poor–Verdú (PPV) finite-blocklength reference from each fitted threshold. The calculation uses the binary-input AWGN information-density mean and variance, a Gaussian approximation to the total information density over `n` symbols and a hypothesis-test target of `L / 2^k`. The figure uses `L = 64` for Bobcat with CRC and for the searches at 96/48 and 128/104 with one million queries and a 64-candidate budget. It uses `L = 32` or `8` for the respective AFF3CT SCL decoders and `L = 1` for single-candidate decoders, including those that check the result.
+At 1% BLER, the gap measures how much more Es/N₀ DEEP needed than the finite-length PPV bound for binary-input Gaussian noise. Each row uses the bound for its own list size. Smaller gaps are better.
 
-Across the **25** plotted shapes, DEEP’s median gap is **0.39 dB**. Each shape has equal weight. At 1,024/896 the SCL-32 gap is about 0.01 dB smaller even though DEEP needs less signal. Different list sizes shift the reference.
+| Candidate limit | Shapes | Median | p90 | p95 | Max | Within 1 dB | Within 1.5 dB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single-shot (`cap = 1`) | 3,295 | 0.52 dB | 1.13 dB | 1.34 dB | 5.22 dB | 2,822 (85.6%) | 3,200 (97.1%) |
+| Verified list (`cap = 64`, `k ≥ 12`) | 2,914 | 0.32 dB | 0.81 dB | 0.93 dB | 2.48 dB | 2,819 (96.7%) | 2,901 (99.6%) |
 
-The speed ratios highlighted in the chart cover `n ≥ 128` for AFF3CT SCL-32 and `n ≥ 1,024` for Turbo. At 64/32, SCL-32 takes 20.561 µs versus 24.907 µs for DEEP. At 512/448 it takes 95.542 µs versus 43.895 µs. The ability to choose arbitrary dimensions comes from combining algebraic construction with a bank of reusable graphs.
+Eleven very low-rate shapes had single-shot gaps of at least 3.2 dB. No list-64 gap reached that level.
 
-**Reading the table.** Each pair in the head-to-head table gives **Bobcat DEEP / comparison decoder**. Signal is coded-symbol Es/N₀ in dB for BPSK with additive white Gaussian noise. Lower is better. The table gives the actual fitted thresholds, before subtracting any reference. A lost block means a rejection or incorrect message. The single-frame, single-thread timings on a Threadripper 9980X use each decoder’s own 1% crossing. They measure different signal levels.
+### Single-frame comparisons
 
-- `n/k` gives transmitted bits and message bits. A check of `t` bits leaves `k − t` payload bits. Zero means no added verifier. Matching dimensions alone does not imply equal payloads, verification strength or interoperable codewords.
-- Bobcat reuses an initialized plan and permits up to 64 verifier calls. The receiver uses signed Q4 observations. Each signal point uses 800–5,000 frames depending on length. The fit takes a running minimum in ascending signal order and interpolates log block loss between adjacent points bracketing 1%. Small differences can reflect sampling noise.
-- Wi-Fi uses 802.11n/ac LDPC. DVB-S2 uses AVX2 and one frame per call. The bounded-search rows give the query limit from the figure. For several limits at one shape the figure uses the lowest threshold. It also takes the lower of the two Turbo thresholds where both exist. The table retains both Turbo measurements.
+The [open-source panel](docs/charts/bobcat_competitor_comparison.png) covers 25 shapes from `48/24` to `64,800/54,000`. DEEP won or tied **48/48** matched pairs on sensitivity, with a median PPV gap of 0.35 dB and a maximum of 0.83 dB across the 25 shapes. At `174/91`, the gap was 0.27 dB for Bobcat and 1.75 dB for FT8 LDPC.
 
-<details>
-<summary>All 52 head-to-head measurements across the plotted shapes</summary>
+Bobcat had lower p50 latency in **32/48** pairs on one isolated Zen 5 core. Each decoder ran at its own 1% BLER threshold, in the steep part of the loss curve known as the waterfall.
 
-| n/k | Comparison decoder | Check bits | 1% loss, dB | Median decode, µs |
-| ---: | --- | ---: | ---: | ---: |
-| 48/24 | Liquid-DSP Golay | 11 / 0 | −2.024 / +2.443 | 2.194 / 0.060 |
-| 64/32 | AFF3CT SCL-32 | 11 / 11 | −1.928 / −1.658 | 24.907 / 20.561 |
-| 64/32 | AFF3CT SCL-8 | 11 / 11 | −1.928 / −1.084 | 24.907 / 5.438 |
-| 64/32 | srsRAN 5G NR SSC | 11 / 11 | −1.928 / +0.798 | 24.907 / 1.463 |
-| 64/32 | Bounded search, 100k | 11 / 0 | −1.928 / +1.999 | 24.907 / 1.772 |
-| 72/64 | Liquid-DSP SECDED | 16 / 0 | +2.703 / +6.180 | 2.233 / 0.050 |
-| 96/48 | srsRAN 5G NR SSC | 16 / 16 | −1.894 / +0.874 | 34.311 / 2.854 |
-| 96/48 | LTE Turbo | 16 / 16 | −1.894 / +0.699 | 34.311 / 4.917 |
-| 96/48 | Bounded search, 1M | 16 / 16 | −1.894 / +2.467 | 34.311 / 3.205 |
-| 128/64 | AFF3CT SCL-32 | 16 / 16 | −1.786 / −1.483 | 4.677 / 35.243 |
-| 128/64 | AFF3CT SCL-8 | 16 / 16 | −1.786 / −1.100 | 4.677 / 8.943 |
-| 128/64 | srsRAN 5G NR SSC | 16 / 16 | −1.786 / +0.344 | 4.677 / 3.015 |
-| 128/64 | LTE Turbo | 16 / 16 | −1.786 / +0.391 | 4.677 / 6.870 |
-| 128/64 | AFF3CT LDPC | 16 / 0 | −1.786 / +0.599 | 4.677 / 5.849 |
-| 128/64 | Bounded search, 100k | 16 / 0 | −1.786 / +3.488 | 4.677 / 3.515 |
-| 128/104 | AFF3CT SCL-32 | 16 / 16 | +1.973 / +2.131 | 5.639 / 28.693 |
-| 128/104 | AFF3CT SCL-8 | 16 / 16 | +1.973 / +2.465 | 5.639 / 7.511 |
-| 128/104 | srsRAN 5G NR SSC | 16 / 16 | +1.973 / +3.808 | 5.639 / 2.944 |
-| 128/104 | Bounded search, 1M | 16 / 16 | +1.973 / +3.036 | 5.639 / 4.006 |
-| 256/128 | AFF3CT SCL-32 | 16 / 16 | −1.782 / −1.511 | 9.795 / 67.161 |
-| 512/256 | AFF3CT SCL-32 | 16 / 16 | −1.826 / −1.541 | 22.324 / 116.965 |
-| 512/256 | AFF3CT SCL-8 | 16 / 16 | −1.826 / −1.260 | 22.324 / 29.214 |
-| 512/256 | srsRAN 5G NR SSC | 16 / 16 | −1.826 / −0.125 | 22.324 / 14.872 |
-| 512/256 | LTE Turbo | 16 / 16 | −1.826 / −0.610 | 22.324 / 25.417 |
-| 512/448 | AFF3CT SCL-32 | 16 / 16 | +2.909 / +3.189 | 43.895 / 95.542 |
-| 512/448 | AFF3CT SCL-8 | 16 / 16 | +2.909 / +3.434 | 43.895 / 25.718 |
-| 512/448 | LTE Turbo | 16 / 16 | +2.909 / +5.038 | 43.895 / 44.306 |
-| 648/324 | Wi-Fi LDPC | 16 / 0 | −1.440 / −0.552 | 6.820 / 517.322 |
-| 648/540 | Wi-Fi LDPC | 16 / 0 | +2.705 / +3.395 | 13.300 / 632.654 |
-| 648/540 | AFF3CT LDPC | 16 / 0 | +2.705 / +3.122 | 13.300 / 24.737 |
-| 1,024/128 | AFF3CT SCL-32 | 16 / 16 | −8.964 / −8.548 | 14.271 / 134.942 |
-| 1,024/128 | srsRAN 5G NR SSC | 16 / 16 | −8.964 / −6.832 | 14.271 / 13.510 |
-| 1,024/512 | AFF3CT SCL-32 | 16 / 16 | −1.670 / −1.615 | 6.820 / 211.176 |
-| 1,024/512 | AFF3CT SCL-8 | 16 / 16 | −1.670 / −1.403 | 6.820 / 56.434 |
-| 1,024/512 | srsRAN 5G NR SSC | 16 / 16 | −1.670 / −0.439 | 6.820 / 26.299 |
-| 1,024/512 | AFF3CT Turbo | 16 / 16 | −1.670 / −1.028 | 6.820 / 54.872 |
-| 1,024/512 | LTE Turbo | 16 / 16 | −1.670 / −0.950 | 6.820 / 52.258 |
-| 1,024/896 | AFF3CT SCL-32 | 16 / 16 | +3.150 / +3.158 | 23.955 / 162.323 |
-| 1,024/896 | LTE Turbo | 16 / 16 | +3.150 / +4.498 | 23.955 / 92.077 |
-| 1,296/648 | Wi-Fi LDPC | 16 / 0 | −1.718 / −0.788 | 13.821 / 1,215.004 |
-| 1,944/972 | Wi-Fi LDPC | 16 / 0 | −1.914 / −0.919 | 18.537 / 2,170.809 |
-| 1,944/1,620 | Wi-Fi LDPC | 16 / 0 | +2.592 / +2.979 | 22.393 / 2,766.188 |
-| 2,048/1,024 | AFF3CT SCL-32 | 16 / 16 | −1.916 / −1.768 | 8.863 / 391.444 |
-| 2,048/1,024 | AFF3CT Turbo | 16 / 16 | −1.916 / −1.237 | 8.863 / 108.262 |
-| 2,048/1,024 | LTE Turbo | 16 / 16 | −1.916 / −1.154 | 8.863 / 105.407 |
-| 2,048/1,723 | AFF3CT LDPC | 16 / 0 | +2.685 / +3.067 | 23.345 / 119.448 |
-| 4,096/2,048 | LTE Turbo | 16 / 16 | −2.127 / −1.321 | 22.223 / 201.110 |
-| 8,192/4,096 | AFF3CT LDPC | 16 / 0 | −2.275 / −1.521 | 39.709 / 1,779.636 |
-| 16,200/7,200 | DVB-S2 AVX2 | 16 / 0 | −2.883 / −2.308 | 147.119 / 2,458.278 |
-| 16,200/14,400 | DVB-S2 AVX2 | 16 / 0 | +2.931 / +3.261 | 74.010 / 953.614 |
-| 64,800/32,400 | DVB-S2 AVX2 | 16 / 0 | −2.517 / −1.941 | 824.348 / 11,782.052 |
-| 64,800/54,000 | DVB-S2 AVX2 | 16 / 0 | +1.774 / +2.130 | 538.572 / 8,171.515 |
+| Frame | DEEP p50 | Open-source decoder | Decoder p50 | Speedup |
+| --- | ---: | --- | ---: | ---: |
+| 1,944/972 | 9.7 µs | Wi-Fi LDPC | 2,171 µs | 224× |
+| 2,048/1,024 | 8.1 µs | LTE Turbo | 108 µs | 13.3× |
+| 8,192/4,096 | 37.5 µs | AFF3CT LDPC | 1,780 µs | 47× |
+| 64,800/54,000 | 548.5 µs | DVB-S2 AVX2 | 8,172 µs | 14.9× |
+| 64,800/32,400 | 831.6 µs | DVB-S2 AVX2 | 11,782 µs | 14.2× |
 
-</details>
+Liquid-DSP, libcorrect, KA9Q and srsRAN were faster on some short and mid-length frames but needed 0.5–3.2 dB more signal. With a reusable plan at +6 dB, Bobcat’s clean p50 ranged from 0.37 to 0.89 µs for `48/24` through `174/91`.
 
-The **26th shape**, 174/91, is outside the horizontal axis. This run uses 14 check bits on both sides. Bobcat DEEP measured **−1.496 dB** and **8.583 µs** versus **+0.491 dB** and **11.187 µs** for FT8 belief propagation. Using the chart’s list-size convention, the references are −1.718 dB for Bobcat and −1.307 dB for FT8. That gives **0.22 dB** and **1.80 dB**, respectively.
+For a head-to-head result, match dimensions, effective payload, operating point, allowed verification work and hardware. A decoder timed at its own threshold answers a different question from two receivers at the same signal. [5G reference controls](research/5g_reference_comparison.md) preserve mother lengths and rate matching. The [extended controls](research/5g_extended_controls.csv) mark 66 of 75 rows as in-spec. All 25 rows with a verification cap of 129 use the same list-64 reference as the cap-64 rows.
 
-For equal payloads without verification, the 48/24 and 72/64 Bobcat thresholds are −0.230 and +4.351 dB at cap one. The corresponding Liquid-DSP thresholds are +2.443 and +6.180 dB. Liquid-DSP has the lower median latency at both shapes. See the [batch guide](docs/CUDA_AND_COMPANIONS.md) for a different workload with 64 queued frames.
+The [channel samples](results/channel_samples.csv) cover 15 shape and memory profile combinations at three signal levels each. At `96/48`, Bobcat lost 19 of 2,000 trials at −1.72 dB (0.95%), 22 of 2,000 at −1.82 dB (1.10%) and 29 of 2,000 at −1.92 dB (1.45%). Each percentage is a sample estimate.
 
-<details>
-<summary>DEEP and BALANCED measurements for each of the 25 plotted shapes</summary>
+## Fixed-signal checks
 
-Each pair gives **DEEP / BALANCED**. The clean run uses the larger of +6 dB and the fitted crossing plus 3 dB. The final two columns are percentiles at the crossing. The comparison uses 11 or 16 check bits and up to 64 verifier calls for both modes.
+The [verified sweep driver](tests/fec/verified_sweep.cpp) seals random messages with Sip40, adds Gaussian noise, quantizes to Q4 and calls the public DEEP decoder on AVX-512. It compares every accepted frame with the original packed message. Four warm-ups precede each row. Time covers the call including verification and rejected attempts. Message generation, sealing and channel simulation are outside the timer.
 
-| n/k | Check bits | 1% loss, dB | Gap, dB | Clean p50, µs | p50, µs | p99, µs |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 48/24 | 11 | −2.024 / −1.854 | 0.566 / 0.736 | 0.211 / 0.210 | 2.194 / 2.133 | 160.910 / 71.727 |
-| 64/32 | 11 | −1.928 / −1.824 | 0.386 / 0.490 | 0.200 / 0.200 | 24.907 / 24.557 | 262.200 / 106.459 |
-| 72/64 | 16 | 2.703 / 2.828 | 0.428 / 0.553 | 0.270 / 0.270 | 2.233 / 2.193 | 224.315 / 77.926 |
-| 96/48 | 16 | −1.894 / −1.740 | 0.202 / 0.356 | 0.251 / 0.251 | 34.311 / 34.081 | 409.470 / 151.386 |
-| 128/64 | 16 | −1.786 / −1.731 | 0.239 / 0.294 | 0.280 / 0.280 | 4.677 / 4.777 | 87.560 / 66.048 |
-| 128/104 | 16 | 1.973 / 2.064 | 0.329 / 0.420 | 0.340 / 0.340 | 5.639 / 5.638 | 108.462 / 62.944 |
-| 256/128 | 16 | −1.782 / −1.742 | 0.232 / 0.272 | 0.501 / 0.511 | 9.795 / 9.915 | 106.608 / 102.182 |
-| 512/256 | 16 | −1.826 / −1.795 | 0.291 / 0.322 | 28.572 / 28.062 | 22.324 / 22.153 | 364.073 / 297.443 |
-| 512/448 | 16 | 2.909 / 2.927 | 0.177 / 0.195 | 48.893 / 48.903 | 43.895 / 44.156 | 864.478 / 648.166 |
-| 648/324 | 16 | −1.440 / −1.372 | 0.722 / 0.790 | 7.902 / 7.922 | 6.820 / 6.760 | 290.042 / 168.031 |
-| 648/540 | 16 | 2.705 / 2.948 | 0.645 / 0.888 | 12.769 / 12.729 | 13.300 / 12.088 | 520.105 / 189.472 |
-| 1,024/128 | 16 | −8.964 / −8.925 | 0.267 / 0.306 | 28.413 / 27.872 | 14.271 / 14.111 | 259.978 / 225.496 |
-| 1,024/512 | 16 | −1.670 / −1.624 | 0.581 / 0.627 | 5.938 / 5.939 | 6.820 / 6.760 | 216.883 / 153.659 |
-| 1,024/896 | 16 | 3.150 / 3.206 | 0.458 / 0.514 | 15.563 / 15.533 | 23.955 / 23.966 | 902.295 / 462.389 |
-| 1,296/648 | 16 | −1.718 / −1.655 | 0.579 / 0.642 | 14.151 / 14.161 | 13.821 / 13.711 | 255.831 / 129.152 |
-| 1,944/972 | 16 | −1.914 / −1.846 | 0.457 / 0.525 | 20.390 / 20.370 | 18.537 / 17.936 | 835.615 / 96.734 |
-| 1,944/1,620 | 16 | 2.592 / 2.725 | 0.654 / 0.787 | 32.148 / 32.138 | 22.393 / 21.512 | 522.849 / 114.922 |
-| 2,048/1,024 | 16 | −1.916 / −1.862 | 0.464 / 0.518 | 2.003 / 2.013 | 8.863 / 8.293 | 812.391 / 75.463 |
-| 2,048/1,723 | 16 | 2.685 / 2.822 | 0.629 / 0.766 | 33.480 / 33.520 | 23.345 / 22.313 | 1,098.857 / 145.747 |
-| 4,096/2,048 | 16 | −2.127 / −2.107 | 0.362 / 0.382 | 9.635 / 9.704 | 22.223 / 22.163 | 456.891 / 193.859 |
-| 8,192/4,096 | 16 | −2.275 / −2.196 | 0.301 / 0.380 | 11.617 / 11.437 | 39.709 / 36.053 | 499.134 / 100.099 |
-| 16,200/7,200 | 16 | −2.883 / −2.879 | 0.504 / 0.508 | 78.607 / 78.667 | 147.119 / 140.850 | 953.861 / 792.331 |
-| 16,200/14,400 | 16 | 2.931 / 2.933 | 0.249 / 0.251 | 39.299 / 39.369 | 74.010 / 71.787 | 1,013.550 / 823.097 |
-| 64,800/32,400 | 16 | −2.517 / −2.514 | 0.212 / 0.215 | 160.419 / 162.042 | 824.348 / 822.236 | 6,857.519 / 5,570.942 |
-| 64,800/54,000 | 16 | 1.774 / 1.796 | 0.121 / 0.143 | 150.273 / 149.823 | 538.572 / 483.701 | 4,193.390 / 2,553.165 |
+All three tables record both timing and loss counts measured directly on Bobcat 2.0.0 (`8e25e9c`, GCC 13, AVX-512) on isolated Zen 5 core 46.
 
-</details>
+| Measurement | Rows | Frames | Losses | Wrong deliveries |
+| --- | ---: | ---: | ---: | ---: |
+| [Near-threshold points](results/unified_sweep.csv) | 52 | 13,312 | 228 | 0 |
+| [Sensitivity points](results/unified_sensitivity.csv) | 250 | 89,600 | 3,968 | 0 |
+| [Paired budgets](results/unified_floors.csv) | 38 | 77,824 | 17 | 0 |
 
-### Coverage by frame shape
+The paired run lost 16 of 38,912 frames at `cap = 1` and 1 of 38,912 at `cap = 64`. The two settings share dimensions, signal levels and message streams. These selected points cannot establish a whole-grid recovery rate.
 
-The heatmaps sample **3,295** shapes with lengths from 2 to 65,536 bits. Dots mark measurements. The colors between them interpolate. The panels exclude the uncoded identity diagonal even though the API accepts it.
+For longer experiments, [one seed group](results/unified_verification.csv) and [four groups](results/verified_search.csv) supply 50,000-frame inputs per setting. The first group is included in the four-group panel. Reuse the input columns and keep the resulting counts separate.
 
-| DEEP search at 1% block loss | Median gap | 90th percentile | Points at least 3.2 dB above reference |
-| --- | ---: | ---: | ---: |
-| One candidate | 0.55 dB | 1.15 dB | 12 |
-| Verified list of up to 64, 2,914 points with k ≥ 12 | 0.35 dB | 0.89 dB | 0 |
+## CPU and WebAssembly latency
 
-![Gap to the finite-blocklength reference by message length and code rate for single-candidate and verified decoding](docs/charts/bobcat_1_0_heatmap_perf_kn.png)
+We measured DEEP at the 1% BLER waterfall for each of the 3,295 shapes on isolated Zen 5 core 46 with SMT sibling 110 idle. The cap was 64 for `k ≥ 40` and 1 for `k < 40`. We computed p50 and p99 for each shape, then summarized each across the grid.
 
-Across the Zen 5 latency grid, the median of the per-shape p50 values is **17.6 µs**. The median of the per-shape p99 values is **341.5 µs**. The largest p99 is **14,641 µs**. Size a deadline using the point nearest the actual frame and check it with the intended channel and verifier.
+| Per-shape decode time | Grid median | p90 | p95 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| p50 | 31.2 µs | 141.7 µs | 269.2 µs | 2,357 µs |
+| p99 | 581.6 µs | 2,422 µs | 3,529 µs | 14,606 µs |
 
-![Per-shape median and 99th percentile decode latency on one Zen 5 core](docs/charts/bobcat_1_0_heatmap_latency_kn.png)
+### Cross-platform timings
 
-### Fixed-signal checks
+Bobcat 2.0.0 (`8e25e9c`) produced identical decisions and verification-call counts on Zen 5 core 46, physical Grace core 30 and Node V8 SIMD128 on core 46. No platform delivered a wrong message.
 
-The [multi-rate sweep](results/unified_sweep.csv) measures public DEEP decoding with a 64-call verifier across 52 `(n, k)` shapes on an isolated Zen 5 core. Each point uses 256 frames after warm-up. The samples give a latency check and a count of losses at a fixed signal level. They are too small to establish a 1% crossing or certify a floor. The [driver](tests/fec/verified_sweep.cpp) counts rejections and incorrect deliveries as losses.
+The [noisy replay](results/noisy_decode.csv) uses identical observations on Zen 5, NVIDIA Grace and Node V8. Its [driver](tests/fec/channel_latency.cpp) uses an exact-message callback. This measures proposal recovery with a known reference, separate from the Sip40 timings. The [frame log](results/noisy_frames.csv) records statuses, callbacks and timing. The [window log](results/noisy_windows.csv) records scheduling interruptions.
 
-![Multi-rate decode times and losses at twelve selected frame shapes](docs/charts/unified_sweep.png)
+| Shape and scratch profile | Es/N₀ | Frames per host | Misses per host | Zen 5 AVX-512 p50 µs | Grace NEON p50 µs | V8 SIMD128 p50 µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 96/48, default | −1.82 | 128 | 1 | 60.23 | 59.65 | 68.85 |
+| 2,048/1,024, default | −1.98 | 128 | 5 | 8.02 | 31.54 | 34.23 |
+| 8,192/4,096, default | −2.15 | 128 | 0 | 31.96 | 178.87 | 157.52 |
+| 8,192/4,096, 32 KiB | −1.99 | 128 | 0 | 280.43 | 928.33 | 26,897.86 |
 
-The [signal sweep](results/unified_sensitivity.csv) covers 50 shapes. Each has four signal levels at cap 64 with 384 frames per point and a separate single-call probe of 256 frames. The figure shows four payload sizes in a 1,024-bit frame.
+The two 8,192-bit rows use different signal levels. The [clean timings](results/clean_decode.csv) cover 83 shapes. The [verified platform timings](results/verified_platforms.csv) report DEEP p50 and p99 for 18 shapes, each with 256 Sip40 frames and `cap = 64`.
 
-![Measured block loss as signal quality changes at a fixed verifier budget](docs/charts/bobcat_fec_api_bler.png)
+### Download size
 
-The [paired checks](results/unified_floors.csv) use the same signal and random bank for both budgets at each of 19 shapes. Each of the 38 settings recorded zero losses and zero wrong payloads in 2,048 frames. The largest p99 was 149.1 µs.
+Freestanding SIMD128, Clang and LLD 20, `-O3`, stripped WebAssembly with Brotli quality 11. Decimal kB use 1,000 bytes. KiB use 1,024. These sizes exclude host buffers and runtime linear memory.
 
-![99th percentile decode time for one and 64 allowed verifier calls at matched channel settings](docs/charts/bobcat_fec_verifier_budget.png)
+| Profile | Maximum n | Raw bytes | Compressed bytes | KiB |
+| --- | ---: | ---: | ---: | ---: |
+| AirGap | 256 | 68,964 | 27,327 | 26.7 |
+| Caracal | 2,048 | 333,873 | 109,686 | 107.1 |
+| Full | 65,536 | 555,972 | 180,463 | 176.2 |
 
-The [50,000-frame checks](results/unified_verification.csv) cover 19 shapes at both budgets. On bank 183105 the receiver rejected 0 of 950,000 frames at cap 64 and 2 of 950,000 at cap one. Across [four banks](results/verified_search.csv), it rejected 0 of 3,800,000 at cap 64 and 5 of 3,800,000 at cap one, with zero wrong payloads.
-
-The signal differs between budgets for 12 of those 19 shapes. Use the paired checks above for a comparison at equal signal quality.
-
-At 1,024/552 and −1.39 dB the sweep measured a 13.3 µs median and 466.9 µs p99 with 10 rejections in 256 frames. At 2,048/1,024 and −1.902 dB it measured 8.1 µs median and 171.0 µs p99 with 1 rejection. At 4,096/3,840 (+4.09 dB) and 4,096/3,968 (+5.05 dB) it measured 42.2 / 2,132.0 µs and 51.8 / 2,200.1 µs (both at or under 2.20 ms p99), and at 6,144/5,952 (+5.10 dB) it measured 121.9 µs median and 7.07 ms p99.
-
-The [folded-trellis checks](results/folded_search.csv) use 50,000 frames per setting at lengths 4,096, 8,192 and 65,536. The 32 KiB and full-memory decoders match on loss digests across all eight settings. See the [manifest](CODE_MANIFEST.md#verification) for verification methods and limits.
-
-### Bit FEC across platforms
-
-The [cross-platform records](results/verified_platforms.csv) cover 18 frame shapes with one thread per target. All three receivers use DEEP search with a budget of 64 calls. The channel is BPSK with additive white Gaussian noise at the estimated 1% block loss point for each shape.
-
-Each row pairs Zen 5 AVX-512 and Grace NEON with WebAssembly SIMD128 on Node.js 22.18.0 on Zen 5. The CSV preserves the signal levels and timing percentiles for these runs. Match signal levels as well as frame sizes when comparing with other sweeps.
-
-![Median and p99 decode times in microseconds on Zen 5, Grace and Node V8 for 18 matched signal settings](docs/charts/bobcat_fec_latency_3isa.png)
+All six modules exported 26 core functions, used zero imports and completed 131,584 V8 round trips each across all 32,896 AirGap shapes. The resulting digests agreed. Compiler and linker choices affect compressed size. The [freestanding checker](scripts/check_freestanding.py) reports the actual module sizes, imports, instruction checks and round trips for scalar and SIMD128.
 
 ## Batch and GPU throughput
 
-![CPU packing plus decode, GPU PHI4 and FAST4 decode, and GPU encode throughput](docs/charts/bobcat_companions.png)
+The [companion guide](docs/CUDA_AND_COMPANIONS.md) describes packing and verification. CPU times include SIMD packing, decoding and callback verification. CUDA end-to-end times include host transfers and the synchronous call on pinned buffers. PHI4 and FAST4 start with packed inputs. Timings exclude setup, channel generation and warm-up. We recorded **zero wrong deliveries** across all companion runs.
 
-The [timing rows](results/bobcat_companions.csv) include every measured shape. The chart shows the nine shared by all four columns. To regenerate it, run `python3 scripts/plot_companion_throughput.py` with Matplotlib from the repository root.
+### CPU comparisons
 
-Information Gbps equals batch size times message bits divided by elapsed microseconds and by 1,000. The numerator includes the 40 check bits and counts attempted frames. Multiply by one minus block loss to estimate accepted throughput. Each decoder uses its own estimated 1% block loss threshold plus 0.5 dB on a binary antipodal channel with Gaussian noise. These operating points differ across methods. No accepted message differed from its transmitted reference.
+Bobcat decoded 64 frames at a time on one core with retry disabled (`r = 0`). The AVX runs used isolated Zen 5 core 46 with its SMT sibling idle. NEON ran on NVIDIA Grace. AFF3CT interleaved 16 frames, xdsopl used 32 and srsRAN ran on one thread.
 
-- **CPU.** One Zen 5 core with AVX-512 processes 64 frames per batch. Elapsed time averages 12–80 batches and includes Q4 packing, decoding and verification with CPU retry off.
-- **GPU.** One RTX PRO 6000 Blackwell processes 8,192 frames. The median of 7–15 synchronous decode calls includes transfers and tag verification. PHI4 and FAST4 start with packed input in pinned memory. The host conversion to that format is outside the timer. Each uses up to 24 iterations and no CPU retry. Encoding uses the median of 10–20 calls and has no channel or acceptance step.
-- **Timing scope.** Plan creation, channel simulation and warmup precede timing. The chart uses wall time with statistics disabled. A caller requesting statistics gets the elapsed span from the first decode launch start to the last decode launch stop, including gaps between streams. Each stream records its start after any packed-input expansion. Wall time includes that expansion.
+Rates are end-to-end information Gbps at each decoder’s own 1% BLER threshold plus 0.5 dB. Multipliers compare Bobcat AVX-512 with the external decoder. A dash means no measurement.
 
-See [CUDA and optional decoders](docs/CUDA_AND_COMPANIONS.md) for the input formats and acceptance rules.
+| Frame | AVX-512 | AVX2 | Grace NEON | External decoder | External Gbps |
+| --- | ---: | ---: | ---: | --- | ---: |
+| 648/540 | 0.500008 | 0.512270 | 0.192339 | AFF3CT Wi-Fi LDPC | 0.271416 (**1.84×**) |
+| 648/540 | 0.500008 | 0.512270 | 0.192339 | srsRAN 5G NR | 0.062403 (**8.01×**) |
+| 1,944/972 | 0.167329 | 0.134473 | 0.037728 | srsRAN 5G NR | 0.060653 |
+| 2,048/1,024 | 0.199581 | 0.158354 | 0.041913 | AFF3CT LTE Turbo | 0.053693 (**3.72×**) |
+| 4,096/2,048 | 0.172633 | 0.131431 | — | AFF3CT LTE Turbo | 0.052638 (**3.28×**) |
+| 8,192/4,096 | 0.149724 | 0.124415 | — | srsRAN 5G NR | 0.067399 |
+| 16,200/7,200 | 0.116534 | 0.093677 | — | xdsopl DVB-S2 AVX2 | 0.122391 |
+| 16,200/14,400 | 0.352587 | 0.308289 | — | xdsopl DVB-S2 AVX2 | 0.727419 |
+| 64,800/32,400 | 0.048349 | 0.051044 | — | AFF3CT DVB-S2 | 0.038724 (**1.25×**) |
+| 64,800/54,000 | 0.274143 | 0.321193 | — | xdsopl DVB-S2 AVX2 | 0.371261 |
 
-## Companion latency
+At `648/540`, decode alone reached 0.532 Gbps on AVX-512, 0.547 Gbps on AVX2 and 0.205 Gbps on Grace NEON. The xdsopl decoder was faster than both Zen 5 batch paths at `16,200/7,200`, `16,200/14,400` and `64,800/54,000`.
 
-The [companion CSV](results/bobcat_soft_decision_latency.csv) covers **33 jobs** across the Threadripper 9980X and Threadripper PRO 9985WX (Zen 5, AVX-512 with GFNI), and Arm Neoverse (NEON). All 33 output hashes agree across processors. Every row reports `PASS`. Only rows with a numeric target have a timing ceiling.
+Enabling DEEP retry (`r = 1`) on AVX-512 improves sensitivity at a cost in throughput. Each rate below uses the corresponding threshold plus 0.5 dB.
 
-Values are **median nanoseconds per job**. The reducer divides elapsed nanoseconds by jobs in each timing block, then takes the median across blocks. The p99 columns in the CSV are medians of block p99 values. Batch RS values are per word. Kernel timings exclude the surrounding public decode.
+| Frame | 1% BLER without retry | With retry | Gbps without retry | With retry |
+| --- | ---: | ---: | ---: | ---: |
+| 648/540 | 3.73 dB | 2.40 dB | 0.500 | 0.035 |
+| 2,048/1,024 | −1.47 dB | −1.86 dB | 0.200 | 0.147 |
 
-| Job | 9980X | 9985WX | Arm | 9980X target | Arm target |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| M17 public soft decode | 1381.63 | 1549.02 | 2563.13 | — | — |
-| Turyn ML kernel | 19.33 | 22.36 | 81.11 | 21.5 | 106.2 |
-| RS(155,125), clean × 1 | 120.43 | 138.86 | 580.54 | 200.0 | — |
-| RS(155,125), clean × 64 | 17.70 | 20.50 | 94.84 | 50.0 | — |
-| RS(155,125), 15 errors × 1 | 367.02 | 428.86 | 1666.22 | 475.0 | — |
-| RS(155,125), 15 errors × 64 | 72.28 | 82.67 | 658.73 | 97.0 | — |
-| RS(155,125), soft | 6072.22 | 6831.15 | 33168.73 | 7200.0 | — |
-| RS(44,28), soft | 2479.90 | 2824.78 | 11027.38 | 4200.0 | — |
-| K = 9 WAVA, four passes | 2146.03 | 2467.31 | 29916.80 | 4160.0 | — |
-| QR-H order-two kernel | 9489.06 | 10874.21 | 22375.20 | 11000.0 | — |
+Two AFF3CT controls had no matching Bobcat batch in this panel. The 5G NR control at `4,352/1,408` measured 0.039650 Gbps and CCSDS at `10,240/4,096` measured 0.067429 Gbps.
 
-The remaining jobs, including BLE, RFID, ADS-B, LDPC, MLSE, HF combining and quantization, are in the [full table](results/bobcat_soft_decision_latency.csv). Compare the public M17 decoder with the Turyn kernel to see how much of the call lies outside the minimum-distance search.
+### GPU comparisons
 
-![Companion latency on the 9980X and Arm, with measured ratios to applicable timing ceilings](docs/charts/bobcat_soft_decision_latency.png)
+Bobcat processed 8,192 frames per batch. Decoding used up to 24 iterations, no CPU retry and a signal 0.5 dB above each method’s estimated 1% threshold. Rates are host-to-host information Gbps, with kernel-only Gbps in parentheses where available.
 
-### Matched reference measurements
+| Frame | Method | RTX PRO 6000 Blackwell | NVIDIA GB300 | RTX PRO 2000 Blackwell |
+| --- | --- | ---: | ---: | ---: |
+| 1,944/972 | PHI4 | 3.865 (4.011) | 3.734 (3.781) | 0.856 |
+| 1,944/972 | FAST4 | **9.627** (10.517) | 6.786 (6.950) | 1.991 |
+| 2,048/1,024 | PHI4 | 4.566 (4.738) | 3.896 (3.948) | 0.919 |
+| 2,048/1,024 | FAST4 | **9.990** (**10.711**) | 7.004 (7.126) | **2.029** |
+| 8,192/4,096 | PHI4 | 1.894 (1.918) | 2.212 (2.225) | 0.343 |
+| 8,192/4,096 | FAST4 | **8.775** (9.239) | 7.815 (7.875) | 1.470 |
+| 16,200/7,200 | PHI4 | 2.674 (2.728) | 2.975 (2.995) | 0.457 |
+| 16,200/7,200 | FAST4 | 4.508 (4.648) | 5.080 (5.115) | 0.794 |
+| 16,200/14,400 | ENCODE | **108.167** (**224.315**) | **142.441** (162.935) | 27.278 |
+| 64,800/32,400 | PHI4 | 0.855 (0.860) | **4.396** (4.429) | 0.176 |
+| 64,800/32,400 | FAST4 | 7.211 (7.525) | 6.993 (7.038) | 1.229 |
+| 64,800/54,000 | ENCODE | 95.239 (174.185) | **146.825** (165.779) | 21.748 |
+| 64,800/54,000 | PHI4 | 2.241 (2.261) | **5.044** (5.070) | 0.466 |
+| 64,800/54,000 | FAST4 | **9.250** (9.556) | 9.156 (9.212) | 1.668 |
 
-The [matched timing study](results/latency.csv) and [selector study](results/isa_scaling.csv) are independent runs on a Threadripper 9980X. The three figures below use those runs and their companion quality and integrity data. Their title identifies the benchmark bundle. The measured codec functions belong to `libbobcat_soft_decision`.
+On the RTX PRO 6000, FAST4 decoded `2,048/1,024` in **839.664 µs** end to end for **9.990 Gbps**. The kernel took 783.168 µs. Of 8,192 frames, 5 were lost (BLER 0.00061) and 0 were delivered incorrectly.
 
-![Single-core median and p99 latency for matched public calls and named kernels](docs/charts/bobcat_latency_overview.png)
+The GB300 encoded `64,800/54,000` in **3,012.88 µs** per batch for **146.825 Gbps** end to end (2,668.42 µs in the kernel). The RTX PRO 6000 peaked at `16,200/14,400` with **108.167 Gbps** in 1,090.58 µs end to end (525.888 µs in the kernel).
 
-The [matched AWGN study](results/quality.csv) uses $`E_b/N_0`$ per information bit. At rate $`R`$, the corresponding coded-symbol ratio in dB is $`(E_b/N_0)_{\rm dB}+10\log_{10}R`$. Match energy conventions before comparing these results with the bit-FEC sweep.
+On the RTX PRO 6000, FAST4 was faster than PHI4 but needed more signal to reach 1% BLER.
 
-The plotter fits a nonincreasing frame error rate using weighted adjacent pooling and interpolates the 1% crossing on a log scale. Both rejections and wrong frames count against recovery. The 514 rows cover 20 matched profiles and 2,313,000 frames across both arms. The Bobcat rows record 2,424 wrong frames across these mixed tests, which include a search-only experiment. Keep this count separate from the verified bit-FEC run and the no-signal test.
+| Frame | PHI4 threshold | FAST4 threshold | Extra signal for FAST4 |
+| --- | ---: | ---: | ---: |
+| 8,192/4,096 | −1.973 dB | −1.287 dB | +0.69 dB |
+| 16,200/7,200 | −2.615 dB | −1.251 dB | +1.36 dB |
 
-![Difference in signal required at one percent frame errors and selected matched curves](docs/charts/bobcat_coding_gains.png)
+At `16,200/7,200`, byte-input PHI reached 1% BLER at −2.659 dB, giving it a 0.04 dB advantage over PHI4.
 
-For RS(44,28) in batches of 64, the selector run measured 2,351.72 ns per word on scalar and 23.22 ns with AVX-512 and GFNI. For FT8 with up to 25 sweeps, AVX2 measured 1,376.47 ns and AVX-512 with GFNI measured 1,488.71 ns. The best selector depends on the operation.
+### GPU controls
 
-![Ten jobs across six x86 selectors, including speed relative to scalar and absolute latency](docs/charts/bobcat_isa_scaling.png)
+The open-source controls ran for 20 iterations. All rates are end-to-end information Gbps. The RTX PRO 6000 columns compare the same dimensions. Wire codes, precision, stopping rules and verification work vary.
 
-The [external comparison](results/oss_competitors.csv) lists 90 measurements across 20 tasks, with source revisions, binary digests and accepted, rejected and wrong counts. Across 5,760 checked frames there were two rejections and no wrong frames. Compare the same batch size, contract and input before interpreting a timing ratio. The [driver](bench/scripts/run_oss_shootout.py) identifies the adapters.
+| Control | Frame | Control batch | RTX PRO 6000 control | Bobcat PHI4 | Bobcat FAST4 | GB300 control |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| cuLDPC Wi-Fi | 1,944/972 | 8,192 | 0.330907 | 3.865 | 9.627 | 1.20776 |
+| Sionna min-sum | 1,944/972 | 8,192 | 0.0178 | 3.865 | 9.627 | — |
+| Sionna min-sum | 2,048/1,024 | 8,192 | 0.0179 | 4.566 | 9.990 | — |
+| Sionna min-sum | 8,192/4,096 | 8,192 | 0.0102 | 1.894 | 8.775 | — |
+| Sionna min-sum | 16,200/7,200 | 4,096 | 0.0083 | 2.674 | 4.508 | — |
+| `nr5g_cuda_ldpc` layered NMS | 12,672/4,224 | 8,192 | 1.1096 | — | — | 2.2802 |
+| `nr5g_cuda_ldpc` layered NMS | 25,344/8,448 | 8,192 | 1.0907 | — | — | 2.2322 |
 
-## Noise and integrity
+NVIDIA Sionna 2.2.1 exceeded 95 GiB of GPU memory at `16,200/7,200` with 8,192 frames, so its batch was 4,096. Bobcat used 8,192 throughout. The layered controls used Eb/N₀ of 2.0 dB and had no matching Bobcat dimensions.
 
-The [no-signal trials](results/alarms.csv) recorded 0 accepts, 0 false ACKs and 0 unverified outputs in 150,994,944 attempts across 18 cells. Sixteen cells had 3,145,728 attempts each, and two had 50,331,648 each. The models include Gaussian noise, impulses, a DC offset and mixed reference conditions.
+### Which run produced each chart?
 
-With zero observations of an event in $`N`$ independent trials at fixed probability, the one-sided 95% upper limit is $`1-0.05^{1/N}`$. This gives about $`9.52\times10^{-7}`$ and $`5.95\times10^{-8}`$ respectively **per cell**. Pooling different laws would answer a different question.
+The [52-row recording](results/bobcat_companions.csv) and the [companion charts](docs/CUDA_AND_COMPANIONS.md) use the same Zen 5 (`643b906`) and RTX PRO 6000 measurements. They agree at the displayed precision. Int4 at `648/540` took 69.1189 µs for 0.500008 Gbps. FAST4 at `2,048/1,024` took 839.664 µs for 9.990 Gbps. The [plotter](scripts/plot_companion_throughput.py) recomputes each rate from batch size and elapsed time.
 
-The [golden fixtures](results/golden.csv) count 43,008 cases across 84 rows. Every observed digest matches its oracle. The mismatch, store-on-error and allocation counts are all zero.
+### Symbol decoding and feedback
 
-## Reproduce the checks
+The outer KV-RS(64,32) decoder ran at cost 64, width 4 and bit Es/N₀ of 2.5 dB with zero wrong words. Each word carries 224 application bits and a 32-bit CRC.
 
-The commands here cover the fixed-signal checks and the optional standards library. The repository includes figures and summaries for the head-to-head study and the heatmaps. It does not include their raw signal sweeps.
+| Device | Batch | Words/s | Net Mbps |
+| --- | ---: | ---: | ---: |
+| Zen 5, one thread | 1 | 23,198 | 5.20 |
+| Grace NEON, one thread | 1 | 18,765 | 4.20 |
+| RTX PRO 2000 Blackwell | 8,192 | 590,808 | 132.3 |
+| NVIDIA GB300 | 8,192 | 1,997,130 | 447.4 |
+| RTX PRO 6000 Blackwell | 8,192 | 2,799,890 | 627.2 |
 
-The [verified driver](tests/fec/verified_sweep.cpp) reads one row per line in the order shown below. The fields are wire bits, data bits, call budget, Es/N₀ in dB, measured frames and random bank. Use GCC 13 and libstdc++ for the same normal samples. At both verification budgets the driver reserves 40 of the message bits for Sip40. It seals random messages, adds independent Gaussian noise to BPSK symbols and quantizes signed Q4 readings. Four warm-ups precede each row. Timing includes all public soft decode calls, including rejections. Run the timing command on an isolated AVX-512 core with its sibling idle.
+At `8,192/4,096` and Es/N₀ of −2.0 dB, IR-HARQ recorded **0 losses at RV0** on isolated Zen 5 core 46. Stopping on acknowledgment would require 200 transmissions for 200 messages. The benchmark exercised every round to measure mean decode call times of 26.62, 26.98, 26.96 and 26.97 µs for RV0 through RV3, respectively. No round delivered a wrong message.
+
+At −2.5 dB, RV0 lost 44.5% of messages. Combining RV0 and RV1 recovered 100% with zero wrong deliveries.
+
+## Standards latency
+
+The [33-job table](results/bobcat_soft_decision_latency.csv) reports matching output hashes across all three processors. Entries below are median ns per job, **per word** for RS batches. Both Threadrippers used AVX-512 with GFNI and Arm used NEON. A kernel excludes surrounding API work.
+
+| Operation | 9980X | 9985WX | Arm |
+| --- | ---: | ---: | ---: |
+| M17 public soft decode | 1,381.63 | 1,549.02 | 2,563.13 |
+| Turyn ML kernel | 19.33 | 22.36 | 81.11 |
+| RS(155,125) clean, one word | 120.43 | 138.86 | 580.54 |
+| RS(155,125) clean, batch 64 | 17.70 | 20.50 | 94.84 |
+| RS(155,125) 15 errors, one word | 367.02 | 428.86 | 1,666.22 |
+| RS(155,125) 15 errors, batch 64 | 72.28 | 82.67 | 658.73 |
+| RS(155,125) soft | 6,072.22 | 6,831.15 | 33,168.73 |
+| RS(44,28) soft | 2,479.90 | 2,824.78 | 11,027.38 |
+| K = 9 WAVA, four passes | 2,146.03 | 2,467.31 | 29,916.80 |
+| QR-H order-two kernel | 9,489.06 | 10,874.21 | 22,375.20 |
+
+The [timing blocks](results/latency.csv) are a separate recording. Use the [ISA measurements](results/isa_scaling.csv) for selector details.
+
+The [open-source study](results/oss_competitors.csv) contains 5,760 checked frames across 90 rows, with two rejections and zero wrong frames. Compare the same workload and batch size. The `decoded_sha256` column identifies decoded output. The CSV omits acceptance masks and separate timings for accepted frames.
+
+For a comparison on the same accepted frames, rerun the adapters with the [driver](bench/scripts/run_oss_shootout.py#L640). It checks acceptance masks, sample counts and separate timings. With 64 verified frames, only single frames and fully accepted batches of 64 qualify.
+
+## Quality and integrity
+
+| Evidence | What was counted |
+| --- | --- |
+| [Paired signal sweeps](results/quality.csv) | 2,313,000 frames across both arms. Of 1,156,500 Bobcat trials, 114,969 were rejected. The 2,424 wrong results include 751 search-only M17 results and 1,673 incorrect deliveries by public decoders. The [harness](bench/bench_bobcat.cpp#L4758) sets the false ACK field to zero unconditionally. |
+| [Golden vectors](results/golden.csv) | 43,008 cases in 84 rows. Zero mismatches, output stores on error or allocations. |
+| [Noise-only receivers](results/alarms.csv) | 150,994,944 attempts in 18 cells. Zero accepts, false ACKs or unverified outputs. |
+
+Noise-only evidence measures false acceptance in the absence of transmission. It cannot estimate the wrong-message rate in the presence of a signal. For zero events in `N` independent trials with constant probability, the one-sided 95% upper limit is `1 − 0.05^(1/N)`. This is about 9.52 × 10⁻⁷ for each of the 16 cells with 3,145,728 attempts and 5.95 × 10⁻⁸ for each of the two cells with 50,331,648. Keep different noise laws separate.
+
+## Build and replay
+
+Use a fresh build directory. Record the source revision, compiler, flags, CPU model, clock policy, selected ISA, operating system and memory profile. Isolate a logical core and leave its SMT sibling idle. For GPUs record device, driver, toolkit, power state, buffer placement and transfer boundary. Save all repeats including rejects.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_BENCH=ON \
+  -DBOBCAT_BUILD_SOFT_DECISION=ON -DBOBCAT_ENABLE_COMPANION_MODULES=ON \
+  -DBOBCAT_ENABLE_PGO=OFF -DBOBCAT_TEST_HOOKS=OFF
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+### Replay a verified bit frame
+
+On AVX-512 Linux use GCC 13 and libstdc++ for matching normal samples. The fixed-signal runs used isolated core 46. Substitute an available isolated CPU on your host. Each input line supplies `n k cap Es/N₀_dB frames seed_group`. Use `40 < k < n`. The driver emits a CSV header followed by one row per input line.
 
 ```sh
 g++-13 -std=c++20 -O3 -Iinclude -fno-exceptions -fno-rtti -fno-lto \
   tests/fec/verified_sweep.cpp build/libbobcat_static.a -o build/verified_sweep
-echo '1024 552 64 -1.39 256 183101' | build/verified_sweep
-echo '1024 552 1 1.0 50000 183105' | build/verified_sweep --loss-only
+echo '1024 552 64 -1.39 256 183101' | taskset -c 46 build/verified_sweep
+echo '1024 552 1 1 50000 183105' | taskset -c 46 build/verified_sweep --loss-only
 python3 -B -W error::UserWarning scripts/plot_verified.py --output build/plots
 ```
 
-The [companion harness](bench/bench_bobcat.cpp) can generate a local smoke bundle. Choose an idle logical CPU and keep its sibling idle. Replace the example CPU number and processor label with your own.
-
-The smoke run uses fewer samples than the tables. It still runs the matched LDPC sweeps, so allow time for difficult frames. The program writes the CSV files when the run finishes.
+The plotter reads the bundled tables in `results/`, including the recorded zero-loss floor rows. To reproduce the timed sweep, put the seed group after the frame count. Repeat with `unified_sensitivity.csv` and `unified_floors.csv` and distinct output filenames. Add `--loss-only` to skip timing.
 
 ```sh
-cmake -S . -B build-bench -DCMAKE_BUILD_TYPE=Release \
-  -DBOBCAT_BUILD_BENCH=ON -DBOBCAT_ENABLE_PGO=OFF -DBOBCAT_TEST_HOOKS=OFF
-cmake --build build-bench --parallel
-./build-bench/bench/bench_bobcat --smoke --cpu 16 --host AMD_Ryzen_Threadripper_9980X_Zen5 --out-dir build-bench/smoke
-python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
-  --input-dir results --out-dir build-bench/plots \
-  --host-label "AMD Ryzen Threadripper 9980X, AVX-512+GFNI"
+tail -n +2 results/unified_sweep.csv | cut -d, -f1-6 | \
+  python3 -c 'import csv,sys
+for n,k,cap,db,seed,count in csv.reader(sys.stdin):
+    print(n,k,cap,db,count,seed)' | taskset -c 46 build/verified_sweep > build/replay.csv
 ```
 
-The plotting commands read the bundled CSVs in `results`. To inspect a local companion run, pass its output directory to `--input-dir`.
+For cross-platform replay, use [build_channel_latency.sh](scripts/build_channel_latency.sh) in `native`, `neon` or `wasm` mode. Run `native` before `python3 -B scripts/channel_latency.py generate`. For `wasm`, first build the Full objects with `BOBCAT_MAX_BLOCK=65536 bash scripts/build_freestanding.sh build-wasm simd128`. Reuse the generated `build-channel/data` on all hosts. Check the CPU and sibling assignments in the [driver](scripts/channel_latency.py). Run its `Zen`, `Grace` and `V8` actions on the respective hosts. Collect their CSV and window files before invoking `compare` in a disposable checkout, as it writes result tables.
 
-[Bit API](docs/USAGE.md) · [Companion API](docs/SOFT_DECISION.md) · [SIMD design](simd_details.md) · [Decision math](docs/math/01-verification-and-vtc.md)
+### Check WebAssembly
+
+Use Clang and LLD 20, WABT and Node with Brotli support. Override `CXX_WASM` and `WASM_LD` when the tools have different names.
+
+```sh
+BOBCAT_MAX_BLOCK=256 bash scripts/build_freestanding.sh build/airgap simd128
+python3 -B scripts/check_freestanding.py --build-dir build/modules > build/modules.csv
+```
+
+### Run standards and companion checks
+
+The [standards harness](bench/bench_bobcat.cpp) supports `--smoke` and `--full`. Supply the correct processor label and core. Use `--certify-h0 --alarms-only` for dedicated noise trials. The plotting command below reads the bundled tables. To inspect a local run set its input directory to that run’s output.
+
+```sh
+build/bench/bench_bobcat --smoke --cpu 16 --host local --out-dir build/smoke
+build/bench/bench_bobcat --full --cpu 16 --host local --out-dir build/full
+python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
+  --input-dir results --out-dir build/standards-plots
+python3 -B bench/scripts/run_oss_shootout.py --self-test
+```
+
+The [external comparison driver](bench/scripts/run_oss_shootout.py) needs its own adapter builds, vector banks and binary digests for live comparisons. Its self-test checks the driver only. Use the [companion build instructions](docs/CUDA_AND_COMPANIONS.md#build-and-link) for hardware tests. The in-tree runners do not recreate the external full-grid heatmaps or multi-device data.

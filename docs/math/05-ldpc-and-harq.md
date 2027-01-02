@@ -98,7 +98,7 @@ IDs 1–5 and 17–21 require a nonzero reference observation after scaling and 
 | Profile | [Outer check](../../src/soft_decision/ldpc/crc.cpp) | Additional constraint |
 | --- | --- | --- |
 | FT8 / FT4 LDPC | CRC-14 `0x2757` after 5 zero bits | Nonzero payload |
-| WSJT-X MSK144 `MSK80` | 8-bit `nhash` on 9 bytes | Syntax check, residual rank zero, permuted systematic columns |
+| WSJT-X MSK144 `MSK80` | Twice the low seven bits of `nhash` on nine payload bytes | `BOBCAT_CHECK_SYNTAX`, residual rank zero, permuted systematic columns |
 | WSJT-X MSK144 `MSK90` | CRC-13 `0x15d7` after 6 zero bits | Nonzero payload |
 | FST101 and FST74 | CRC-24 `0x00065b` | Nonzero payload |
 | FreeDV DATAC profiles | CRC-16 `0x1021`, seed `0xffff` | CRC precedes fixed ones |
@@ -110,7 +110,7 @@ These are coding profiles. The caller handles waveform processing, scrambling an
 
 Choose `iterations = 1..32` or zero for **25**. A positive `order` reserves a second look even when the first one succeeds. With `looks` below two the call returns `BOBCAT_ERR_CALIBRATION`.
 
-If BP has no usable candidate or verification rejects it, rescue selects a most reliable independent set of columns. It ranks by the magnitude of $`z_j=\ell_j+8T_j`$ capped at 65,535 and uses the sign of $`z_j`$ as the pivot decision. TC128 at order three uses $`z_j=\ell_j`$.
+If BP has no usable candidate or verification rejects it, rescue selects a most reliable independent set of columns. It ranks by the magnitude of $`z_j=\ell_j+8T_j`$ capped at 65,535 and uses the sign of $`z_j`$ as the pivot decision. Equal magnitudes favor larger original channel magnitude, then the lower column index. TC128 at order three uses $`z_j=\ell_j`$.
 
 **Only the original channel observations score the resulting words.** The BP totals help choose where to look. Counting them again as independent measurements would inflate the evidence.
 
@@ -232,7 +232,7 @@ The eBCH check tests membership through order two for at most two pivot changes 
 
 ### What must survive between rounds?
 
-1. Initialize a separate, immovable, 64-byte-aligned state. `bobcat_vara_hf_init` pins the policy. On combine, use `rx.policy = NULL` to inherit it or supply byte-identical contents.
+1. Initialize a separate, immovable, 64-byte-aligned state. For `k` information bits, `bobcat_vara_hf_state_bytes` reserves `512 + 32k` bytes. `bobcat_vara_hf_init` pins the policy. On combine, use `rx.policy = NULL` to inherit it or supply byte-identical contents.
 2. Start with DATA `(rv, repeat) = (0, 0)`. Increment the repeat by one or advance one redundancy version and reset the repeat to zero. Duplicate and out-of-order calls leave state intact.
 3. Supply real sync observations **on every combine**. A round with no nonzero scaled reference can be stored but prevents verified delivery for that state. The accumulated reference lower bound must be nonnegative.
 4. Decode without consuming the state. A successful combine stands even when decoding subsequently fails. `bobcat_vara_hf_ack` decodes again and requires an exact match to the caller's independent trusted payload before writing the 16-byte ACK.
@@ -249,7 +249,7 @@ If BP gives `BOBCAT_ERR_UNCORRECTABLE` or `BOBCAT_ERR_REJECTED_UNVERIFIED` at $`
 
 ## 6. What do the wireless adapters accept?
 
-The [wireless engine](../../src/soft_decision/wireless/engine.cpp) requires sync evidence in addition to the frame checks below. Supply at least one nonzero post-scale reference and a nonnegative reference lower bound. ADS-B has extra requirements.
+The [wireless engine](../../src/soft_decision/wireless/engine.cpp) requires sync evidence in addition to the frame checks below. Supply at least one nonzero post-scale reference and a nonnegative reference lower bound. ADS-B and RFID Query use a zero CRC residue for both the CRC and re-encoding flags. ADS-B has extra requirements.
 
 ### Experimental ADS-B
 

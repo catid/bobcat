@@ -1,241 +1,196 @@
-# Bobcat 2.0.0 bit FEC guide
+# Bobcat 2.0.0 in C99 and C++20
 
-Start with two numbers. **n** is the number of bits you can transmit, and **k** is the number you want back, including any check bits you supply. Both endpoints agree on these sizes before transmission.
+Use `libbobcat` when you choose both ends of a bit link. Agree on `n` transmitted bits and `k` message bits, including any application check. Send those dimensions out of band or fix them in your protocol. Bobcat adds no length header.
 
-[Build](#build-and-link) · [C99](#c99-quick-start) · [C++20](#c20-quick-start) · [Buffers](#buffers-and-readings) · [Effort](#max-effort) · [Verification](#verification-and-diagnostics) · [Long frames](#long-frames) · [Helpers](#framing-and-channel-helpers)
-
-## Choose matching endpoints
-
-For ordinary coded frames through 96 bits, Bobcat builds short codes and uses exact or bounded list search. Lengths 97–640 use a tail-biting convolutional code with memory 7, 9, 10, 11 or 12 depending on the shape. For lengths 641–2,048 the [extended trellis](../src/fec/internal.hpp) requires both `k ≤ 256` and `3k ≤ n`. With 256 message bits, a 767-bit frame uses the block decoder and a 768-bit frame uses the trellis.
-
-In this length range, the low-rate lift-32 graph applies when `k > 256` and `n ≥ 3k`. For `k = 257` it starts at `n = 768`.
-
-Above 2,048 bits, `2 ≤ k ≤ 160` and `10k < n` select a folded linear code through 16 message bits and a terminated memory-10 trellis above 16. Other shapes use [lifted graphs, polynomial checks or fixed short parity](../CODE_MANIFEST.md#block-selection). Repetition, single parity and identity take precedence at the boundaries.
-
-Compare nonzero `bobcat_wire_fingerprint(n, k)` values at both ends. Zero means unavailable. This identifier checks wire compatibility and gives no authentication. The receiver handles the wire permutation. Pass samples in transmission order.
-
-The freestanding build accepts `BOBCAT_MAX_BLOCK=256` for a small-block profile. This excludes the extended trellis and sparse graphs. Set `BOBCAT_ENABLE_REGIME_SHORT=OFF` for a trellis-only receiver.
-
-For the JavaScript bindings, run `WASM_RELAXED_SIMD=ON bash scripts/build_wasm.sh` to add the optional `relaxed_simd128` modules. The [automatic loaders](../bindings/wasm/bobcat.mjs) try Relaxed SIMD, SIMD128 and scalar in order. Supply a function that returns the requested file’s bytes or `null` for an absent module. Use `wireFingerprint(n, k)` and `createFecPlan(n, k)` for repeated frames.
+The [C header](../include/bobcat/bobcat.h) and [C++ wrapper](../include/bobcat/bobcat.hpp) use the same wire. For an existing standard, use the [standards guide](SOFT_DECISION.md). For a queue of independent frames, see [batch and GPU decoding](CUDA_AND_COMPANIONS.md).
 
 ## Build and link
 
-The [C99 API](../include/bobcat/bobcat.h) has [26 exports](../abi/exports.txt) under `BOBCAT_2.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
+Use CMake 3.22 or newer and a C++20 compiler. The commands below build both libraries on Linux and install their headers, archives, shared objects and CMake targets under `stage`.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_SHARED=ON \
+  -DBOBCAT_BUILD_SOFT_DECISION=ON -DBOBCAT_TEST_HOOKS=OFF -DBOBCAT_ENABLE_PGO=OFF
+cmake --build build
 ctest --test-dir build --output-on-failure
-cmake --install build --prefix ./local
+cmake --install build --prefix ./stage
 ```
 
-From a parent CMake project use `add_subdirectory(bobcat)`. For an installed package use `find_package(Bobcat CONFIG REQUIRED)` or `find_package(bobcat CONFIG REQUIRED)` with the installation prefix on `CMAKE_PREFIX_PATH`.
+In a consuming CMake project, supply the absolute install prefix via `CMAKE_PREFIX_PATH`. For a C-only consumer using the static archive, enable the C++ linker in the project.
 
-| Library | In-tree targets, static / shared | Installed targets, static / shared |
-| --- | --- | --- |
-| Bit FEC | `bobcat::bobcat` / `bobcat::bobcat_shared` | `bobcat::bobcat` / `bobcat::bobcat_shared` |
-| [Companion](SOFT_DECISION.md) | `bobcat::soft_decision` / `bobcat::soft_decision_shared` | `bobcat::soft_decision` / `bobcat::soft_decision_shared` (and `bobcat::bobcat_soft_decision` aliases) |
-
-Use `target_link_libraries(receiver PRIVATE bobcat::bobcat)`. Link a shared Linux build with `-lbobcat`. Set `BOBCAT_BUILD_SHARED=OFF` for static linkage or `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit the companion. The [freestanding script](../scripts/build_freestanding.sh) builds the primary WebAssembly module.
-
-## C99 Quick Start
-
-Save as `receive.c`. This example packs eight payload bytes and a 40-bit SipHash-2-4 tag into 104 message bits. It corrupts one transmitted bit, verifies candidates without writing payload bytes, then opens the accepted frame.
-
-```c
-#include <bobcat/bobcat.h>
-#include <stdio.h>
-#include <string.h>
-
-enum { N = 208, K = 104 };
-static const uint8_t mac[16] = {1}, whitening[16] = {2};
-
-static bool check(const uint8_t *candidate, uint32_t k, void *context) {
-    const uint32_t id = *(const uint32_t *)context;
-    return k == K && bobcat_sip40_open(N, k, id, mac, whitening,
-                                       candidate, NULL) == BOBCAT_OK;
-}
-
-int main(void) {
-    static uint8_t storage[32768 + 63];
-    size_t skip = (64u - ((uintptr_t)storage & 63u)) & 63u;
-    uint8_t payload[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    uint8_t frame[13], wire[26], decoded[13], received[8];
-    uint32_t id = 42;
-    bobcat_decode_opts_t opts = bobcat_decode_opts_default();
-    opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
-    opts.verify_cb = check;
-    opts.verify_ctx = &id;
-    size_t need = bobcat_scratch_bytes(N, K, opts.effort, opts.flags);
-    if (!need || need > sizeof(storage) - skip) return 1;
-
-    if (bobcat_sip40_seal(N, K, id, mac, whitening, payload, frame)
-        != BOBCAT_OK) return 2;
-    if (bobcat_encode(N, K, frame, wire) != BOBCAT_OK) return 3;
-    wire[5] ^= 4;
-
-    bobcat_diag_t diag = {0};
-    bobcat_status_t rc = bobcat_decode_hard(N, K, wire, &opts,
-        storage + skip, need, decoded, &diag);
-    if (rc != BOBCAT_OK) {
-        puts(bobcat_status_string(rc));
-        return 4;
-    }
-    if (!(diag.flags_out & BOBCAT_DIAG_FLAG_VERIFIED)) return 5;
-    if (bobcat_sip40_open(N, K, id, mac, whitening, decoded, received)
-        != BOBCAT_OK || memcmp(received, payload, sizeof(payload))) return 6;
-    puts("verified");
-    return 0;
-}
+```cmake
+cmake_minimum_required(VERSION 3.22)
+project(receiver LANGUAGES C CXX)
+find_package(Bobcat 2 CONFIG REQUIRED)
+add_executable(receive receive.c)
+target_link_libraries(receive PRIVATE bobcat::bobcat)
 ```
 
-Compile from the repository root on Linux. The keys above are test fixtures. Provision distinct keys in your application and agree on the frame ID outside Bobcat.
+Choose `bobcat::bobcat_shared` for dynamic linking. On Linux, `-lbobcat` selects the installed shared library when present. The [C99 loopback](../README.md#quick-start-in-c99) links the build-tree static archive directly.
+
+| CMake setting | Effect |
+| --- | --- |
+| `BOBCAT_MAX_BLOCK=256` | AirGap, all lengths through 256 bits |
+| `BOBCAT_MAX_BLOCK=2048` | Caracal, all lengths through 2,048 bits |
+| `BOBCAT_MAX_BLOCK=65536` | Full, the default |
+| `BOBCAT_BUILD_SOFT_DECISION=OFF` | Build the general bit library alone |
+| `BOBCAT_BUILD_SHARED=OFF` | Omit shared targets |
+
+Both libraries use `BOBCAT_ABI_VERSION = 0x00020000`, ELF symbol version `BOBCAT_2.0` and `VERSION 2.0.0 SOVERSION 2`. When loading dynamically, compare `bobcat_abi_version()` and, if linked, `bobcat_sd_abi_version()` with the header constant. Log the release with `bobcat_version_string()` or `bobcat_sd_version_string()`.
+
+### WebAssembly
+
+For a zero-import SIMD128 module with a 256-bit cap, run the following with Clang and LLD 20. Use `scalar` as the final argument for a scalar build. The output in this example is `build/airgap/bobcat.wasm`.
 
 ```sh
-cc -std=c99 -Wall -Wextra -Werror -Iinclude receive.c build/libbobcat_static.a -lstdc++ -lm -o build/receive
-./build/receive
+BOBCAT_MAX_BLOCK=256 bash scripts/build_freestanding.sh build/airgap simd128
 ```
 
-## C++20 Quick Start
+Instantiate this module directly with `WebAssembly.instantiate(bytes, {})`. Lay out buffers in exported memory starting at `__heap_base`, rounding scratch and plan addresses up to 64 bytes. The [Node probe](../tests/fec/freestanding_probe.js) shows the layout. See [module sizes and checks](../BENCHMARKS.md#download-size).
 
-A receiver may have a trusted copy of a small control word, for example during link training. Save this loopback test as `training.cpp`. The lambda compares all 13 meaningful bits with the expected pattern.
+The [JavaScript loader](../bindings/wasm/bobcat.mjs) requires allocator exports. To use it, configure a WASI sysroot, run `bash scripts/build_wasm.sh build/js` and pass the bytes of `build/js/bobcat_simd128.wasm` to `loadBobcatWasm`. Use `codec.paramsValid(n, k)` to check the cap and `codec.createFecPlan(n, k)` for a fixed shape. Allocate buffers through the instance, release them and the plan with `free()`, then call `codec.dispose()`. Avoid reentering an instance from a callback.
+
+## Buffers and readings
+
+Check `bobcat_params_valid(n, k)` before computing sizes. A valid shape has `1 ≤ k ≤ n` and fits the build cap. `bobcat_packed_bytes(bits)` rounds up to whole bytes.
+
+| Buffer | Minimum extent | Convention |
+| --- | --- | --- |
+| Message, candidate, output, each known-bit array | `ceil(k/8)` bytes | Bit `i` is `(buf[i >> 3] >> (i & 7)) & 1` |
+| Codeword or hard input | `ceil(n/8)` bytes | Same low-bit-first packing |
+| Q4 input | `n` signed `int8_t` samples | `round(8 × ln(P(0)/P(1)))` clipped to ±127 |
+| Q8 input | `n` naturally aligned `int16_t` samples | `round(128 × ln(P(0)/P(1)))` clipped to ±32,767 |
+
+A 13-bit message occupies two bytes. Only the low five bits of the second byte matter. Encoders and decoders ignore unused high input bits and clear them on output. C pointers carry no lengths, so check all extents before calling.
+
+Positive log-likelihood ratios favor zero, negative values favor one and zero is an erasure. Both widths clamp the most negative integer to the negative of the largest positive value. For BPSK with zero sent as +1 and noise variance `σ²`, quantize `16y/σ²` for Q4 or `256y/σ²` for Q8. Quantizing directly to Q8 can preserve distinctions lost by rounding to Q4. Identity and repetition use the full symmetric samples. Other decoders [choose one scale per frame](../math.md#what-does-a-reading-mean) and narrow to signed bytes. Greedy decoding preserves every nonzero sign.
+
+## Send and receive
+
+1. Pack the message and call `bobcat_encode(n, k, msg, wire)` with disjoint arrays. Transmit exactly `n` bits in order. Codeword positions need not start with the original message.
+2. Initialize `bobcat_decode_opts_t opt = bobcat_decode_opts_default()`. Install a verifier and optional context. A zero-initialized struct selects the lowest effort.
+3. Query scratch after choosing flags. Provide separate channel input, scratch, options, known bits, output, diagnostics and plan storage. Keep all inputs alive through the call.
+4. Choose one input row below. Each decoder takes `(n, k, input, &opt, scratch, bytes, out, diag)`. Pass `NULL` for optional diagnostics.
+5. Read `out` only on `BOBCAT_OK`. Every error, including verification failure or a spent budget, preserves its bytes.
+
+| Input | C99 | C++20 in `bobcat` |
+| --- | --- | --- |
+| Packed decisions | `bobcat_decode_hard` | `decode_hard` |
+| Q4 | `bobcat_decode_soft` | `decode_soft` |
+| Q8 | `bobcat_decode_soft_q8` | `decode_soft_q8` |
+
+### Verify before delivery
+
+`verify_cb(candidate, k_bits, verify_ctx)` returns true to accept. The candidate is a temporary packed message. Inspect it during the callback and commit application state only after successful decode. Use a check that can distinguish other plausible messages, such as the packet’s CRC or a keyed tag.
+
+For coded frames a missing callback gives `BOBCAT_ERR_INVALID_ARG` unless you explicitly set `BOBCAT_FLAG_ALLOW_UNVERIFIED`. That flag permits an estimate without a verifier. Check `BOBCAT_DIAG_FLAG_UNVERIFIED_BEST`. Uncoded identity (`k == n`) can deliver without a callback and provides no error detection by itself.
+
+For a known header, set both `known_mask` and `known_bits`. A one in the mask fixes that message bit to the corresponding value. For example, to require low bits `101` set byte zero to `0x07` in the mask and `0x05` in the values, with the remaining bytes zero. Supply both arrays at full message size or leave both null. Pins constrain the search independently of the verifier.
+
+### Control the work
+
+`effort` sets the highest search tier. Use `BOBCAT_EFFORT_ULTRA_FAST` (0), `BOBCAT_EFFORT_FAST` (1), `BOBCAT_EFFORT_BALANCED` (2) or `BOBCAT_EFFORT_DEEP` (3, default). A successful check can stop the search early. A higher tier changes the work available to the receiver. The [wire selection](DISPATCH_TABLE.md) stays fixed.
+
+`max_verify_calls` counts distinct candidate checks across the entire call, including escalation. Zero selects 64. The search offers at most 64 and may finish with fewer. A limit of one is useful for a single proposal. `BOBCAT_FLAG_GREEDY_ONLY` restricts decoding to a consistent hard decision. An erasure rules it out.
+
+## Allocate once
+
+`bobcat_scratch_bytes(n, k, opt.effort, opt.flags)` returns zero for invalid dimensions, effort or flag bits. Apply the first matching row. All input formats use the same sizes.
+
+| Condition | Scratch |
+| --- | ---: |
+| Greedy only, identity, repetition or single parity | 8,192 B |
+| `BOBCAT_FLAG_LOW_RAM_32K` or `n ≤ 96` | 32,768 B |
+| Otherwise | 524,288 B |
+
+Align to `bobcat_workspace_alignment()`, currently 64 bytes. In C99 reserve 63 extra bytes and advance to the next aligned address as in the loopback. Retain the original allocation for disposal. Reuse scratch across sequential calls. Concurrent calls need separate writable buffers.
+
+### Cache a shape
+
+For repeated dimensions, allocate `bobcat_plan_bytes(n, k)` bytes at the same alignment. Zero means unavailable. Initialize with `bobcat_fec_plan_init(n, k, storage, size)`. Use this spelling even when both libraries are included, as `bobcat_plan_init` belongs to the standards API.
+
+`bobcat_plan_info(storage, &info)` reports `n_bits`, `k_bits`, `wire_id`, `engine_id`, `plan_bytes`, `scratch_bytes`, `scratch_bytes_low_ram`, `scratch_bytes_greedy` and `wire_fingerprint_u64`. On failure the output structure is untouched. The fingerprint equals `bobcat_wire_fingerprint(n, k)`, which returns zero for unsupported shapes. Use it as a configuration check only.
+
+Replace the first two arguments with the initialized storage pointer in `bobcat_encode_with_plan`, `bobcat_decode_soft_with_plan` and `bobcat_decode_soft_q8_with_plan`. Use the direct call for packed hard input. Keep plans immutable and local to the build. Share them between threads and free the backing memory after the last use.
+
+## C++20 with a reusable plan
+
+Save as `plan.cpp`. The example verifies a 12-byte payload plus a five-byte tag, using distinct test keys. `sip40_open` with a null payload pointer checks the candidate without extracting data.
 
 ```cpp
 #include <bobcat/bobcat.hpp>
 #include <array>
-#include <cstdint>
-#include <span>
 
 int main() {
-    constexpr std::array<uint8_t, 2> pattern{0x35, 0x13};
-    std::array<uint8_t, 8> wire{};
-    if (bobcat::encode(64, 13, pattern, wire) != BOBCAT_OK) return 1;
-    std::array<int8_t, 64> samples{};
-    for (unsigned i = 0; i < samples.size(); ++i)
-        samples[i] = (wire[i / 8] & (1u << (i % 8))) ? -24 : 24;
-    samples[11] = 0;
-
+    constexpr uint32_t n = 256, k = 136, id = 7;
+    std::array<uint8_t, 16> mac{1}, whitening{2};
+    std::array<uint8_t, 12> payload{42}, received{};
+    std::array<uint8_t, 17> framed{}, out{};
+    std::array<uint8_t, 32> wire{};
+    std::array<int16_t, n> llr{};
+    static bobcat::WorkspaceL2 storage;
     static bobcat::WorkspaceL1 scratch;
-    bobcat::Options opts;
-    opts.effort = bobcat::Effort::Balanced;
-    auto match = [&](std::span<const uint8_t> p, uint32_t k) noexcept {
-        return k == 13 && p[0] == pattern[0] && p[1] == pattern[1];
+    if (bobcat::plan_bytes(n, k) > storage.capacity() ||
+        bobcat::plan_init(n, k, storage.view()) != BOBCAT_OK) return 1;
+    bobcat::PlanView plan(storage.view());
+    bobcat::PlanInfo info{};
+    if (plan.info(info) != BOBCAT_OK ||
+        info.scratch_bytes_low_ram > scratch.capacity()) return 2;
+    if (bobcat::sip40_seal(n, k, id, mac, whitening, payload, framed) != BOBCAT_OK ||
+        bobcat::encode_with_plan(plan, framed, wire) != BOBCAT_OK) return 3;
+    for (unsigned i = 0; i < n; ++i)
+        llr[i] = ((wire[i >> 3] >> (i & 7)) & 1) ? -384 : 384;
+    auto check = [&](const uint8_t *p, uint32_t bits) noexcept {
+        return bobcat_sip40_open(n, bits, id, mac.data(), whitening.data(),
+                                 p, nullptr) == BOBCAT_OK;
     };
-    std::array<uint8_t, 2> out{};
-    auto result = bobcat::decode_soft(64, 13, samples, scratch.view(), out,
-                                      match, opts);
-    return result.verified() && out == pattern ? 0 : 2;
+    bobcat::Options opt;
+    opt.flags = bobcat::kFlagLowRam32K;
+    auto result = bobcat::decode_soft_q8_with_plan(
+        plan, llr, scratch.view(), out, check, opt);
+    if (!result.verified()) return 4;
+    if (bobcat::sip40_open(n, k, id, mac, whitening, out, received) != BOBCAT_OK)
+        return 5;
+    return received == payload ? 0 : 6;
 }
 ```
 
 ```sh
-c++ -std=c++20 -Wall -Wextra -Werror -Iinclude training.cpp build/libbobcat_static.a -o build/training
-./build/training
+c++ -std=c++20 -Wall -Wextra -Iinclude plan.cpp build/libbobcat_static.a -o build/plan
+./build/plan
 ```
 
-For variable data see the [CRC-16 example](../README.md#quick-start). Both `decode_soft` and `decode_hard` accept a callable or `Options` with a C callback. Keep the verifier alive through the call and never throw across it.
+`Workspace<N>` owns aligned storage in multiples of 64. `WorkspaceL1` and `WorkspaceL2` hold 32 and 512 KiB. Keep large objects off small thread stacks. `WorkspaceView` and `PlanView` borrow their backing spans. A view does not realign memory.
 
-## Buffers and readings
+The wrapper checks span lengths. A nonthrowing verifier takes either `(std::span<const uint8_t>, uint32_t)` or `(const uint8_t *, uint32_t)`. The second argument always counts bits. `DecodeOutcome` carries `status` and `diag`. Use `ok()` for success and `verified()` to test the verification flag on success.
 
-In a full build `bobcat_params_valid(n, k)` accepts any 1 ≤ k ≤ n ≤ 65,536 (`k` message bits encoded into `n` transmitted channel bits). `bobcat_packed_bytes(bits)` rounds up to whole bytes. The C interface trusts the caller's buffer lengths, while the C++ spans check them.
+## Diagnose a failure
 
-| Argument | Required length | Representation |
-| --- | --- | --- |
-| `msg_bytes`, `msg_out`, candidate | `ceil(k/8)` bytes each | Bit i is `(p[i/8] >> (i%8)) & 1` |
-| `known_mask`, `known_bits` | Both absent or each `ceil(k/8)` bytes | Set mask bits constrain the corresponding message bits |
-| `codeword_bytes` | `ceil(n/8)` bytes | Packed LSB first, same convention as the message |
-| `llr_q4` | n signed bytes | One observation per transmitted bit, in wire order |
-| `scratch` | Query below | 64-byte aligned and exclusive to this call |
-
-For 13 bits, positions 0 through 7 occupy the first byte and positions 8 through 12 occupy the low five bits of the second. Unused high bits are ignored on input and zero on output. Use disjoint buffers for input, output, diagnostics, known bits and scratch.
-
-Pass one reading per wire bit to `bobcat_decode_soft(n, k, llr_q4, &opts, scratch, scratch_bytes, msg_out, &diag)`. The Q4 reading is the nearest integer to `8 × ln(P(0)/P(1))`, clipped to −127…127.
-
-Positive favors zero, negative favors one, and zero is an erasure. For example, +8 means odds of about 2.72 to 1 for zero. The clean shortcut depends on the code. For example, the short trellis checks for erasures and tests whether the hard decisions match a valid word. The decoder handles −128 as −127.
-
-Use `bobcat_decode_hard` for packed decisions. It assigns equal strength to the bits. The [companion](SOFT_DECISION.md) uses MSB-first bit strings and **base-two** likelihood units, so convert both order and scale when crossing APIs.
-
-### Allocate once
-
-Call `bobcat_scratch_bytes(n, k, opts.effort, opts.flags)` with the options you will use. A zero result means invalid parameters, flags or effort. The returned size covers decoder scratch, excluding inputs, outputs and the call stack.
-
-| Condition | Bytes | C++ storage |
-| --- | ---: | --- |
-| Greedy only or any repetition, single parity or identity | 8,192 | Aligned byte array |
-| Remaining short words through 96 bits or any remaining low-memory request | 32,768 | `bobcat::WorkspaceL1` |
-| Native half-rate frames of 16,384, 32,768 or 65,536 bits | [Varies by effort](../code_math.md#bit-fec-scratch-layout) | `bobcat::WorkspaceL2` |
-| All other frames | 524,288 | `bobcat::WorkspaceL2` |
-
-Use `bobcat::WorkspaceView` to borrow aligned storage. Keep large buffers off small thread stacks and give concurrent calls separate scratch. Encoding needs only the message and wire buffers.
-
-For a fixed shape, reserve `bobcat_plan_bytes(n, k)` bytes at a 64-byte boundary. Call `bobcat_fec_plan_init(n, k, storage, bytes)` once. Share the immutable plan across `bobcat_encode_with_plan` and `bobcat_decode_soft_with_plan` calls in the same build. Each active decode still needs separate scratch and output.
-
-For folded trellis payloads of 17 through 160 bits above 2,048 wire bits, `BOBCAT_FLAG_LOW_RAM_32K` preserves the exact search order of full memory by recomputing merge differences from stored decisions. For a single candidate on short frames through 96 bits, the decoder stops as soon as the channel metric proves a unique best codeword; keep a verifier enabled whenever corrupted frames must be withheld.
-
-## Max effort
-
-Initialize with `bobcat_decode_opts_default()`. The increasing ceilings trade search time for recovery opportunities. Changing the ceiling or RAM limit needs no change at the transmitter.
-
-| `bobcat_effort_t` | C++ `Effort` | When to choose it |
-| --- | --- | --- |
-| `BOBCAT_EFFORT_ULTRA_FAST` | `UltraFast` | Shortest search on a clean link |
-| `BOBCAT_EFFORT_FAST` | `Fast` | More candidates under a tight time budget |
-| `BOBCAT_EFFORT_BALANCED` | `Balanced` | More time for weaker signals |
-| `BOBCAT_EFFORT_DEEP` | `Deep` | Default, widest search |
-
-A receiver can return after its first accepted candidate. Set `max_verify_calls` to limit attempts across the entire frame. Zero selects 64. A one-call budget can change which candidate a decoder proposes. With the default budget the [parity probe](../tests/fec/frame_probe.cpp) checks the ordered prefixes from one effort to the next.
-
-## Verification and diagnostics
-
-Provide `verify_cb(candidate, k_bits, verify_ctx)` on every coded decode. Return true only when the complete candidate passes. The pointer is borrowed during the callback. Make the check deterministic and keep side effects such as acknowledgements outside the search.
-
-- **Known bits** constrain the search before verification. To require the low nibble of the first message byte to be five, start with zero-filled arrays and set `known_mask[0] = 0x0f` and `known_bits[0] = 5`. For Sip40 these positions refer to the whitened frame.
-- **Uncoded identity** at `k == n` has no parity. A callback is optional. A successful slice without a callback has no verification guarantee.
-- **Unverified output** requires an explicit `BOBCAT_FLAG_ALLOW_UNVERIFIED` when decoding a coded frame without a callback. Check `BOBCAT_DIAG_FLAG_UNVERIFIED_BEST`. In C++, `result.ok()` tests status and `result.verified()` also tests the verified flag.
-
-Read `msg_out` only on `BOBCAT_OK`. Rejection, exhaustion and errors preserve it byte for byte. Initialize the optional `bobcat_diag_t` before the call since argument errors may return before diagnostics are written.
-
-| Diagnostic field | Interpretation |
-| --- | --- |
-| `verify_calls` | Checks spent across the call, including progressive escalation |
-| `subblocks`, `subblocks_verified` | One logical frame. The verified count becomes one on callback acceptance. |
-| `effort_used`, `isa_used` | Reported stage and actual implementation |
-| `flags_out` | `BOBCAT_DIAG_FLAG_` followed by `VERIFIED`, `UNVERIFIED_BEST`, `LOW_RAM_32K` or `BUDGET_HIT` |
+`bobcat_status_string(status)` names the result. After a search, `bobcat_diag_t` records `verify_calls`, `subblocks`, `subblocks_verified`, `effort_used`, `isa_used` and `flags_out`. Argument validation failures leave diagnostics untouched. The other flags are `BOBCAT_DIAG_FLAG_VERIFIED`, `BOBCAT_DIAG_FLAG_LOW_RAM_32K` and `BOBCAT_DIAG_FLAG_BUDGET_HIT`.
 
 | Status suffix after `BOBCAT_ERR_` | What to check |
 | --- | --- |
-| `INVALID_ARG`, `BUFFER_TOO_SMALL` | Dimensions, option flags, callback, paired masks and span lengths |
-| `OVERLAP`, `UNALIGNED_WORKSPACE`, `WORKSPACE_TOO_SMALL` | Addresses, alignment and the exact size query |
-| `UNSUPPORTED_ISA`, `UNSUPPORTED_PROFILE` | Select `BOBCAT_ISA_AUTO` or an implementation supported on the host |
-| `BUDGET_EXHAUSTED` | No acceptance within the check budget |
-| `REJECTED_UNVERIFIED`, `UNCORRECTABLE` | No acceptable message. Discard the frame or collect better observations. |
+| `REJECTED_UNVERIFIED` | Check the verifier, frame ID and bit order. Ask for another transmission if needed. |
+| `UNCORRECTABLE` | Inspect input quality, erasures and known bits. |
+| `BUDGET_EXHAUSTED` | Inspect the call count and decide whether to permit more work. |
+| `INVALID_ARG`, `BUFFER_TOO_SMALL`, `OVERLAP` | Check dimensions, pointers, spans and disjointness. |
+| `WORKSPACE_TOO_SMALL`, `UNALIGNED_WORKSPACE` | Repeat the size query with the actual flags and check alignment. |
+| `UNSUPPORTED_ISA` | Select `BOBCAT_ISA_AUTO` or a supported compiled tier. |
 
-Use `bobcat_status_string` for diagnostics. `bobcat_abi_version`, `bobcat_version_string`, `bobcat_detected_isa`, `bobcat_isa_name` and `bobcat_workspace_alignment` report the runtime configuration.
+Use `bobcat_detected_isa()` and `bobcat_isa_name()` for logs. The core has scalar, SSSE3, AVX2, AVX-512, NEON and WebAssembly SIMD128 implementations. The common enum also includes GFNI selectors for the standards library. Let `AUTO` choose unless testing a specific target.
 
-## Long frames
+## Channel and framing helpers
 
-Pass the full lengths to the encoder and either decoder. At `(2049, 1000)` each verifier call checks all 1,000 message bits. A rejection can lead to another proposal within the budget. All memory profiles receive the same packed bits. The callback always sees a complete message, even when the decoder processes several groups of parity checks.
+These seven optional functions complete the [26 exported C functions](../abi/exports.txt). `bobcat_packed_bytes` and `bobcat_decode_opts_default` are inline helpers.
 
-## Framing and channel helpers
-
-These seven optional functions have C++ equivalents without the `bobcat_` prefix. None changes `bobcat_encode`.
-
-| C function | Purpose |
+| Function | Use |
 | --- | --- |
-| `bobcat_sip40_seal` | With k > 40, append 40 tag bits to k − 40 payload bits, then whiten the k bits. Supply n, k, a 32-bit frame ID and two 16-byte keys. |
-| `bobcat_sip40_open` | Use the same parameters to verify. The payload may overlap the input frame in either direction. Rejection leaves the output unchanged. Pass a null payload pointer for verification only. |
-| `bobcat_boxplus_q4_i8` | Combine two independent soft bits into evidence about their XOR. For example, +8 and +8 give +3. |
-| `bobcat_boxplus_q4_array` | Apply the same operation to corresponding elements of two signed arrays. |
-| `bobcat_combine_xor_q4` | Use a known packed partner to sign-correct XOR observations. Add optional direct readings and rescale the whole array if its peak exceeds 60. |
-| `bobcat_glare_filter_q4` | Map signed 16-bit Q3 samples to Q4 readings. Attenuate magnitudes above 96 and erase magnitudes above 192 or positions marked in the packed saturation mask. |
-| `bobcat_glare_filter_quads224_q4` | Spatial `2×2`-quad Bayesian glare filter over up to 56 quads (`4 ≤ valid_symbols ≤ 224`, multiple of four, cyclic partial-tile padding) mapping signed 16-bit Q3 samples and an optional LSB-first packed saturation mask `sat_lsb` (`ceil(valid_symbols/8)` bytes) to symmetric-rounded Q4 readings (`bobcat::filter_quads` in C++). |
+| `bobcat_boxplus_q4_i8`, `bobcat_boxplus_q4_array` | Combine independent readings into evidence about their XOR. |
+| `bobcat_combine_xor_q4` | Combine direct target readings with an XOR observation and a known packed partner codeword. |
+| `bobcat_glare_filter_q4` | Convert signed Q3 raw samples and an optional packed saturation mask to Q4. |
+| `bobcat_glare_filter_quads224_q4` | Process groups of four samples, with 4–224 valid symbols in multiples of four. |
+| `bobcat_sip40_seal`, `bobcat_sip40_open` | Whiten and tag a message, then check and recover it. Use `k > 40` and exactly `k − 40` payload bits. |
 
-## Optional modules
+Boxplus and XOR array output may exactly alias either Q4 input. Partial overlap and overlap with the packed partner are invalid. Keep glare output separate from the raw readings and mask.
 
-For 64-frame batch decoding, incremental redundancy, an outer Reed–Solomon code or GPU acceleration, see [CUDA and companions](CUDA_AND_COMPANIONS.md). These four switches default to `OFF`. CPU Int4 and CUDA packed input use different nibble conventions. See [batch timings](../BENCHMARKS.md#batch-and-gpu-throughput) for what each measurement includes. The separate [standards library](SOFT_DECISION.md) builds by default and is optional for every Bit-FEC example here.
-
-## Other languages
-
-[Python](../bindings/python/README.md), [Rust](../bindings/rust/README.md) and [Go](../bindings/go/README.md) provide reusable scratch and Sip40 helpers. The [WebAssembly declarations](../bindings/wasm/bobcat.d.ts) describe the JavaScript interface.
-
-[Wire and search equations](math/08-general-bit-fec-and-list-search.md) · [Memory layout](../code_math.md) · [Companion guide](SOFT_DECISION.md)
+With Sip40, agree on `n`, `k`, a 32-bit frame ID and two 16-byte keys. Seal before encoding, verify candidates, then open the accepted frame. Whitened bytes are still application data. Treat the 40-bit check and the protocol’s confidentiality requirements separately.

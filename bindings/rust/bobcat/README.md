@@ -1,78 +1,71 @@
-# `purrfec-bobcat` — Safe Rust Bindings for Bobcat 2.0.0
+# purrfec-bobcat · Safe Rust API for Bobcat 2.0.0
 
-Add `purrfec-bobcat` to your `Cargo.toml` and import `purrfec_bobcat` in Rust code.
+Add the package to your application and import it as `purrfec_bobcat`. This example selects the bit API alone. Omit `default-features = false` to include the optional standards codecs.
 
-## Bit frames
+```toml
+[dependencies]
+purrfec-bobcat = { version = "2.0.0", default-features = false }
+```
 
-Choose 1 ≤ k_bits ≤ n_bits ≤ 65,536 and pack the message low bit first. Give the decoder one Q4 `i8` reading per wire bit. Positive favors zero, negative favors one and zero means erasure.
+## Recover a 12-bit message
 
-The `BOBCAT_2.0` decoder reuses 64-byte-aligned `FecScratch` storage. Choose 32 KiB (`DecodeOpts::new().low_ram_32k()`), 8 KiB clean-link pre-pass (`DecodeOpts::new().greedy_only()`), or 512 KiB and keep one scratch area per active call.
-
-For a fixed shape, check `wire_fingerprint(n_bits, k_bits)` and create a reusable `FecPlan::new(n_bits, k_bits)?`. The plan and scratch allocate aligned storage when constructed. The plan’s `encode` and `decode_soft` methods reuse that storage and write into caller buffers.
-
-### Authenticated soft decode with `Sip40` or custom verifier
-
-The fixed keys below are for testing. The 27 payload bytes and five tag bytes fill the 256 message bits.
+The example sends two packed bytes in a 24-bit frame and erases one reading. A loopback check compares with the original bytes. Use a packet check at a real receiver.
 
 ```rust
-use purrfec_bobcat::{
-    decode_soft, encode, sip40_open, sip40_seal, DecodeOpts, FecScratch, Sip40Params,
-};
+use purrfec_bobcat::{DecodeOpts, FecPlan, FecScratch, Result};
 
-fn main() -> purrfec_bobcat::Result<()> {
-    let (n_bits, k_bits) = (512, 256);
-    let mac_key = [0x11u8; 16];
-    let wht_key = [0x77u8; 16];
-    let payload = [0xA5u8; 27]; // 216 payload bits = 256 - 40-bit Sip40 tag
-
-    let mut framed = [0u8; 32];
-    sip40_seal(n_bits, k_bits, 1, &mac_key, &wht_key, &payload, &mut framed)?;
-
-    let mut codeword = [0u8; 64];
-    encode(n_bits, k_bits, &framed, &mut codeword)?;
-
-    let mut llr = [0i8; 512];
-    for i in 0..512 {
-        let bit = (codeword[i >> 3] >> (i & 7)) & 1;
-        llr[i] = if bit != 0 { -22 } else { 22 };
+fn main() -> Result<()> {
+    let plan = FecPlan::new(24, 12)?;
+    let message = [0x65, 0x0b];
+    let mut wire = [0u8; 3];
+    plan.encode(&message, &mut wire)?;
+    let mut channel = [0i16; 24];
+    for (i, sample) in channel.iter_mut().enumerate() {
+        let bit = (wire[i >> 3] >> (i & 7)) & 1;
+        *sample = if bit == 0 { 384 } else { -384 };
     }
-    llr[7] = -llr[7];
-    llr[129] = 0; // erasure
-
-    let mut scratch = FecScratch::l2_512k()?;
-    let mut dec_framed = [0u8; 32];
-    let sip = Sip40Params::new(n_bits, 1, &mac_key, &wht_key);
-    let diag = decode_soft(
-        n_bits,
-        k_bits,
-        &llr,
-        &DecodeOpts::new().with_sip40(sip),
-        &mut scratch,
-        &mut dec_framed,
+    channel[7] = 0;
+    let opts = DecodeOpts::new().low_ram_32k();
+    let mut scratch = FecScratch::l1_32k()?;
+    let mut out = [0u8; 2];
+    let diag = plan.decode_soft_q8_with(
+        &channel, &opts,
+        |candidate, bits| bits == 12 && candidate == message,
+        &mut scratch, &mut out,
     )?;
     assert!(diag.is_verified());
-
-    let mut dec_payload = [0u8; 27];
-    sip40_open(n_bits, k_bits, 1, &mac_key, &wht_key, &dec_framed, &mut dec_payload)?;
-    assert_eq!(dec_payload, payload);
+    assert_eq!(out, message);
     Ok(())
 }
 ```
 
-For application-defined CRC, MAC, or header checks, pass a Rust closure to `decode_soft_with` or `decode_hard_with` and leave Sip40 unset. On any rejection or error, `msg_out` is guaranteed untouched.
+`FecPlan::new` and `FecScratch` allocate aligned storage. Keep them for repeated calls. Query `plan.info()?` for the engine, wire ID, fingerprint and three scratch sizes. Use `wire_fingerprint(n, k)` to compare configured shapes.
 
-### Layer-2 channel helpers
+| Input | Packet verifier closure | Keyed or explicit options |
+| --- | --- | --- |
+| `&[i8]` Q4 | `decode_soft_with` | `decode_soft` |
+| `&[i16]` Q8 | `decode_soft_q8_with` | `decode_soft_q8` |
+| `&[u8]` hard input | `decode_hard_with` | `decode_hard` |
 
-| Function | Purpose |
+The soft calls are available as plan methods and free functions. The hard calls take dimensions directly. Packed arrays start at the low bit and use `packed_bytes(bits)` bytes. Q4 uses 8 times the natural log odds of zero and Q8 uses 128. Zero marks an erasure.
+
+## Control delivery
+
+`DecodeOpts::new()` selects DEEP and up to 64 candidate checks. Use `with_effort`, `with_max_verify_calls` and `with_known_bits(mask, bits)` to bound work and pin message positions. An error leaves the caller’s output unchanged. `FecDiag` reports `verify_calls()`, `effort_used()` and `isa_used()`.
+
+| Decoder setting | Matching storage |
 | --- | --- |
-| `boxplus_q4_i8`, `boxplus_q4_array` | Combine two readings into evidence about their XOR |
-| `combine_xor_q4` | Combine direct readings with an XOR relay and a known partner word |
-| `glare_filter_q4` | Convert Q3 `i16` samples to Q4 `i8` readings and suppress saturated observations |
-| `glare_filter_quads224_q4` | Spatial `2×2`-quad Bayesian Q3 `i16` → Q4 `i8` glare filter over `4..=224` symbols in complete groups of four |
-| `sip40_seal`, `sip40_open`, `sip40_verify` | Whiten a frame and generate or check its 40-bit SipHash-2-4 tag |
+| Default | `FecScratch::l2_512k()?` |
+| `low_ram_32k()` | `FecScratch::l1_32k()?` |
+| `greedy_only()` | `FecScratch::greedy_8k()?` |
+| Exact size | `FecScratch::for_params(n, k, effort, flags)?` |
 
-## Companion classical standards (`soft_decision`)
+Choose either a verifier closure or `with_sip40(Sip40Params::new(n, id, &mac, &whiten))`. With Sip40, reserve 40 message bits for the tag. Call `sip40_seal` before encoding and `sip40_open` after successful decode. Keep keys alive while the options borrow them. `allow_unverified()` explicitly permits an unchecked estimate. Inspect `is_unverified_best()` before using it.
 
-The default `soft-decision` feature exposes the 67-export `BOBCAT_2.0` library through `purrfec_bobcat::soft_decision`. Use `Context`, `Plan` and `Workspace` for standard formats including Reed–Solomon, Golay, Viterbi, LDPC, BLE, RFID and QR.
+The [channel helpers](../../../docs/USAGE.md#channel-and-framing-helpers) include `boxplus_q4_array`, `combine_xor_q4` and both glare filters.
 
-Set `default-features = false` to compile and link only the standalone `26`-symbol `BOBCAT_2.0` core.
+## Decode a standard format
+
+With the `soft-decision` feature use `purrfec_bobcat::soft_decision`. Create a `Context`, choose a `PlanSpec` such as `PlanSpec::rs1b(&params, words)` and call `Plan::new(&ctx, &spec)`. Allocate `plan.new_workspace()?` per worker. Follow the [standards conventions](../../../docs/SOFT_DECISION.md) for high-bit-first observations, verification policy and output sizes.
+
+The [workspace guide](../README.md) covers building and testing both feature sets.

@@ -26,7 +26,9 @@ Lean checks 95 statements across eleven proof modules. Each applies to the defin
 | What does product distance imply? How do QR blocks interleave? | [TPC](../../proofs/bobcat_bounds/BobcatBounds/TPC.lean) 67–71 | [TPC and QR](07-tpc-and-qr-model2.md) |
 | How do dispatch, workspace limits, cyclic parity, fixed-point tables and whitening work? | [Unified](../../proofs/bobcat_bounds/BobcatBounds/Unified.lean) 72–95 | [Model and scope](../../proofs/bobcat_bounds/README.md#which-unified-codec-properties-are-checked) |
 
-Statement 72 relates the model’s seven regions to its priority function. Tag `5` groups nonboundary shapes at lengths 641–2,048 with `k ≤ 256`. The [compiled selector](../../src/fec/internal.hpp) also tests `3k ≤ n` before using the extended trellis. See [frame selection](08-general-bit-fec-and-list-search.md#frame-selection) for the implementation.
+Statement 72 relates `wireFamily` and `wireRegion` **inside the Lean model**. For example, `(700,250)` belongs to model region 5, but fails `3k ≤ n` and takes Rates in [C++](../../src/fec/detail/fec_wire_v2.hpp). At `(4096,256)` the compiled family is Trellis. Statements 76–77 bound the model’s `scratchRequest`. Use [`bobcat_scratch_bytes`](../../src/fec/api.cpp) for actual storage and the [dispatch table](../DISPATCH_TABLE.md) for the compiled cases.
+
+The [audit](../../proofs/bobcat_bounds/AxiomAudit.lean) also checks 61 concrete witnesses. They instantiate selected propositions and contribute no additional public theorems.
 
 ## 2. What does a decoding theorem establish?
 
@@ -54,7 +56,7 @@ Statement 48 proves independence of contiguous Mode S erasure columns through le
 
 Statement 46 uses the sum of the weakest $`q+1`$ pivot magnitudes. A word outside a complete order-$`q`$ search must pay at least that much.
 
-Equality can establish a minimum. Uniqueness needs a strict bound and no visited tie.
+A visited minimum at or below that bound is globally optimal. The [OSD decoder](../../src/soft_decision/osd/engine.cpp#L1502) requires a strict inequality and no visited tie to certify uniqueness before exhausting the search.
 
 Statement 65 concerns an upper bound on the **mass** of unvisited alternatives. That is a different question.
 

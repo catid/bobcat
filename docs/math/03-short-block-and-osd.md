@@ -4,7 +4,7 @@
 
 A QR format strip has 32 possible messages. An M17 Golay word has 4,096. A POCSAG word has 2,097,152.
 
-How much of that search can we share?
+In the [standards API](../../include/bobcat/soft_decision.h), the first chronological bit occupies mask `0x80`. In the integer `coset_mask`, bit `i` selects chronological position `i`. For example, mask 1 selects the high bit of the first packed byte.
 
 All three use the same objective. After undoing any fixed mask, choose a legal word $`c`$ with minimum disagreement cost
 
@@ -172,7 +172,9 @@ M17, POCSAG31, POCSAG32 and QR format contain the complement of every word. For 
 
 The half-space alone restricts the soft search to that half of the codebook. With polarity invariance the decoder identifies the complement pair and returns its zero-leading representative. The soft report marks an inverted winner with `BOBCAT_V_POLARITY_FLIPPED`.
 
-Other profiles can search both signs explicitly. The soft decoder merges the lists and includes excess entries in the analytic tail. The half-space flag is illegal for these profiles.
+Searching both polarities counts as two looks per alignment, including a single call. The [null prior adjustment](01-verification-and-vtc.md#5-when-is-erasure-cheaper-than-choosing) depends on complement symmetry.
+
+Profiles without complement symmetry can search both signs explicitly. The soft decoder merges the lists and includes excess entries in the analytic tail. The half-space flag is illegal for these profiles.
 
 The hard decoder has no orientation flag. For profiles without complement symmetry it tries both orientations when requested, preferring fewer corrections and rejecting equal counts.
 
@@ -222,7 +224,7 @@ Within a fixed-weight reflected Gray ordering, adjacent choices drop one row and
 | --- | --- | --- | ---: | ---: |
 | `QR1H` | 208, 72 | RS(26,9) | 2,629 | 62,269 |
 | `QR2H` | 352, 128 | RS(44,16) | 8,257 | Unavailable |
-| `EBCH128` | 128, 64 | Extended BCH | 2,081 | 43,745 |
+| `EBCH128` | 128, 64 | eBCH | 2,081 | 43,745 |
 | `IL2P15` | 120, 104 | RS(15,13) | 5,461 | Unavailable |
 
 The three RS images use `0x11d`, `fcr = 0` and `prim = 1`.

@@ -143,15 +143,15 @@ If no trial produces a valid line, keep the line slice and send zero advice. The
 | $`\alpha_h`$, numerator over 8 | 2, 3, 4, 4, 5, 5, 6, 6 | 6, 6, 7, 7, 7, 7, 7, 7 |
 | $`\beta_h`$, Q5 units | 12, 16, 20, 24, 28, 32, 36, 40 | 44, 48, 52, 56, 60, 64, 64, 64 |
 
-After either direction the decoder considers both the hard result and the signs of $`C+W'`$. After columns it can also try up to two algebraic row-and-column sweeps on that slice. It retains at most eight distinct valid squares, preferring CRC success, then lower channel cost, then byte order when the list fills.
+After rows, test the hard square and the signs of $`C+W'`$. After columns, a valid hard square passing the systematic and CRC checks can stop the iterations immediately. Otherwise test the composite signs and, if needed, try up to two algebraic row-and-column sweeps. It retains at most eight distinct valid squares, preferring CRC success, then lower channel cost, then byte order when the list fills.
 
 A CRC failure can stay on the list but cannot win. The reported trial count is $`1+Hn2^b`$ for $`H`$ completed half-iterations. That counts line trials, including repeated outcomes.
 
 ## 4. How much weight can unseen squares have?
 
-Every candidate must pass syndrome, parity and re-encoding, plus CRC on the CRC profiles. The score uses the original Q8 readings and prior $`2^{-k^2}`$ even with a CRC. The reported residual rank is zero.
+The decoder re-encodes each retained square and flags any CRC failure. Only a square that passes all required checks can win. Both analytic bounds use the lowest-cost passing square, even if a cheaper square failed CRC. The score uses the original Q8 readings and prior $`2^{-k^2}`$ even with a CRC. The reported residual rank is zero.
 
-The analytic path first tries a **binary-rank bound**. For a leading square $`w`$, define the Q8 log-weight change on flipping position $`i`$ by $`d_i=(2w_i-1)\ell_i`$. For each of six thresholds $`t`$ with precomputed Q16 constant $`K_t`$, bound relative rival log-mass by
+The analytic path first tries a **binary-rank bound**. For the first passing square $`w`$, define the Q8 log-weight change on flipping position $`i`$ by $`d_i=(2w_i-1)\ell_i`$. For each of six thresholds $`t`$ with precomputed Q16 constant $`K_t`$, bound relative rival log-mass by
 
 ```math
 U=\min_t\left(K_t+256\sum_i\max(0,d_i+t)\right).

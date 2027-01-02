@@ -128,11 +128,11 @@ For ordinary RS, pass an empty erasure span or one byte per wire symbol, `00` fo
 
 A trial's *additional* erasures only affect its algebraic search. They do not erase inconvenient evidence from final scoring.
 
-Both Chase modes can take a shortcut in analytic mode. Try the hard slice with the declared erasures and bound the total weight of all competing words.
+Both Chase modes can take an [analytic shortcut](../../src/soft_decision/rs1b/soft.cpp#L793). With no declared erasures and zero syndromes, the hard word already belongs to the code. The decoder credits `BOBCAT_CHECK_REENCODE` without regenerating parity. Otherwise it tries algebraic decoding with the declared erasures. In either case it must bound the mass of competing words before accepting.
 
 If the single candidate passes verification, the report has `trials = 1`, `kind = BOBCAT_SOFT_LIST_CONFIRMED` and `second_metric = INT64_MAX`. The sentinel means no explicit runner-up was scored.
 
-Otherwise the decoder ranks available bytes by their weakest bit magnitude, breaking ties by original position. Write $`a=r-e`$ for the remaining erasure budget.
+Otherwise the decoder retains up to 30 available bytes in order of increasing weakest-bit magnitude. Equal byte scores favor the earlier wire byte. Within a byte, the first bit attaining the minimum wins. Write $`a=r-e`$ for the remaining erasure budget.
 
 One **trial** means one algebraic input. Several trials can yield the same corrected word.
 

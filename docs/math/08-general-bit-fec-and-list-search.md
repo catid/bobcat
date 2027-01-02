@@ -1,177 +1,244 @@
 # General bit FEC and list search
 
-[Overview](../../math.md) · [API](../USAGE.md) · [Scratch layouts](../../code_math.md#bit-fec-scratch-layout) · [SIMD](../../simd_details.md#bit-fec-kernels) · [product codes and QR](07-tpc-and-qr-model2.md)
+[Bobcat 2.0.0](../../math.md) · [Exact dispatch](../DISPATCH_TABLE.md) · [Source map](../../code_math.md) · [SIMD kernels](../../simd_details.md) · [Chapter index](../../math_details.md)
 
-This chapter follows the 23-export `libbobcat` in Bobcat 2.0.0. The transmitter knows $`(n,k)`$ and the message. The receiver additionally knows a channel observation, optional message constraints and a rule for accepting a complete candidate.
-
-## Likelihood and quantization
-
-Assume the channel measurements are conditionally independent given the transmitted bits. For a fixed observation let $`L_i`$ be the natural log of the likelihood for zero divided by the likelihood for one. Let $`h_i=\mathbf1[L_i\lt0]`$. The log-likelihood lost when selecting $`c`$ instead of the best unconstrained word is
-
-```math
-\log\frac{p(y\mid h)}{p(y\mid c)}
-=\sum_i\log\frac{p(y_i\mid h_i)}{p(y_i\mid c_i)}
-=\sum_{i:h_i\ne c_i}\lvert L_i\rvert .
-```
-
-The [API](../../include/bobcat/bobcat.h#L19-L36) takes Q4 signed bytes $`q_i`$ in units of 1/8 nat. Use nearest rounding and symmetric clipping, treating −128 as −127. The [hard entry](../../src/fec/api.cpp#L872-L879) supplies ±32 for an ordinary single block. Equal strengths reduce the criterion to Hamming distance. For optical `2×2` sensor quads ($`4 \le m \le 224`$, $`m \equiv 0 \pmod 4`$), `bobcat_glare_filter_quads224_q4` estimates a local halo pedestal and semi-IQR contrast scale from signed 16-bit Q3 samples (zeroing positions flagged in the optional LSB-first packed saturation mask `sat_lsb`, with cyclic partial-tile padding) and rounds symmetrically to signed Q4 readings.
-
-For two fixed words $`c,d`$, subtract their log-likelihoods before taking absolute values. The difference is $`\sum_i(d_i-c_i)L_i`$. Write $`L_{\max}=127/8`$. The triangle inequality gives
-
-```math
-\left|\sum_i(d_i-c_i)(L_i-q_i/8)\right|
-\le \frac{d_H(c,d)}{16}
-+\sum_{i:c_i\ne d_i}\max(0,\lvert L_i\rvert-L_{\max}).
-```
-
-A strict lead greater than this bound survives input quantization. The bound says nothing about a candidate discarded by a search limit. Subsequent normalization, scaling and clipping can change a metric again.
+A soft receiver asks which words fit the observations and which messages the application will accept. Fwht can score every message. Trellis and graph searches use bounded lists.
 
 ## Frame selection
 
-| Dimensions in bits | Transmitted code |
-| --- | --- |
-| `k = n`, `k = 1` or `k = n − 1` at any length | Identity, repetition or single parity. Single parity uses short search through 32 bits and Wagner search above 32. |
-| Other shapes through 96 | Algebraically generated extended BCH or a small simplex, balanced-check or systematic construction |
-| 97–640 | Tail-biting convolutional code with memory 7, 9, 10, 11 or 12 |
-| 641–2,048 with `k ≤ 256` and `3k ≤ n` | Memory-12 extended tail-biting code with four or eight outputs per step |
-| 2,049–65,536 with `2 ≤ k ≤ 160` and `10k < n` | Folded linear code through 16 message bits, then a terminated memory-10 trellis |
-| Mid-block routes and fixed profiles | Lift-32 low rate, shortened half rate, high rate or fixed short parity. 2,048/1,024 uses lift 64. |
-| Remaining `ldpc::tight` shapes | Polynomial checks including BCH, or 16-layer high-rate QC-LDPC |
-| Other 641–65,536 | Lifted QC-LDPC including five-hub girth-eight graphs, native nine-hub half rate and multi-rate graphs, with partitioning as fallback |
+Write $`p=n-k`$. Wire position $`j`$ is bit $`j\bmod8`$ of byte $`\lfloor j/8\rfloor`$. The unused high bits of the last byte are zero on output. Information order and transmitted position need not coincide.
 
-Read the rows in order. Native nine-hub half-rate frames never satisfy `ldpc::tight`. The [block selection rules](../../CODE_MANIFEST.md#block-selection) give the exceptions and exact high-rate tests.
+[`classify`](../../src/fec/detail/fec_wire_v2.hpp) takes the first applicable case. After checking dimensions, take identity, repetition and single parity in that order. Apply the remaining tests in order.
 
-## Constructing the short code
-
-For $`2\le k\lt n\le96`$, let $`p=n-k`$. Both endpoints must agree on the wire fingerprint. Rebuild cached plans when switching builds. The [generator](../../src/fec/fec_short_wire.hpp) uses systematic coordinates in wire order for the following families, after handling single parity.
-
-- For two bits at length 4 or at least 7, and three bits at length at least 8, repeat the nonzero generator columns in order. At length 4 the two rows have supports {0, 2} and {1, 2, 3}. The nonzero weights are 2, 3 and 3.
-- With two through six check bits and length at least two to the power of the check count, distribute check columns evenly over all nonzero syndromes. Reserve one copy of the identity for the check positions. This minimizes the number of equal column pairs.
-- For selected dimensions through length 32, the [selector and parity rows](../../src/fec/api.cpp) use 854 bytes plus 128 bytes of binary BCH check columns. Each nonzero entry selects the first k rows of a systematic parent and the low p parity columns. Removing information rows and their coordinates shortens the parent. Removing parity coordinates punctures it.
-
-### BCH construction for the remaining dimensions
-
-| Length | Field degree | Primitive polynomial mask |
-| --- | ---: | --- |
-| Through 8 | 3 | `0x0b` |
-| 9–16 | 4 | `0x13` |
-| 17–32 | 5 | `0x25` |
-| 33–64 | 6 | `0x43` |
-| 65–96 | 7 | `0x83` |
-
-Let $`d`$ be the field degree above. Unless $`p=d`$ and $`n\lt 2^d`$ (an exact Hamming boundary such as $`(7,4)`$ or $`(15,11)`$), start with an all-ones parity row. Let $`a`$ be the field generator of order $`Q=2^d-1`$. Visit odd exponents $`e=1,3,5,\ldots,Q-2`$ in order, skipping any exponent already visited by repeated doubling modulo $`Q`$.
-
-For each new orbit, expand the field entries $`a^{ej}`$ on the ordinary retained columns $`0\le j\lt\min(n,Q)`$. The extension column, if present, has zero in these power rows.
-
-For an orbit of size $`c`$, try binary coordinates 0 through $`c-1`$ in order, starting at the low bit. Reduce each row against the independent rows in discovery order. The rightmost nonzero coordinate of each surviving row becomes its pivot.
-
-It stops at rank $`p`$. If necessary it tries unit rows in increasing column order. These span the entire binary space. When included, the overall parity constraint persists under row operations.
-
-Read nonpivot columns in ascending order, then the chosen pivot columns in descending column order. In these coordinates the matrix is $`H=[A\ I_p]`$. For a column message $`u`$,
+1. Use Fwht if $`k\le16`$.
+2. Use Algebraic if $`n\le96`$ or $`p\lt p_{\rm alg}(n)`$.
+3. Use Trellis if $`n\le N_{\rm tr}=640`$ or if both $`k\le256`$ and $`3k\le n`$.
+4. Use High through the inclusive parity limit and Rates above it.
 
 ```math
-H\begin{pmatrix}u\\z\end{pmatrix}=Au+z=0
-\quad\Longrightarrow\quad z=Au .
+p_{\rm alg}(n)=
+\begin{cases}
+41\quad\text{if }n\le640,\\
+65\quad\text{if }640\lt n\le3072,\\
+80\quad\text{if }3072\lt n\le8192,\\
+96\quad\text{if }8192\lt n\le32768,\\
+112\quad\text{if }32768\lt n,
+\end{cases}
+\qquad
+p_{\rm High,max}(n)=
+\begin{cases}
+\lceil n/5\rceil\quad\text{if }n\le1024,\\
+\lfloor n/8\rfloor-1\quad\text{if }1024\lt n\le2048,\\
+\lfloor(n+7)/16\rfloor\quad\text{if }n\gt2048.
+\end{cases}
 ```
 
-Thus XORing the precomputed contributions of set information bits generates all check bits. The coordinate permutation followed by the local stride puts each bit on the wire. The construction gives dimension $`k`$ without promising a particular designed distance for every truncation.
+For example, at $`n=2048`$ the High interval is $`65\le p\le255`$. At $`n=2049`$ it is $`65\le p\le128`$. The long rule rounds an exact half down. The [interval oracle](../../tests/fec/test_v2_2billion_dispatch.cpp) checks the classifier independently by filling ranges in reverse priority.
 
-The [polynomial implementation](../../src/fec/fec_short_wire.hpp) handles the BCH case from nine bits up. It combines complete cyclotomic cosets into a generator polynomial, computes remainders of monomials and uses elimination for residual constraints. This avoids a table of generator matrices for every shape.
+## Likelihood and quantization
 
-### Recovering a short word
+For independent readings define $`L_j=\ln(P_j(0)/P_j(1))`$. Up to constants independent of the candidate, the negative log likelihood equals the sum of the magnitudes at disagreements. A hard input gives $`+32`$ for zero and $`-32`$ for one. A Q4 byte represents $`8L_j`$, normalized to the symmetric range $`[-127,127]`$. For unit-amplitude BPSK with Gaussian variance $`\sigma^2`$, that gives $`16y_j/\sigma^2`$ before rounding.
 
-Split $`u`$ into pinned and free positions. The fixed contribution $`A_Pu_P`$ shifts the parity observations by a known XOR, implemented by reversing the corresponding signs. The remaining decoder handles a linear code in the free positions. It restores the fixed bits before calling the verifier.
-
-Through 32 bits, [exact ML](../../src/fec/detail/fec_short32_ml.inl) can use a four-octad Walsh trellis at (32, 16) with up to three pins. The general route scores the entire codebook with up to eight free bits. Above eight, a reliable independent basis provides a lower bound for every extension of a flip set. The decoder prunes an extension when the accumulated cost cannot improve the first word.
-
-For $`33\le n\le 96`$, the [clean shortcut](../../src/fec/detail/fec_ebch_bma.inl#L1938-L1999) checks parity and requires unambiguous observations. With no free positions only the pinned message remains. For non-greedy calls the [specialized searches](../../src/fec/detail/fec_short_fast.inl) include a locator for 7, 13, 19 or 25 checks through length 64 and 8, 15, 22 or 29 checks above 64, plus an unmasked Walsh search at (96, 11). In the general search with at most 13 free positions a [Gray traversal](../../src/fec/detail/fec_ebch_bma.inl#L1889-L1933) changes one generator row per step, scoring the whole free codebook.
-
-Otherwise the decoder picks reliable independent coordinates and expresses the rest as XORs of that basis. Suppose a tentative word has projected residual $`t`$ on $`s`$ extra coordinates. If changing basis position $`i`$ changes the projection by $`a_i`$, two partial choices $`I,J`$ satisfy this projection exactly when
+A Q8 word represents $`128L_j`$. [`bf::select_scale`](../../src/fec/detail/fec_bf_rescale.inl) takes the largest absolute input $`M`$ using widened magnitudes. It compares against thresholds to implement a clipped base-two exponent. For $`1\le M\le30720`$ an equivalent integer expression uses the count of leading zeros in a 32-bit word.
 
 ```math
-\bigoplus_{i\in I}a_i=t\oplus\bigoplus_{j\in J}a_j .
+s=\mathrm{clamp}\!\left(31-\mathrm{clz}_{32}
+ \left(\left\lfloor\frac{30720}{M}\right\rfloor\right),4,10\right).
 ```
 
-Box-and-Match indexes one side by that label and probes with the other. Two pairs can cover four changes. A projected match still needs full scoring. The [bounded implementation](../../src/fec/detail/fec_ebch_bma.inl) uses up to 11 label bits (`2,048` buckets) on the initial basis and ten on perturbed bases. The pool holds 1,816 entries if $`k_{\rm free}+p\le64`$ and 1,760 otherwise. The [pass schedule](../../src/fec/detail/fec_tu_body.inl) combines ordered statistics with Box-and-Match inside 32 KiB. Through length 64, DEEP can use the initial basis and seven perturbations with 72 list slots. Above 64 it can use nine perturbations with 64 slots. The callback budget remains at most 64.
+At zero or above 30720 use 4. The code never needs to evaluate a leading-zero count on zero. The numerator is $`120\cdot256`$. A scale of 8 leaves the integer unchanged before clipping.
 
-For a single proposal, let $`b`$ be the initial discrepancy on the pivot coordinates alone and $`d_1\le d_2\le\cdots`$ the nonnegative costs of reversing its independent positions. After all choices through order $`r`$ have been scored, every unseen word reverses at least $`r+1`$ such positions. Its discrepancy is at least
+| Peak | 0 | 1–30 | 31–60 | 61–120 | 121–240 | 241–480 | 481–960 | 961–32768 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| $`s`$ | 4 | 10 | 9 | 8 | 7 | 6 | 5 | 4 |
+
+Map −32768 to −32767. For $`s\ge8`$ multiply by $`2^{s-8}`$. Otherwise divide by $`2^{8-s}`$ and round to nearest with exact halves away from zero. Finally clip symmetrically to 127. The implied unit is now $`2^{s-1}L_j`$. For example, at $`M=480`$ the divisor is four, so $`-6`$ maps to $`-2`$ and $`+1`$ to zero. Greedy Q8 forces $`s=8`$ so a small nonzero sign survives. The identity and repetition routines in [`api.cpp`](../../src/fec/api.cpp) consume the full symmetric samples directly.
+
+Write $`h_j=[q_j\lt0]`$. For the working samples,
 
 ```math
-b+\sum_{j=1}^{r+1}d_j.
+D(c)=\sum_j \lvert q_j\rvert[c_j\ne h_j],\qquad
+C(c)=\sum_j q_j(-1)^{c_j}=\sum_j\lvert q_j\rvert-2D(c).
 ```
 
-Use this bound on the initial unperturbed basis after order one or two. A unique minimum strictly below the bound is optimal for the quantized observations. Ties continue through the list search. The third order starts with a prefix of 18 or 24 slots; when the four cheapest pivot changes exceed the incumbent, every remaining triple contains a pivot beyond the prefix, and checking up to 256 qualifying triples on a single 64-bit parity word certifies optimality without changing the fallback list order.
+Rounding can create ties. Exact ranking below refers to this integer metric. Repeated positions with the same transmitted bit contribute through their signed sum to $`C`$. The transform, trellis and rate matcher each define their own map from observations to positions.
 
-## Tail biting
+## The three boundaries
 
-For lengths 97–640 the [memory selector](../../src/fec/detail/fec_tbcc_wire.hpp) first tests the redundancy `p = n − k`. It starts at 9 if `p ≤ 40`. Otherwise it uses 7 through length 112, 9 through 160, 10 through 256 when `3k ≤ n` or `3k ≥ 2n`, 11 for the other lengths through 384 and 12 above that. The anchored construction forces memory 12 for `p ≤ 24` or `n ≤ 160 and p ≤ 32`, and if the initial rank solve fails.
+**Identity.** Slice signs and insert known values. With a verifier and ordinary search, keep the six least reliable free positions or all free positions if fewer. Sort the resulting at most 64 assignments by added cost. This list covers a subcube of messages and need not contain every global runner-up.
 
-At each step the encoder shifts in one bit and takes binary inner products with generator masks. It starts from the last register contents so the path closes. A puncture accumulator and a coprime stride distribute the transmitted outputs. For low rates the wire repeats a prefix. The receiver solves linear equations for the entering state and checks closure, the extra legs and the outer constraints. The [soft decoder](../../src/fec/detail/fec_tbcc.inl) can rank circular paths using bidirectional wrap-around Viterbi search (WAVA). The high-rate parity-list branch instead solves for a reliable basis and tries ordered-statistics decoding (OSD).
+**Repetition.** The only correlations are $`\sum_j q_j`$ and its negative. Accumulate in 64 bits. A tie tries zero first. A known message bit leaves one choice. Greedy requires nonzero, consistent readings.
 
-When the [short trellis wire](../../src/fec/detail/fec_tbcc_wire.hpp) repeats at $`n \ge 224`$, the [branch metric](../../src/fec/detail/fec_tbcc.inl) accumulates the signed readings for each position before clipping. If the peak magnitude $`P`$ exceeds 61, a sum $`x`$ contributes the scaled value
+**Fast 2-State SPC.** Let $`d`$ be the coprime stride defined by [`stride_n`](../../src/fec/detail/fec_v2_short.hpp). Place message bit $`i`$ at $`id\bmod n`$ and the XOR check at $`kd\bmod n`$. Correct known data signs before computing parity $`S`$. A free coordinate includes the check position and excludes pinned information.
+
+Order the free costs $`w_i`$ by magnitude and then wire position. The first candidate keeps the slice if $`S=0`$ and changes the cheapest free coordinate otherwise. For a list of size $`L`$, keep only the first $`\min(L,U)`$ of the $`U`$ free coordinates. Why is this sufficient?
+
+* If a choice of odd size contains rank $`r\ge L`$, each singleton of rank below $`L`$ costs at most $`w_r`$.
+* For even size the choice costs at least $`w_0+w_r`$. The empty choice and the $`L-1`$ pairs joining rank zero to another retained rank cost no more.
+
+This proves sufficiency up to ties. For unmasked Q8 above 2048 bits, vector builds merge up to $`L`$ keys per span of up to 2048 readings. A discarded key already has $`L`$ predecessors in its own span. Add the span offset before comparing wire indices. All spans use the frame exponent.
+
+Let $`B_b`$ be a sorted list of partial choices with parity $`b`$, starting with cost zero in $`B_0`$ and an empty $`B_1`$. Update both lists simultaneously.
 
 ```math
-\mathrm{sgn}(x)\left\lfloor\frac{61\lvert x\rvert+\lfloor P/2\rfloor}{P}\right\rfloor .
+B'_b=\mathrm{first}_L\!\left(
+\mathrm{merge}\left(B_b,\ w_i+B_{1-b}\right)\right).
 ```
 
-The common scale preserves the sign symmetry of the quantizer and keeps branch costs bounded.
+[`offer_list`](../../src/fec/detail/fec_v2_spc.inl) keeps the unchanged entry first on equal cost. A 64-bit mask identifies retained coordinates. The maximum cost is $`64\cdot127=8128`$. The first entry of $`B_S`$ was already tried. A change at the parity position alone leaves the payload unchanged.
 
-At lengths 641 through 2,048, the [extended trellis](../../src/fec/internal.hpp) requires both $`k \le 256`$ and $`3k \le n`$. Its memory-12 encoder uses four outputs per step or eight when the frame exceeds four times the number of steps, including outer check bits. Each half of the eight-output branch label addresses a 16-entry metric table. The small decoder traces one window at a time, replaying the 32-step circular warm prefix first and then evaluating endpoints across odd circular cuts while preserving each lower effort's proposal prefix.
+## Walsh correlation
 
-## Folding long frames
+For each transmitted column $`g_j`$, bit $`c_j`$ is the parity of the intersection of that column with the message $`u`$. Thus
 
-For $`n \gt 2048`$, $`2 \le k \le 160`$ and $`10k \lt n`$, the [encoder](../../src/fec/detail/fec_rate_wire.hpp) cycles through nonzero columns up to ten payload bits and starts a 1,024-bit period with identity columns from eleven through sixteen, scored by Walsh correlation over folded observations. From 17 through 160 bits it appends six check bits through dimension 48 and eight thereafter, followed by ten zero-flush steps emitting eight bits per step.
+```math
+A_g=\sum_{j:g_j=g}q_j,\qquad
+C(u)=\sum_g A_g(-1)^{\langle u,g\rangle}.
+```
 
-Let $`L=8(k+r+10)`$ for the trellis with $`r`$ checks. When $`L\lt n\lt 2L-80`$, the partial second copy groups bits by output leg. The [receiver](../../src/fec/detail/fec_rate_decode.inl) adds each received copy to its original coordinate. Other lengths repeat the period in order.
+The butterfly $`(a,b)\mapsto(a+b,a-b)`$ evaluates one binary dimension. [`ranker`](../../src/fec/detail/fec_v2_fwht.inl) fixes the high bits of $`u`$ and absorbs their contribution as a sign before indexing by the low $`\min(k,12)`$ column bits. At $`k=16`$ this gives 16 transforms of 4096 bins. The absolute correlation is at most $`65536\cdot127=8{,}323{,}072`$, within signed 32-bit range.
 
-The full backward pass stores each state's winning successor and merge excess directly. The 32 KiB pass stores 1-bit decisions across at most 168 steps (`21,504` bytes) and reuses the metric buffers for unsigned 16-bit branch-pair weights (bounded by $`2 \times 249 \times 127 = 63246`$) and a 256-entry cache (`31,972` bytes total). Following both children along stored decisions until they merge during the ten forced zeros recovers the exact merge excess, so both memory modes visit and rank the same prefixes.
+At `(4,2)`, columns `1,2,3,2` give outputs $`u_0,u_1,u_0\oplus u_1,u_1`$. Short parents transpose a systematic parity map to get the generator columns. A complete simplex period lists all nonzero columns. The hashed mode begins with unit columns, and the prefix mode walks successive field powers in stride order. See the [exact mode tests](../DISPATCH_TABLE.md#generator-columns). The list admits only messages matching the known coordinates.
 
-## Shortened graphs and erasures
+## Algebraic checks
 
-At 1,024/552 the lift has 35 positions per column. The 16 data columns contain 560 coordinates. Fix the eight unused data positions to zero and distribute the 472 transmitted parity bits over the 560 parity coordinates. The last two columns are auxiliary variables. Byte permutation scatters adjacent transmitted erasures across the graph.
+Let $`H`$ have $`p`$ binary rows. A codeword has zero syndrome. A systematic form $`[A\ I_p]`$ therefore encodes $`u`$ as $`(u,Au)`$ up to a wire permutation. The [short builder](../../src/fec/detail/fec_v2_short_wire.inl) first checks for a tabulated parent, including Golay at `(24,12)`. That pair reaches the builder through Fwht. With few checks the builder can distribute columns over the nonzero vectors. If value $`a`$ occurs $`m_a`$ times, then
 
-For a binary parity matrix $`H`$, split the variables into observed positions $`O`$ and unknown positions $`U`$. The receiver solves $`H_U x_U=H_O x_O`$ over the binary field, including the punctures in $`U`$. Elimination keeps only the upper triangle in 64-column blocks. A contradictory row or missing pivot sends the original observations to the iterative decoder. A unique solution still needs the caller’s verification.
+```math
+A_1=0,\qquad A_2=\sum_{a\ne0}\binom{m_a}{2}.
+```
 
-At 1,024/552 the decoder carries its 35 active lanes across effort boundaries in a 6,160-byte checkpoint. On a stalled strong reception, the 32 KiB decoder reuses its workspace for two 512-column projections ordered by absolute posterior, trying orders zero through two on up to twelve free coordinates and scoring candidates against the channel observations. For high-rate graphs with a verifier, cumulative stage limits are 2, 14, 32 and 64 calls.
+Here $`A_i`$ counts words of weight $`i`$. Moving a column from a class of size $`b`$ to one of size $`a\le b-2`$ reduces the sum by $`b-a-1`$. This explains balancing when repeats are unavoidable.
 
-At 2,048/1,024 the graph has lift 64, and both memory modes use the same iteration schedules. At low rates, multiple readings of a repeated parity position contribute their sum, clipped symmetrically to 127.
+For the BCH construction, take $`d=\max(3,\lceil\log_2 n\rceil)`$ and a primitive element $`\alpha`$ from the degree-specific polynomial. For each odd exponent $`e`$ outside the doubling orbits already visited, expand $`\alpha^{ej}`$ into $`d`$ binary rows for $`0\le j\lt\min(n,2^d-1)`$. The extra coordinate, when present, has zero in those rows. Include overall parity first except at $`p=d`$ with $`n\lt2^d`$. Reduce independent rows to rank $`p`$, completing with unit rows if needed. The [dispatch table](../DISPATCH_TABLE.md#algebraic-parity) gives the pivot and position order.
 
-### Low rates through 2,048 bits
+### Solving on weak positions
 
-For $`k \gt 256`$ and $`n \le 2048`$, the low-rate branch applies if $`3k \le n`$ or if $`k = 257`$ and $`n \ge 768`$. The [encoder](../../src/fec/detail/low/graph.hpp) builds a single lifted graph with $`Z = 32`$, padding the last data column with fixed zeros and transmitting only the parity bits that fit. The accumulator closes through an auxiliary circulant of odd weight whose polynomial is invertible modulo $`x^{32}+1`$ (its 31st power supplies the inverse), with degree-3 and degree-4 extension rows for lower rates. The [layered decoder](../../src/fec/detail/low/light.hpp) counts physical received magnitudes once, uses column degree and belief magnitude for bounded restarts, and applies up to 128-column binary elimination scored on the transmitted coordinates.
+[`DualOsd`](../../src/fec/detail/fec_v2_alg.inl) takes independent columns in order of increasing magnitude, with pins last. Write the resulting basis as $`B`$. If $`F`$ is a choice of free positions to change from the pinned slice $`h`$, the forced pivot change is
 
-## Sparse checks
+```math
+z=B^{-1}Hh\ \oplus\ \bigoplus_{j\in F}B^{-1}H_j.
+```
 
-At 2,048/1,024 the lift is 64. The fixed [half-rate graphs](../../src/fec/detail/fec_graphs.inl) include five-hub girth-eight designs at 4,096/2,048 and 8,192/4,096. The native [nine-hub graphs](../../src/fec/detail/fec_ldpc_native_graphs.inl) (`p9_s16`) have 64 information and 64 parity columns at lifts 128, 256 and 512. The [multi-rate selector](../../src/fec/detail/fec_rate_wire.hpp) considers lifts up to 1,536 and can separate residue classes for 32 KiB scratch. If no graph fits, the [partition](../../src/fec/detail/fec_ldpc_wire.hpp) divides a period into systematic stripes with at most 2,048 bits per side.
+Reject a change at a pinned pivot. The incremental cost adds the free magnitudes and the magnitudes at set bits of $`z`$. Eight-pivot tables price a byte at a time. The search includes the empty choice, singles, and bounded groups up to size four. Nonnegative costs let a full list discard branches already too expensive.
 
-A lifted edge connects coordinate `a` in one check row to coordinate `(a + shift) mod Z` in a variable column. The encoder solves the auxiliary hub equations and sends a selected set of parity positions. The decoder removes the stored contribution from each belief before computing new signs and magnitudes. The output of a check depends on the other edges. One minimum suffices for most outputs and the second minimum determines the update to the least reliable input.
+| Effort | ULTRA_FAST | FAST | BALANCED | DEEP |
+| --- | ---: | ---: | ---: | ---: |
+| Nominal pair span | 68 | 80 | 88 | 96 |
+| Nominal fourth-index sum bound | 0 | 0 | 52 | 68 |
+| Verified budget for $`p\gt12`$ before caller cap | 24 | 32 | 48 | 64 |
 
-The [graph setup](../../src/fec/detail/fec_ldpc_wire.hpp) marks a lift as unshortened when all $`KZ`$ data positions carry message bits. For six-edge rows with damping parameter 2 and the gap rule enabled, the [layered decoder](../../src/fec/detail/fec_ldpc.inl) can keep all six extrinsic values through the minimum search and update without checking for fixed zeros.
+For $`p\le4`$ pairs can span all free positions. ULTRA_FAST skips triples for $`p\le24`$. For $`p\le12`$ verified budgets are 16, 32, 64, 64. At $`p\gt24`$, DEEP or verifier-free search uses index-sum bounds 144 and 80 for triples and quadruples. The bounds are exclusive. Pinning can reduce the number of available choices.
 
-For narrow lifted graphs the 32 KiB receiver uses signed 16-bit beliefs with signed byte or four-bit messages. A single-call decode checks parity before intermediate handoffs, and late high-rate convergence compares inverse-strength gain restarts by channel cost.
+### Long BCH words with short parity
 
-Short-parity profiles use either an algebraic column generator or small circulants. The full decoder stores one column per orbit and reconstructs rotations across grouped updates, parallel conditioning and re-encoding in one arena. In 32 KiB, small circulants run byte-extrinsic sweeps and hand off stalled frames to posterior-ordered column-regenerating elimination. On a single verifier call without known bits, costs above $`2p`$ trigger an extended rank or channel-ordered comparison before spending the call, and 64-check graphs pair their top 64 nonpivot choices against remaining positions after a stalled strong-channel retry.
+Beyond length 640, Algebraic shares the [High receiver](../../src/fec/detail/fec_high_rate.inl). Let $`m=\max(12,\lceil\log_2 n\rceil)`$. When $`p\le m`$, [`BCH`](../../src/fec/detail/fec_high_rate_wire.hpp) uses a degree-$`p`$ register. Its period may be shorter than the word. Otherwise set $`t=\lfloor(p-1)/m\rfloor`$, multiply the tabulated minimal polynomials for the first $`t`$ odd powers, and call the result $`G`$ of degree $`D=mt`$.
 
-For lifting sizes 4, 8 and 16, the [sum-product implementation](../../src/fec/detail/thin/bp.hpp) rotates each column into check order. It sums the integer table entries for the incoming magnitudes, subtracts the destination’s contribution and looks up the outgoing magnitude. The inverse rotation restores column order. SSSE3 processes a 16-lane lookup in two groups of eight 16-bit values.
+The low $`D`$ bits of information column $`i`$ are $`x^{D+i}\bmod G`$. Use $`D=p`$ in the register case. If there is room, append the complement of the remainder parity, then supplementary rows from `mix(i+1)`. Overall parity covers the cyclic portion. The other rows have their own parity coordinates.
 
-## Long BCH words with short parity
+For $`p\gt64`$ and $`n\ge12288`$ the encoder can consume four bits per remainder step. Direct syndrome matching precedes bounded elimination. The [field search](../../src/fec/detail/fec_high_rate_gmd.inl) can also run on long unpinned soft frames with the full arena. Its trials check the complete cyclic residual and account for the supplementary checks.
 
-Let $`p=n-k`$. After the fixed and mid-block routes, [`ldpc::tight`](../../src/fec/detail/fec_ldpc_wire.hpp) requires $`p\lt\max(65,\lfloor n/8\rfloor)`$ through 2,048 bits or $`16p\le n+7`$ above that. Within this band the [wire selector](../../src/fec/detail/fec_high_rate_wire.hpp) uses polynomial checks for $`p\le64`$ when $`n\le2048`$ and $`16p\gt n+7`$. In every other case the polynomial test is $`p\lt128`$ and either $`p\lt80`$ or $`n\gt64p+32`$. When the test fails, the high-rate QC-LDPC matrix has 16 layers of width $`\lfloor p/16\rfloor`$, with one extra position in each of the first $`p\bmod16`$ layers.
+## Trellis
 
-For polynomial checks put $`m=\max(12,\lceil\log_2 n\rceil)`$. This ranges from 12 to 16. When $`p\le m`$ the encoder uses a primitive register of degree $`p`$. Otherwise it multiplies the minimal polynomials of the first $`t=\lfloor(p-1)/m\rfloor`$ odd powers of a primitive field element. The cyclic part uses $`mt`$ check bits. One overall parity bit and $`p-mt-1`$ supplementary checks fill the word.
+Let $`v`$ denote memory. The encoder appends $`r`$ linear checks to the information bits, then $`v`$ zeros only for termination. For $`k\ge80`$ the ring has memory 12. Below 80 use memory 10, circular through length 256 and terminated thereafter. The check count is four above 256, otherwise two when $`3k\ge2n`$ and zero elsewhere.
 
-For $`n \gt 16384`$ and $`65 \le p \le 127`$, the [short-parity receiver](../../src/fec/detail/fec_high_rate.inl) can try an algebraic search with soft input, full workspace and no known-bit mask. It uses $`m=15`$ through 32,768 bits and $`m=16`$ above that, with $`t=\lfloor(p-1)/m\rfloor`$.
+With input $`u_i`$, state $`s_i`$ and tap masks $`g_l`$, form
 
-The [BCH search](../../src/fec/detail/fec_high_rate_gmd.inl) ranks the weakest coordinates in the cyclic part of length $`k+mt`$. Forney generalized minimum distance decoding erases prefixes of lengths $`0,2,\ldots,2t`$. Chase II also tests the 15 nonempty flip patterns on four weak coordinates. The decoder scores the entire word, including the extension and extra parity checks.
+```math
+x_i=2s_i+u_i,\qquad s_{i+1}=x_i\bmod 2^v,\qquad
+b_{il}=\mathrm{parity}(x_i\mathbin{\&}g_l).
+```
 
-A Taipale–Pursley certificate uses the cyclic code’s minimum distance bound $`2t+1`$. If the best candidate differs from the hard decisions at $`w`$ cyclic positions, a competing word must differ from the hard decisions at least $`2t+1-w`$ times outside those positions. Summing a lower bound on those disagreement costs gives a threshold. A strictly smaller candidate cost certifies a unique maximum-likelihood word for the channel metric.
+The initial state is zero for termination and the last $`v`$ inputs in chronological shift order for a ring. The retained legs, in ascending order, form a period $`P=\min(n,mt)`$ for $`t`$ ticks and $`m`$ legs. [Puncturing and tail placement](../DISPATCH_TABLE.md#state-and-output) matter even when the number of observations is the same.
 
-When only one verifier call remains, an uncertified candidate can be held for comparison with other proposals. The verifier still decides whether to accept a message.
+At `(512,256)`, $`t=260`$, $`m=2`$ and eight second-leg outputs are absent. At `(4096,256)`, $`t=260`$, $`m=8`$, $`P=2080`$. The 2016 remaining readings visit a leg across ticks before moving to the next leg. A receiver that simply adds these readings to the first 2016 positions would combine different bits.
 
-The [implementation index](../../CODE_MANIFEST.md) gives the wire constants and quantitative checks.
+[`trellis_inverse`](../../src/fec/detail/fec_v2_short_wire.inl) can reconstruct a clean word. The circular seam is a linear function of received bits obtained by elimination. Recover each input from the first surviving leg, check the other legs and verify the check residue and final state. Repetitions must agree too.
+
+For noisy frames, sum observations by mother slot and give punctures zero cost. The forward recurrence for branch cost $`d_i`$ is
+
+```math
+F_{i+1}(s')=\min_{(s,u):\, (2s+u)\bmod 2^v=s'}
+\left(F_i(s)+d_i(s,u)\right).
+```
+
+Subtracting a common minimum preserves order. The [integer implementation](../../src/fec/detail/fec_v2_trellis.inl) shifts folded sums by the least $`b\ge0`$ with $`\lfloor\max_j\lvert S_j\rvert/2^b\rfloor\le32766`$, rounding magnitudes half up. Here $`S_j`$ sums the readings for slot $`j`$. Quantization, saturation and limits on alternative paths make the full decoder a bounded search. Closure and the appended checks still matter.
+
+With at most six free information bits and a known mask, score the allowed messages directly. The ordinary graph search stores competing path events and their extra costs. In 32 KiB, memory-12 rings through 256 use fixed-start replay alone after the initial checks. Only in 32 KiB, verified memory-10 rings with no appended checks skip the graph at BALANCED and DEEP, retaining replay. The 32 KiB memory-12 path above 256 uses [`dualcut`](../../src/fec/detail/fec_v2_dualcut.inl). It checks a circular survivor using checkpoints, then joins forward and backward searches at a cut. Verified BALANCED and DEEP can shift the seam search window by $`\lfloor t/2\rfloor`$ for a second pass. Each window selects its own cut.
+
+## Rates and cyclic lifts
+
+A base with $`K`$ information columns, $`P`$ parity columns and $`H`$ auxiliary columns has $`P+H`$ check rows. A socket with shift $`a`$ connects check lane $`j`$ to variable lane $`(j+a)\bmod z`$. The lift therefore replaces a scalar edge with a cyclic permutation of $`z`$ lanes. [Base selection](../DISPATCH_TABLE.md#rates-base-and-lift) accounts for shortening, missing parity, lift size and storage. Its 16, 64 and 66 information-column choices around half rate all use this convention.
+
+### Why the root equation has a solution
+
+Work in the binary cyclic ring $`\mathbb F_2[X]/(X^z-1)`$ with $`X`$ acting as the lane shift. [`encode_into`](../../src/fec/detail/fec_rate_wire.hpp) solves auxiliary columns above the root and walks the staircase once with a zero root. Eliminating the chain leaves $`T(X)u=b`$ for the root column $`u`$. Here $`T`$ is a sum of an odd number of monomials.
+
+Write $`z=2^a d`$ with $`d`$ odd. The rotation plan makes each exponent a multiple of $`d`$. Squaring in characteristic two eliminates cross terms, so
+
+```math
+T(X)^{2^a}=\sum_i X^{2^a d e_i}=1,\qquad
+u=T(X)^{2^a-1}b.
+```
+
+Multiply successively by $`T,T^2,T^4,\ldots,T^{2^{a-1}}`$. Walk the chain again with the solved root, then solve the extension rows. This uses rotations and XORs without building a dense inverse.
+
+### Shortening, missing checks and repetition
+
+A shortened information position is fixed to zero. A missing parity observation starts without evidence. Auxiliary variables participate in checks but have no transmitted slot. These three situations have different consequences for a parity equation.
+
+For $`g`$ parts and $`h=\min(p,Pz)`$ parity observations, group $`a`$ keeps $`h_a=\lceil(h-a)/g\rceil`$ positions. For $`i=gj+a\lt h`$, transmit parity offset
+
+```math
+g\left\lfloor\frac{j(Pz/g)}{h_a}\right\rfloor+a.
+```
+
+This samples each residue class separately. If $`n\gt k+Pz`$, repeat from the start of the systematic word. The receiver sums copies separated by $`k+h`$. For example, `(16384,8192)` uses `half` with $`K=P=64`$ and $`z=128`$. It sends all 8192 parity bits. At the same length `k = 8193` uses `half_kplus2` with 66 information columns at lift 128. It sends 8191 parity bits and shortens 255 data positions.
+
+### Layered messages
+
+Let $`x_i`$ be a variable belief and $`m_{ri}`$ the stored contribution from check $`r`$. The input to that check is $`v_i=x_i-m_{ri}`$. Its outgoing sign to $`i`$ is the product of all other input signs. The min-sum magnitude before correction is the smallest other magnitude. Update $`x_i`$ immediately so the next row sees the result.
+
+The generic [`BP::row`](../../src/fec/detail/fec_ldpc.inl) tracks the three smallest magnitudes $`a\le b\le c`$ in each lane. For gap parameter $`G`$ use
+
+```math
+f(u,v)=\max\left(0,u-\left\lfloor
+\frac{\max(0,G-(v-u))}{4}\right\rfloor\right).
+```
+
+Use $`f(b,c)`$ at a minimum, $`f(a,c)`$ at the second minimum and $`f(a,b)`$ elsewhere, testing the minimum first. For nonrolling rows or degree above three, further reduce the last case by $`\lfloor\max(0,J-(c-a))/8\rfloor`$, flooring the result at zero. Use $`J=13`$ for bytes and 40 for words. Damping, clipping and the stored update depend on the kernel. [Byte, word and packed layouts](../../code_math.md#rates) describe the resulting traffic. In 32 KiB, [packed Rates](../../code_math.md#low-memory-check-storage) can convert a directly mapped Q8 column of $`z`$ readings at $`s=4`$ before taking every $`g`$th lane for a residue class. The tile changes neither the exponent nor the parity map.
+
+## High and the staircase
+
+[`Matrix`](../../src/fec/detail/fec_high_rate_wire.hpp) divides $`p`$ checks among $`L`$ layers with base width $`z=\lfloor p/L\rfloor`$. Give one extra row to each of the first $`p\bmod L`$ layers. Information blocks have $`z`$ lanes except possibly the last. A data bit in lane $`j`$ contributes at the selected layer’s start plus $`(j+\mathrm{turn})\bmod\mathrm{width}`$.
+
+Generated matrices use 16 layers. Six [QC-PEG tables](../DISPATCH_TABLE.md#high-matrices) specify exact arcs. For example, 5120/4928 uses 12 layers of width 16, while 8192/8000 uses 24 of width 8. Each has 192 checks. The generated rule sets `four = 0` for $`n\gt32768`$ and $`p\lt128`$, limiting edge storage.
+
+Let $`s`$ be the data contribution in row order. The index $`i(t)`$ visits the layers round-robin with lane $`\lfloor t/L\rfloor`$. With $`\lambda`$ the lag flag and negative times zero, parity is
+
+```math
+a_t=s_{i(t)}\oplus a_{t-1}\oplus\lambda a_{t-7},
+\qquad c_{k+i(t)}=a_t.
+```
+
+This triangular recurrence determines every parity bit. A single bad sign has syndrome equal to its column. Inverting the first occupied layer gives a proposed data lane, then `locate` checks the entire support. The earliest check time identifies a possible parity column.
+
+**Distance check.** Nonzero columns rule out weight one and distinct columns rule out weight two. Project each column onto layer parities. If no two projected masks XOR to a third, there is no weight-three dependency. Under these conditions $`A_1=A_2=A_3=0`$. The [distance checker](../../tests/fec/high_rate_distance.cpp) tests physical columns and masks for its selected graphs. A weight-four word requires two disjoint pairs with the same column sum. This reasoning is specific to the checked construction. For example, a single parity code permits weight two.
+
+### When does a syndrome match wait?
+
+The [receiver](../../src/fec/detail/fec_high_rate.inl) can test the systematic signs first when multiple verifier calls are available. For a one-column syndrome match, compare its Q4 magnitude with the sum of the two smallest unpinned Q4 magnitudes, including parity positions. Pins have magnitude 2048. A match above this sum can be costlier than a competing explanation. For High, retain its index for unpinned data with a verifier and cap above one. Continue through the graph. Only at DEEP, with no acceptance and a call remaining, rebuild the hard word and offer the deferred one-bit correction. This handles a strong impulse outside the reliability window.
+
+The ordinary layered path uses cumulative sweep limits 6, 14, 32, 32 through 256 checks and 6, 14, 24, 32 above that. Refinement uses accumulated beliefs when available. For graph OSD with a nonzero `pass` and length at most 6144, `Reencode::dominated` applies this bound. Grant the pivots their best signs and subtract the four largest possible information savings. Even that optimistic cost must beat the current insertion bound. This prunes a whole basis when no allowed trial can enter the list. Surviving words are priced against channel readings.
+
+## From proposal to delivery
+
+[`Gate::offer`](../../src/fec/detail/fec_unified.inl) compares the masked payload with the supplied known bits, ignoring padding. A mismatch consumes no callback. With verification enabled, a pair of 64-bit digests identifies rejected payloads for this frame. The first successful proposal needs no digest. A matching history entry skips a call. The comparison is a bounded duplicate filter, with the possibility of a digest collision.
+
+Zero `max_verify_calls` requests 64. A larger request cannot extend the internal 64-entry list. A search can run out of proposals before the caller’s limit. Stop after acceptance or budget exhaustion. Only acceptance copies the staged payload to `msg_out`. The identity and repetition routines enforce the same output discipline with their own finite lists. For coded frames, verifier-free output requires `BOBCAT_FLAG_ALLOW_UNVERIFIED`.
 
 ## Optional batch and incremental decoders
 
-The CPU packer counts the seven design thresholds crossed by the clipped magnitude. A negative input reflects bin `b` to `15 − b`. Zero alternates signs by bit index. The first sample occupies the low nibble. CUDA uses a separate sign bit and eight fixed magnitudes. A PHI4 check with six inputs can keep the old edge messages and extrinsic values in registers and subtract each input's own contribution from the row sum.
+The [CPU batch, CUDA, KVRS and IR-HARQ interfaces](../../code_math.md#optional-modules) have separate plans and acceptance rules. In the incremental decoder the first transmission is the ordinary $`(n,k)`$ word. Subsequent rounds $`r=1,2,3`$ send positions $`k+3j+r-1`$ of a systematic $`(k+3n,k)`$ word for $`0\le j\lt n`$. Missing observations are zero. The first word’s parity has different coordinates, so the receiver can use it to revise shared information evidence on a retry.
 
-RV0 parity and the wider code protect the same message with different equations. After an unsuccessful wider decode, the [incremental decoder](../CUDA_AND_COMPANIONS.md) estimates punctured RV0 variables first. It subtracts each check's own contribution before folding the other inputs with Q4 boxplus. Only the shared information bits receive these corrections. Every attempt still needs verification.
+[Dispatch for every dimension](../DISPATCH_TABLE.md) · [Return to the index](../../math_details.md)

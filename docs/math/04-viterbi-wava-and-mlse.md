@@ -2,6 +2,8 @@
 
 [Bobcat 2.0.0](../../math.md) · [Companion API](../SOFT_DECISION.md) · [Short codes](03-short-block-and-osd.md) · [Next — LDPC and HARQ](05-ldpc-and-harq.md) · [Vector implementation](../../simd_details.md)
 
+The standards parameter `constraint` counts the current bit as well as the memory bits. A constraint length of four therefore gives eight states. The [general bit trellis](08-general-bit-fec-and-list-search.md#trellis) specifies memory directly.
+
 Suppose the last two output readings are `+6, −2` in the same units. The hard pair is `01`. A branch emitting `00` costs 2, `01` costs 0, `10` costs 8 and `11` costs 6.
 
 The [one-bit example](../../codec_details.md#6-what-if-the-encoder-has-memory) ends with two paths into state zero. The one from state four has spent 5 and emits `01`. The one from state zero has spent 1 and emits `00`.
