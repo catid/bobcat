@@ -33,7 +33,7 @@ Eleven very low-rate shapes had single-shot gaps of at least 3.2 dB. No list-64 
 
 ### Single-frame comparisons
 
-The [open-source panel](docs/charts/bobcat_competitor_comparison.png) covers 25 shapes from `48/24` to `64,800/54,000`. DEEP won or tied **48/48** matched pairs on sensitivity, with a median PPV gap of 0.35 dB and a maximum of 0.83 dB across the 25 shapes. At `174/91`, the gap was 0.27 dB for Bobcat and 1.75 dB for FT8 LDPC.
+The [open-source panel](docs/charts/bobcat_competitor_comparison.png) covers 25 shapes from `48/24` to `64,800/54,000`, plotting both **Bobcat DEEP Verified (`L = 64`)** and **Bobcat DEEP Unverified (`L = 1`, zero verifier)** against every single-candidate open-source decoder on its list-matched BI-AWGN PPV bound. Both modes won or tied **48/48** matched pairs on sensitivity — with a median PPV gap of **0.35 dB** (max **0.83 dB**) verified and **0.43 dB** (max **0.88 dB**) unverified. At `174/91`, the gap was **0.27 dB** verified and **0.39 dB** unverified, versus **1.75 dB** for FT8 LDPC.
 
 Bobcat had lower p50 latency in **32/48** pairs on one isolated Zen 5 core. Each decoder ran at its own 1% BLER threshold, in the steep part of the loss curve known as the waterfall.
 

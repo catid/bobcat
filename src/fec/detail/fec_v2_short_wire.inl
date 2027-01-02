@@ -557,9 +557,12 @@ size_t cache_bytes(int n, int k) noexcept {
         case v2::Engine::Algebraic: return sizeof(AlgPlan);
         case v2::Engine::Trellis: {
             if (n <= 256 && k > 0 && k < n && (n - k) <= 64) {
-                TrellisPlan w;
-                build_trellis_plan(n, k, w);
-                if (trellis_has_dual_osd(w.n, w.k, w.period))
+                const auto mode = v2::mode(v2::Engine::Trellis, n, k);
+                const int r = int(v2::trellis_checks(n, k));
+                const int t = k + r + (mode == v2::Mode::Terminated10 ? 10 : 0);
+                const int m = int(v2::trellis_legs(n, t));
+                const int period = n < m * t ? n : m * t;
+                if (trellis_has_dual_osd(n, k, period))
                     return trellis_dual_h_offset() + size_t(n) * sizeof(u64);
             }
             return sizeof(TrellisPlan);

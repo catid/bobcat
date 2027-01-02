@@ -1295,21 +1295,36 @@ struct TrellisDualOsd {
                                        const FoldedObs &fobs, Gate &gate) noexcept {
         const int n = w.n, k = w.k, p = n - k;
         int max_a = 0;
+        int zero_cnt = 0;
+        u64 hard_syn = 0;
         for (int i = 0; i < n; ++i) {
-            const int a = iabs(fobs.samples[i]);
+            const int v = fobs.samples[i];
+            const int a = iabs(v);
             if (a > max_a) max_a = a;
+            if (!a) ++zero_cnt;
+            const u8 h = u8(v < 0);
+            hard[i] = h;
+            mag[i] = u16(a);
+            if (h) hard_syn ^= H_col[i];
         }
         if (!max_a) return false;
+        // Exact zero-syndrome fastpath: when hard[] is already a valid codeword and every
+        // coordinate has nonzero reliability (m1 >= 1 > 0), D(c_0) = 0 < m1 <= m1 + m2 is
+        // globally ML-optimal and identical to OSD-0 candidate #0 (no Gaussian elimination).
+        if (hard_syn == 0 && zero_cnt == 0) {
+            u8 msg[kBytes];
+            if (trellis_inverse(w, hard, msg)) {
+                gate.stage = BOBCAT_EFFORT_ULTRA_FAST;
+                return gate.offer(msg);
+            }
+            return false;
+        }
         int bshift = 0;
         while ((max_a >> bshift) > 127) ++bshift;
 
         __builtin_memset(counts, 0, sizeof(counts));
         for (int i = 0; i < n; ++i) {
-            const int v = fobs.samples[i];
-            const int a = iabs(v);
-            hard[i] = u8(v < 0);
-            mag[i] = u16(a);
-            ++counts[1 + (a >> bshift)];
+            ++counts[1 + (mag[i] >> bshift)];
         }
         for (int i = 1; i < 129; ++i) counts[i] += counts[i - 1];
         for (int i = 0; i < n; ++i) order[counts[mag[i] >> bshift]++] = u16(i);

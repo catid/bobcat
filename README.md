@@ -105,7 +105,7 @@ On one isolated Zen 5 core, we timed each shape at 1% block loss. Across shapes,
 
 ![Median and tail latency on a pinned Zen 5 core](docs/charts/bobcat_heatmap_latency_kn.png)
 
-We compared DEEP with open-source decoders across 25 shapes. It won or tied **48/48** matched pairs on sensitivity and had lower single-core p50 latency in **32/48** at the 1% loss threshold. Some short-frame decoders were faster but needed 0.5–3.2 dB more signal. See the [single-frame comparisons](BENCHMARKS.md#single-frame-comparisons).
+We compared DEEP with open-source decoders across 25 shapes — both **verified (`L = 64`)** and **unverified (`L = 1`, zero verifier, exact apples-to-apples)**. Both won or tied **48/48** matched pairs on sensitivity (median PPV gap **0.35 dB** verified / **0.43 dB** unverified), with lower single-core p50 latency in **32/48** at the 1% loss threshold. Some short-frame decoders were faster but needed 0.5–3.2 dB more signal. See the [single-frame comparisons](BENCHMARKS.md#single-frame-comparisons).
 
 ![Single-frame sensitivity and latency for open-source decoders](docs/charts/bobcat_competitor_comparison.png)
 

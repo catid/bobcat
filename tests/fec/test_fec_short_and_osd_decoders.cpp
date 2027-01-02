@@ -1451,7 +1451,69 @@ void test_trellis_dual_osd_fossorier_ml_exactness() {
     CHECK(total_frames == 1200u);
     CHECK(cert_fast_hits >= 200u);
     CHECK(ml_mismatches == 0u);
-    printf("[trellis_dual_osd] Fossorier ML-exactness: %u/1200 frames, %u fast-cert hits, 0 ML mismatches: PASS\n",
+
+    // Permanent regression for O(1) cache_bytes + TrellisDualOsd zero-syndrome fastpath
+    // (covers clean nonzero LLRs, zero-LLR erasure ties, and rejected-verifier fallback).
+    for (size_t si = 0u; si < sizeof(kShapes) / sizeof(kShapes[0]); ++si) {
+        const uint32_t n = kShapes[si].n;
+        const uint32_t k = kShapes[si].k;
+        const size_t kb = bobcat_packed_bytes(k);
+        const size_t pb = bobcat_plan_bytes(n, k);
+        CHECK(pb > 0u && pb <= sizeof(plan));
+        CHECK(bobcat_fec_plan_init(n, k, plan, sizeof(plan)) == BOBCAT_OK);
+
+        uint8_t msg[32], cw[32], out_unv[32];
+        int8_t llr[256];
+        memset(msg, 0, sizeof(msg));
+        for (uint32_t b = 0u; b < k; ++b) {
+            if (((b * 7u + si * 3u) & 3u) == 1u) msg[b >> 3u] |= static_cast<uint8_t>(1u << (b & 7u));
+        }
+        CHECK(bobcat_encode_with_plan(plan, msg, cw) == BOBCAT_OK);
+        modulate_cw_clean(cw, n, 40, llr);
+
+        // (a) Clean nonzero LLR: unverified must match exact msg immediately.
+        bobcat_decode_opts_t uopts = bobcat_decode_opts_default();
+        uopts.effort = BOBCAT_EFFORT_DEEP;
+        uopts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+        bobcat_diag_t du{};
+        CHECK(bobcat_decode_soft_with_plan(plan, llr, &uopts, g_ws, sizeof(g_ws), out_unv, &du) == BOBCAT_OK);
+        CHECK(memcmp(out_unv, msg, kb) == 0);
+
+        // (b) Clean with 2 erased (zero-LLR) positions: must still decode cleanly (no fastpath skip bug).
+        llr[0] = 0;
+        llr[n / 2u] = 0;
+        CHECK(bobcat_decode_soft_with_plan(plan, llr, &uopts, g_ws, sizeof(g_ws), out_unv, &du) == BOBCAT_OK);
+        CHECK(memcmp(out_unv, msg, kb) == 0);
+
+        // (c) Clean nonzero LLR with always-rejecting verifier: must offer exact codeword first and not duplicate.
+        modulate_cw_clean(cw, n, 40, llr);
+        struct RejectCtx {
+            uint8_t first[32];
+            uint32_t calls;
+            uint32_t dups;
+            size_t kb;
+        } rctx{};
+        rctx.kb = kb;
+        auto rej_cb = [](const uint8_t *cand, uint32_t k_bits, void *ctx) noexcept -> bool {
+            auto *rc = static_cast<RejectCtx *>(ctx);
+            const size_t bytes = bobcat_packed_bytes(k_bits);
+            if (rc->calls == 0u) memcpy(rc->first, cand, bytes);
+            else if (memcmp(rc->first, cand, bytes) == 0) ++rc->dups;
+            ++rc->calls;
+            return false;
+        };
+        bobcat_decode_opts_t vopts = bobcat_decode_opts_default();
+        vopts.effort = BOBCAT_EFFORT_FAST;
+        vopts.max_verify_calls = 4u;
+        vopts.verify_cb = rej_cb;
+        vopts.verify_ctx = &rctx;
+        bobcat_diag_t dv{};
+        const auto vrc = bobcat_decode_soft_with_plan(plan, llr, &vopts, g_ws, sizeof(g_ws), out_unv, &dv);
+        CHECK(vrc == BOBCAT_ERR_BUDGET_EXHAUSTED || vrc == BOBCAT_ERR_UNCORRECTABLE || vrc == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        CHECK(rctx.calls >= 1u && rctx.calls <= 4u && rctx.dups == 0u && memcmp(rctx.first, msg, kb) == 0);
+    }
+
+    printf("[trellis_dual_osd] Fossorier ML-exactness: %u/1200 frames, %u fast-cert hits, 0 ML mismatches + zero-syn fastpath: PASS\n",
            total_frames, cert_fast_hits);
 }
 
