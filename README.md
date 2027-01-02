@@ -113,4 +113,19 @@ We compared DEEP with open-source decoders across 25 shapes. It won or tied **48
 
 The [26-function C99 API](include/bobcat/bobcat.h) also powers [Python](bindings/python/README.md), [Go](bindings/go/README.md) and [Rust](bindings/rust/README.md). For a full queue or a feedback channel, see [CPU batches, CUDA and retransmissions](docs/CUDA_AND_COMPANIONS.md).
 
-The [math guide](math.md) explains the coding decisions. If the sender already uses a standard such as M17 or QR, the optional [soft-decision library](docs/SOFT_DECISION.md) handles those layouts.
+The [math guide](math.md) explains the coding decisions, backed by [95 Lean 4 theorems](proofs/bobcat_bounds/README.md). If the sender already uses a standard such as M17 or QR, the optional [soft-decision library](docs/SOFT_DECISION.md) handles those layouts.
+
+## Credits and license
+
+Christopher A. Taylor created Bobcat as part of [PurrFEC](https://purrfec.com/). AI research tools (including Google Gemini and OpenAI models) assisted with algorithm exploration, proof search and benchmarking; all formal theorems are machine-checked in Lean 4 and all implementations are independently tested and verified.
+
+Bobcat builds on classic public-domain coding theory:
+
+- **Viterbi (1967), Forney (1968), and Shao, Lin & Fossorier (2003)** — Convolutional trellis decoding, list/erasure bounds, and wrap-around tail-biting Viterbi (WAVA).
+- **Fossorier & Lin (1995) and Valembois & Fossorier (2004)** — Ordered-statistics decoding (OSD) and box-and-match soft-decision list search.
+- **Gallager (1962), MacKay (1999), and Chen & Fossorier (2002)** — Low-density parity-check graphs and normalized/offset min-sum belief propagation.
+- **Polyanskiy, Poor & Verdú (2010)** — Finite-blocklength coding-rate bounds used as our evaluation baseline.
+
+Technical disclosures: [general bit-FEC paper](docs/papers/05_cleanroom_general_bit_fec.pdf) ([LaTeX](docs/papers/05_cleanroom_general_bit_fec.tex) · [TDCommons #14575](https://www.tdcommons.org/dpubs_series/14575) · [Zenodo](https://doi.org/10.5281/zenodo.25764168)), [wireless radio companion paper](docs/papers/04_cleanroom_wireless_radio_fec.pdf) ([LaTeX](docs/papers/04_cleanroom_wireless_radio_fec.tex) · [TDCommons #14144](https://www.tdcommons.org/dpubs_series/14144) · [Zenodo](https://doi.org/10.5281/zenodo.25472467)), and the [December 2026 addendum](https://doi.org/10.5281/zenodo.25765389) ([TDCommons #14576](https://www.tdcommons.org/dpubs_series/14576)).
+
+Bobcat is released under the [BSD-3-Clause license](LICENSE) with an irrevocable [patent grant and non-assertion pledge](PATENTS.md).
