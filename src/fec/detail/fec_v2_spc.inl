@@ -378,8 +378,19 @@ static __attribute__((noinline, aligned(64))) int pack_planes(
         auto rows = vreinterpretq_u8_u64(x);
         auto pairs = vzip1q_u8(rows, vextq_u8(rows, rows, 8));
         sum ^= vgetq_lane_u64(x, 0) ^ vgetq_lane_u64(x, 1);
-        for (int t = 0; t < 8; ++t)
-            memcpy(m + (a + unsigned(t) * plane) / 8u, reinterpret_cast<const uint8_t *>(&pairs) + 2 * t, 2);
+        // Extract at constant indices. The packed destination can be unaligned.
+        auto copy_pair = [&]<int T>() {
+            const uint16_t value = vgetq_lane_u16(vreinterpretq_u16_u8(pairs), T);
+            memcpy(m + (a + unsigned(T) * plane) / 8u, &value, sizeof value);
+        };
+        copy_pair.template operator()<0>();
+        copy_pair.template operator()<1>();
+        copy_pair.template operator()<2>();
+        copy_pair.template operator()<3>();
+        copy_pair.template operator()<4>();
+        copy_pair.template operator()<5>();
+        copy_pair.template operator()<6>();
+        copy_pair.template operator()<7>();
 #else
         for (unsigned l = 0; l < width; ++l) {
             unsigned j = step * (a + l), turn = (step * (j >> shift)) & 7u;

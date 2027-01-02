@@ -386,7 +386,12 @@
             auto *off = index + l / lanes * degree;
             V a = K::val(1024), b2 = a, c = a, d = a, sign = K::val(0);
             auto *m = edges + l * degree;
-            auto read = [&](int j) {
+            // An out-of-line reader forces the shared sign vector onto the stack.
+            auto read = [&](int j)
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+                BOBCAT_FEC_ALWAYS_INLINE
+#endif
+            {
                 auto *src = base + off[j];
                 V previous = old(m + j * lanes);
                 V v = K::load(src) - (words ? previous : expand_edge(previous));

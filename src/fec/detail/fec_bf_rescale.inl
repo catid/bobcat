@@ -49,6 +49,9 @@ static int8_t select_scale(const int16_t *src, int n) noexcept {
     const __m512i pairs = _mm512_max_epu32(_mm512_and_si512(mag, _mm512_set1_epi32(65535)),
                                            _mm512_maskz_srli_epi32(0xffff, mag, 16));
     peak = int(_mm512_reduce_max_epu32(pairs));
+#elif BOBCAT_FEC_TU_ISA == 4
+    // Widen the minimum before negating it so -32768 contributes 32768.
+    peak = std::max(int(vmaxvq_s16(hi)), -int(vminvq_s16(lo)));
 #else
     for (int j = 0; j < lanes; ++j)
         peak = std::max(peak, std::max(int(hi[j]), -int(lo[j])));
