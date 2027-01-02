@@ -481,7 +481,7 @@ fn parse_simd_cmake(
                                 let (id, arg) = expr.strip_suffix('>')?.split_once(">:")?;
                                 return match id {
                                     "GNU" if !is_clang => Some(arg.to_owned()),
-                                    "Clang" if is_clang => Some(arg.to_owned()),
+                                    "Clang,AppleClang" if is_clang => Some(arg.to_owned()),
                                     _ => None,
                                 };
                             }

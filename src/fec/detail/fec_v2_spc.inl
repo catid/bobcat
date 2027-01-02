@@ -146,7 +146,7 @@ static __attribute__((noinline)) int select_top_weak_soft(
     }
 #elif defined(__ARM_NEON)
     {
-        auto process_16 = [&](uint8x16_t a, int base) -> bool {
+        auto process_16 = [&](uint8x16_t a, int base) __attribute__((always_inline)) -> bool {
             if (vminvq_u8(a) >= thresh) return false;
             uint8x16_t lt = vcltq_u8(a, vdupq_n_u8(uint8_t(thresh)));
             const uint8x16_t w = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};

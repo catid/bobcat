@@ -58,11 +58,8 @@ inline constexpr int gcd_i(int a, int b) noexcept {
     while (b) { int c = a % b; a = b; b = c; }
     return a;
 }
-#if defined(__wasm__)
-__attribute__((noinline))
-#else
+// Keep the helper local to its caller across scalar and SIMD translation units.
 __attribute__((always_inline))
-#endif
 inline int stride_n(int n) noexcept {
     if (n <= 1) return 1;
     int s = (618034ULL * n / 1000000) | 1;

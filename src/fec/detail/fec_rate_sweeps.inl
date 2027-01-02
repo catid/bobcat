@@ -479,6 +479,10 @@
             V ma = pair(pair(b2, c), d), mb = pair(pair(a, c), d);
             V mc = pair(ab, d), md = pair(ab, c);
             V rest = D == 4 ? md : pair(K::lo(ab, cd), K::hi(ab, cd));
+#if defined(__clang__) && defined(__aarch64__)
+            // Keep the scalar live until the broadcast is needed.
+            asm volatile("" : "+r"(damping));
+#endif
             // Removing one edge leaves a minimum at most b2.
             // All corrections and damping can only decrease it, so a
             // whole strip in the exact interval needs no quantization.
@@ -674,6 +678,10 @@
                     _mm512_storeu_si512(dst + i, _mm512_inserti64x4(_mm512_castsi256_si512(a), d, 1));
                 }
 #elif defined(__aarch64__) && !defined(SCALAR)
+#ifdef __clang__
+                // Keep the scalar live until the broadcast is needed.
+                asm volatile("" : "+r"(scale));
+#endif
                 auto fix = [&](int8x8_t a) {
                     auto v = vmull_s8(a, vdup_n_s8(scale));
                     return vshrn_n_s16(vaddq_s16(vaddq_s16(v, vdupq_n_s16(8)), vshrq_n_s16(v, 15)), 4);
@@ -2715,12 +2723,12 @@
         memset(x, 0, count);
         const int parity = in.length - in.k;
         auto fix = [&](const Llr *q) {
-#ifdef WIDE
-#ifdef __clang__
+#if defined(__clang__) && (defined(WIDE) || defined(__aarch64__))
             // Broadcast at the use site. Otherwise the vector may
             // be saved across the scalar repeat-handling loop.
             asm volatile("" : "+r"(scale));
 #endif
+#ifdef WIDE
             auto a = _mm512_max_epi8(_mm512_loadu_si512(q), _mm512_set1_epi8(-127));
             auto half = [&](const __m256i v) {
                 auto u = _mm512_cvtepi8_epi16(v);
@@ -2843,6 +2851,10 @@
                 return merge_pair(left, right);
 #endif
             };
+#if defined(__clang__) && defined(__aarch64__)
+            // Keep the scalar live until the broadcast is needed.
+            asm volatile("" : "+r"(damping));
+#endif
             V au = pair(a, u), ma = pair(pair(u, v), w), mu = pair(pair(a, v), w);
             V mv = pair(au, w), mw = pair(au, v), vw = pair(v, w);
             V other = D == 4 ? mw : pair(K::lo(au, vw), K::hi(au, vw));

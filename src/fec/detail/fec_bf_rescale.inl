@@ -42,8 +42,17 @@ static int8_t select_scale(const int16_t *src, int n) noexcept {
         hi = v > hi ? v : hi;
         lo = v < lo ? v : lo;
     }
+#if BOBCAT_FEC_TU_ISA == 3
+    // Keep both extrema in registers. An unsigned magnitude represents
+    // abs(INT16_MIN) exactly, including when it wins the pair reduction.
+    const __m512i mag = _mm512_max_epu16((__m512i)hi, _mm512_abs_epi16((__m512i)lo));
+    const __m512i pairs = _mm512_max_epu32(_mm512_and_si512(mag, _mm512_set1_epi32(65535)),
+                                           _mm512_maskz_srli_epi32(0xffff, mag, 16));
+    peak = int(_mm512_reduce_max_epu32(pairs));
+#else
     for (int j = 0; j < lanes; ++j)
         peak = std::max(peak, std::max(int(hi[j]), -int(lo[j])));
+#endif
 #endif
     for (; i < n; ++i)
         peak = std::max(peak, std::abs(int(src[i])));

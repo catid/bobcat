@@ -21,7 +21,11 @@ elseif(BOBCAT_IS_ARM64)
         src/fec/bobcat_fec_neon_v80.cpp BOBCAT_HAS_FEC_NEON_V80
         ${BOBCAT_NEON_V80_FLAGS}
         # Keep aggregate copies scalar. The kernels use explicit intrinsics.
-        $<$<CXX_COMPILER_ID:Clang>:-mno-implicit-float>)
+        $<$<CXX_COMPILER_ID:Clang,AppleClang>:-mno-implicit-float>
+        # Keep x29 dedicated to the frame even in leaf functions. Otherwise
+        # the stack audit cannot distinguish indexed packet loads from spills.
+        $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-omit-frame-pointer>
+        $<$<CXX_COMPILER_ID:Clang,AppleClang>:-mno-omit-leaf-frame-pointer>)
 elseif(BOBCAT_USE_WASM_SIMD128)
     bobcat_add_fec_wasm_tu(bobcat_fec_k_wasm_simd128
         src/fec/bobcat_fec_wasm_simd128 BOBCAT_HAS_FEC_WASM_SIMD128)

@@ -51,7 +51,7 @@ template <class A> void swap(A &a, A &b) {
     a = b;
     b = c;
 }
-template <class A, class B> void fill_n(A *p, int n, B x) {
+template <class A, class B> static void fill_n(A *p, int n, B x) {
     while (n--)
         *p++ = x;
 }
@@ -59,7 +59,7 @@ template <class A> void copy_n(A *p, int n, A *q) {
     while (n--)
         *q++ = *p++;
 }
-template <class A> A *min_element(A *p, A *end) {
+template <class A> static A *min_element(A *p, A *end) {
     A *q = p;
     while (++p < end)
         if (*p < *q)

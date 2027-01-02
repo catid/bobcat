@@ -117,12 +117,15 @@ static inline __attribute__((always_inline)) V16 v16_load_u8_zext(const u8 *p) {
 static inline __attribute__((always_inline)) V16 v16_load_i8_sext(const i8 *p) { return vmovl_s8(vld1_s8(p)); }
 static inline __attribute__((always_inline)) void v16_store_u8_trunc(u8 *p, V16 v) { vst1_u8(p, vmovn_u16(vreinterpretq_u16_s16(v))); }
 static inline __attribute__((always_inline)) u32 m16_to_u32(M16 m) {
-    static constexpr uint16_t kW[8] = {1, 2, 4, 8, 16, 32, 64, 128};
-    return u32(vaddvq_u16(vandq_u16(m, vld1q_u16(kW))));
+    // Comparison lanes are all ones or zero. Narrow before weighting
+    // so the weights fit in a call-preserved D register.
+    const uint8x8_t w = {1, 2, 4, 8, 16, 32, 64, 128};
+    return u32(vaddv_u8(vand_u8(vmovn_u16(m), w)));
 }
 static inline __attribute__((always_inline)) M16 u32_to_m16(u32 x) {
-    static constexpr uint16_t kW[8] = {1, 2, 4, 8, 16, 32, 64, 128};
-    return vtstq_u16(vdupq_n_u16(uint16_t(x)), vld1q_u16(kW));
+    const uint8x8_t w = {1, 2, 4, 8, 16, 32, 64, 128};
+    auto bits = vtst_u8(vdup_n_u8(uint8_t(x)), w);
+    return vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(bits)));
 }
 static inline __attribute__((always_inline)) V16 v16_lut16_i16(V16 idx, const i16 tbl[16]) {
     uint8x8_t id8 = vmovn_u16(vreinterpretq_u16_s16(idx));

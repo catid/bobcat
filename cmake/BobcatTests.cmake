@@ -31,7 +31,7 @@ endif()
 target_compile_options(test_v2_2billion_dispatch PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
 
 # The profile-independent tests check the active cap and the complete wire
-# domain. The historical long-frame fixtures below require the Full library.
+# domain. The long-frame fixtures below require the Full library.
 add_executable(test_fec_q8 tests/fec/test_fec_q8.cpp)
 target_compile_options(test_fec_q8 PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
 target_link_libraries(test_fec_q8 PRIVATE bobcat::bobcat_fec)
@@ -43,6 +43,17 @@ if(BOBCAT_IS_X86_64 AND NOT CMAKE_CROSSCOMPILING AND NOT BOBCAT_IS_CLANG_CL
         -std=c++20 -mssse3 -fsyntax-only -DBOBCAT_STATIC -DBOBCAT_HAS_FEC_SCALAR
         -DBOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK} -I${CMAKE_CURRENT_SOURCE_DIR}/include
         -I${CMAKE_CURRENT_SOURCE_DIR}/src/fec ${CMAKE_CURRENT_SOURCE_DIR}/src/fec/bobcat_fec_scalar.cpp)
+endif()
+
+# Generate a real object so GCC diagnoses unused constants after pruning.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_CROSSCOMPILING)
+    foreach(cap IN ITEMS 256 2048)
+        add_test(NAME test_fec_capped_compile_${cap} COMMAND ${CMAKE_CXX_COMPILER}
+            -std=c++20 -Werror=unused-const-variable -DBOBCAT_STATIC -DBOBCAT_HAS_FEC_SCALAR
+            -DBOBCAT_MAX_BLOCK=${cap} -I${CMAKE_CURRENT_SOURCE_DIR}/include
+            -I${CMAKE_CURRENT_SOURCE_DIR}/src/fec -c ${CMAKE_CURRENT_SOURCE_DIR}/src/fec/bobcat_fec_scalar.cpp
+            -o ${CMAKE_CURRENT_BINARY_DIR}/test_fec_capped_${cap}.o)
+    endforeach()
 endif()
 
 if(BOBCAT_MAX_BLOCK EQUAL 65536)

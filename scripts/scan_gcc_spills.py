@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Measure GCC vector and mask spill-slot traffic in matched x86 codec objects.
+"""Measure GCC and Clang vector and mask spill-slot traffic in matched x86 codec objects.
 
-Recompile with a final RTL dump. Reject any mismatch with the object that
-was actually linked. Count reloads folded into arithmetic instructions.
+Replay the compilation and reject mismatches. Count reloads folded into arithmetic instructions.
 GCC marks its own stack slots with %sfp. Local arrays have separate names.
+For Clang, use verbose assembly spill/reload annotations from a second
+invocation with the same options. This reports instructions with explicit
+vector or mask operands. The ISA audit independently checks the binary.
 """
 import argparse
 import collections
@@ -46,12 +48,54 @@ def classify(rtl):
             kinds.add('mask')
     return kinds
 
+def clang_hits(cmd, work, assembly):
+    flags = cmd.copy()
+    flags[flags.index('-c')] = '-S'
+    flags[flags.index('-o') + 1] = str(assembly)
+    subprocess.run(flags + ['-fverbose-asm'], cwd=work, check=True)
+    with assembly.open() as stream:
+        return clang_slots(stream)
+
+def clang_slots(lines):
+    hits = collections.Counter()
+    name = ''
+    for line in lines:
+        if line.startswith('_') and ':' in line:
+            name = line.split(':', 1)[0]
+        op, _, comment = line.partition('#')
+        if re.search(r'\b(?:Spill|Reload)\b', comment):
+            reg = re.search(r'%(zmm|ymm|xmm|k)\d+\b', op)
+            if reg:
+                hits[name, reg[1]] += 1
+    return hits
+
+def self_test():
+    sample = """_Z3rowv:
+    vmovdqu64 %zmm3, 128(%rsp) # 64-byte Spill
+    vpaddw 128(%rsp), %zmm0, %zmm2 # 64-byte Folded Reload
+    vmovdqu64 (%rsp,%rax), %zmm2
+    movl %eax, 8(%rsp) # 4-byte Spill
+_Z4maskv:
+    kmovw 16(%rsp), %k2 # 2-byte Reload
+    vmovaps %xmm0, (%rsp) # 16-byte Spill
+    vmovaps %ymm0, (%rsp) # 32-byte Spill
+"""
+    expected = {('_Z3rowv', 'zmm'): 2, ('_Z4maskv', 'k'): 1,
+                ('_Z4maskv', 'xmm'): 1, ('_Z4maskv', 'ymm'): 1}
+    if clang_slots(sample.splitlines()) != expected:
+        raise SystemExit('Clang spill annotation self-test failed')
+    print('PASS: Clang vector and mask spill annotations')
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--osd', action='store_true', help='replay the complete x86 OSD module')
     parser.add_argument('--require-zero', action='store_true', help='fail on any vector or mask spill')
+    parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return
     root = args.build_dir.resolve()
     commands = json.loads((root / 'compile_commands.json').read_text())
     if args.osd:
@@ -71,17 +115,24 @@ def main():
     for source in expected:
         rule, = [r for r in selected if Path(r['file']).name == source]
         cmd = shlex.split(rule['command'])
+        clang = 'clang' in subprocess.check_output([cmd[0], '--version'], text=True).lower()
+        if args.require_zero and clang:
+            raise SystemExit('--require-zero needs GCC RTL. Clang assembly annotations are diagnostic only.')
         work = Path(rule['directory'])
         idx = cmd.index('-o') + 1
         obj = work / cmd[idx]
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             dump, match = Path(tmp) / 'final.rtl', Path(tmp) / obj.name
             cmd[idx] = str(match)
-            subprocess.run(cmd + ['-fdump-rtl-final=' + str(dump)], cwd=work, check=True)
+            extra = [] if clang else ['-fdump-rtl-final=' + str(dump)]
+            subprocess.run(cmd + extra, cwd=work, check=True)
             if not filecmp.cmp(match, obj, shallow=False):
                 raise SystemExit('Compiler replay mismatch in ' + obj.name)
-            hits = collections.Counter((fn, mode) for fn, insn in instructions(dump)
-                                       for mode in classify(insn))
+            if clang:
+                hits = clang_hits(cmd, work, Path(tmp) / 'kernel.s')
+            else:
+                hits = collections.Counter((fn, mode) for fn, insn in instructions(dump)
+                                           for mode in classify(insn))
             for (fn, mode), n in sorted(hits.items()):
                 writer.writerow((obj.name, fn, mode, n))
             total += sum(hits.values())

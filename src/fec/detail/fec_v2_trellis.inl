@@ -165,10 +165,12 @@ inline Vec vlookup(Vec t, Vec idx) { return vqtbl1q_u8(t, idx); }
 inline Vec vbroadcast16(const u8 *p) { return vld1q_u8(p); }
 inline int vleast(Vec a) { return int(vminvq_u8(a)); }
 inline u16 vmask16(Vec m) {
-    const uint8x16_t b = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-    auto x = vpaddq_u8(vandq_u8(m, b), vandq_u8(m, b));
-    x = vpaddq_u8(x, x);
-    return vgetq_lane_u16(vreinterpretq_u16_u8(vpaddq_u8(x, x)), 0);
+    // Reduce the two halves independently. The eight weights fit in a
+    // call-preserved D register across the split trellis callbacks.
+    const uint8x8_t w = {1, 2, 4, 8, 16, 32, 64, 128};
+    auto x = vpadd_u8(vand_u8(vget_low_u8(m), w), vand_u8(vget_high_u8(m), w));
+    x = vpadd_u8(x, x);
+    return vget_lane_u16(vreinterpret_u16_u8(vpadd_u8(x, x)), 0);
 }
 #endif
 static __attribute__((noinline)) int normalize(u8 *x, int n) noexcept {

@@ -11,6 +11,10 @@
 #define BOBCAT_MAX_BLOCK 65536
 #endif
 
+#if defined(__x86_64__) && !defined(_MSC_VER) && BOBCAT_MAX_BLOCK > 256
+#include <immintrin.h>
+#endif
+
 namespace {
 constexpr uint32_t limit = BOBCAT_MAX_BLOCK;
 alignas(64) uint8_t arena[BOBCAT_SCRATCH_MAX_DEFAULT_BYTES + 128];
@@ -43,7 +47,52 @@ int8_t reference_narrow(int x, int s) {
     return int8_t(x < 0 ? -mag : mag);
 }
 
+// The peak can be in either half of a 32-bit pair and on either signed
+// rail. Compile the production reduction without changing the host baseline.
+#if defined(__x86_64__) && !defined(_MSC_VER) && BOBCAT_MAX_BLOCK > 256
+namespace peak512 {
+#if defined(__clang__)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl"))), apply_to = function)
+#else
+#pragma GCC push_options
+#pragma GCC target("avx512f,avx512bw,avx512vl")
+#endif
+#define BOBCAT_FEC_TU_ISA 3
+#include "../../src/fec/detail/fec_bf_rescale.inl"
+#undef BOBCAT_FEC_TU_ISA
+
+__attribute__((noinline)) void run() {
+    alignas(64) int16_t lanes[66]{};
+    int8_t dst[65]{};
+    for (const int length : {31, 32, 33, 63, 64, 65}) {
+        for (int pos = 0; pos < length; ++pos) {
+            for (const int x : {-32768, -32767, -961, -960, -959, -481, -480, -479,
+                                -241, -240, -239, -121, -120, -119, -61, -60, -59,
+                                -31, -30, -29, 0, 29, 30, 31, 59, 60, 61, 119, 120,
+                                121, 239, 240, 241, 479, 480, 481, 959, 960, 961, 32767}) {
+                lanes[pos + 1] = int16_t(x);
+                auto s = bf::select_scale(lanes + 1, length);
+                CHECK(s == reference_scale(std::abs(x)));
+                bf::convert(lanes + 1, length, s, dst);
+                CHECK(dst[pos] == reference_narrow(x, s));
+            }
+            lanes[pos + 1] = 0;
+        }
+    }
+}
+#if defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
+} // namespace peak512
+#endif
+
 void check_scales() {
+#if defined(__x86_64__) && !defined(_MSC_VER) && BOBCAT_MAX_BLOCK > 256
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+        __builtin_cpu_supports("avx512vl")) peak512::run();
+#endif
     alignas(64) static int16_t src[65538];
     alignas(64) static int8_t dst[65538];
     for (int i = 0; i < 65536; ++i) {

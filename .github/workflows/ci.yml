@@ -27,6 +27,7 @@ jobs:
       - name: Run Hard Patent-Clean Gate (Self-Tests + Source Tree)
         run: |
           python3 -B scripts/audit_isa.py --self-test
+          python3 -B scripts/scan_gcc_spills.py --self-test
           python3 -B scripts/verify_patent_clean.py --self-test
           python3 -B scripts/verify_patent_clean.py --source-dir .
       - name: Artifact Schema & Self-Consistency Validation (Slot-4 9980X uses immutable baseline dir)
@@ -60,6 +61,27 @@ jobs:
             -DBOBCAT_WARNINGS_AS_ERRORS=ON -DBOBCAT_TEST_HOOKS=OFF
           cmake --build build --parallel 2
           ctest --test-dir build --no-tests=error --output-on-failure
+
+      - name: Check Q8 AVX-512 reduction for stack stores
+        if: matrix.cap == 2048
+        run: |
+          objdump -Cd build/CMakeFiles/bobcat_fec_k_avx512.dir/src/fec/bobcat_fec_avx512.cpp.o > build/avx512.s
+          grep -q 'decode_q8' build/avx512.s
+          if grep -E 'vmov[^ ]* +%zmm[0-9]+,(-[^ (]*\(%rbp\)|[^ (]*\(%rsp\))' build/avx512.s; then exit 1; fi
+
+  wasm-linkage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 lld-18 llvm-18
+      - name: Check for weak private helpers in scalar and SIMD128 objects
+        run: |
+          for isa in scalar simd128; do
+            CXX_WASM=clang++-18 WASM_LD=wasm-ld-18 BOBCAT_MAX_BLOCK=2048 \
+              bash scripts/build_freestanding.sh "build-$isa" "$isa"
+            llvm-nm-18 "build-$isa"/*.o > "build-$isa/symbols"
+            if grep -E '[[:space:]]W[[:space:]].*(stride_n|fill_n|min_element)' "build-$isa/symbols"; then exit 1; fi
+          done
 
   build-test-audit:
     name: ${{ matrix.name }}
@@ -174,6 +196,12 @@ jobs:
               assert "-O3" not in toks, f"Unexpected -O3 override in {fname}: {toks}"
           print(f"Verified {len(cmds)} TUs in compile_commands.json: all -O2, zero -O3.")
           PY
+      - name: Check GCC x86-64 FEC vector and mask spills
+        if: ${{ matrix.cc == 'gcc' && matrix.os == 'ubuntu-24.04' }}
+        run: python3 -B scripts/scan_gcc_spills.py --build-dir build --require-zero
+      - name: Report Clang x86-64 FEC vector and mask spills
+        if: ${{ matrix.cc == 'clang' && matrix.os == 'ubuntu-24.04' }}
+        run: python3 -B scripts/scan_gcc_spills.py --build-dir build
       - name: Run CTest Suite (incl. FEC and Soft Decision ABI Harnesses)
         run: ctest --test-dir build --output-on-failure
       - name: Install LLVM Objdump on Linux ARM64 (Canonical Disassembler for audit_isa.py)
